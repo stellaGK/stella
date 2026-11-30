@@ -300,6 +300,7 @@
 !===============================================================================
 
 &initialise_distribution
+  ! Options: default, maxwellian, noise, many, restart, kpar, rh, remap, fourierblob
   initialise_distribution_option = 'default'
   phiinit = 1.0
   scale_to_phiinit = .false.
@@ -313,6 +314,17 @@
   chop_side = .false.
   left = .true.
   set_theta0_to_zero = .false.
+/
+
+&initialise_distribution_fourierblob
+  ! Absolute widths; a value <= 0 selects the automatic width:
+  !   sigma_x = max|akx|/4, sigma_y = max|aky|/4, sigma_z = pi/4.
+  sigma_x = -1.0
+  sigma_y = -1.0
+  sigma_z = -1.0
+  den0 = 1.0
+  upar0 = 0.0
+  oddparity = .false.
 /
 
 &initialise_distribution_noise
@@ -383,6 +395,9 @@
 !===============================================================================
 
 &numerical_algorithms
+  ! explicit_algorithm: euler, rk2, rk3 (default), rk4,
+  !   ssp32 (SSP(3,2)), ssp42 (SSP(4,2)), ssp52 (SSP(5,2)),
+  !   ssp43 (SSP(4,3)), ssp93 (SSP(9,3)), rk64 (six-stage RK6-4)
   explicit_algorithm = 'rk3'
   flip_flop = .false.  
   stream_implicit = .true.

@@ -18,6 +18,14 @@
 !      left = .true.
 !      set_theta0_to_zero = .false.
 ! 
+!   initialise_distribution_fourierblob
+!      sigma_x = -1.0   ! kx width; <= 0 means automatic: max|akx|/4
+!      sigma_y = -1.0   ! ky width; <= 0 means automatic: max|aky|/4
+!      sigma_z = -1.0   ! z width; <= 0 means automatic: pi/4
+!      den0 = 1.0
+!      upar0 = 0.0
+!      oddparity = .false.
+!
 !   initialise_distribution_noise
 !      zf_init = 1.0
 !      chop_side = .false.
@@ -62,6 +70,7 @@
 !    - Restarted simulation: {many, restart}
 !    - kpar: {kpar}
 !    - rh: {rh}
+!    - Fourier blob: {fourierblob}
 ! 
 ! For each namelists two (or three) routines exist:
 !    - set_default_parameters_<namelist>
@@ -80,6 +89,7 @@ module namelist_initialise_distribution_function
    ! Make reading routines accesible to other modules
    public :: read_namelist_initialise_distribution
    public :: read_namelist_initialise_distribution_maxwellian
+   public :: read_namelist_initialise_distribution_fourierblob
    public :: read_namelist_initialise_distribution_noise
    public :: read_namelist_initialise_distribution_kpar
    public :: read_namelist_initialise_distribution_rh
@@ -281,7 +291,82 @@ contains
       end subroutine write_parameters_to_input_file
 
    end subroutine read_namelist_initialise_distribution_maxwellian
-   
+
+   !****************************************************************************
+   !                    INITIALISE DISTRIBUTION: FOURIER BLOB                  !
+   !****************************************************************************
+   subroutine read_namelist_initialise_distribution_fourierblob(sigma_x, sigma_y, sigma_z, &
+      den0, upar0, oddparity)
+
+      use mp, only: proc0
+
+      implicit none
+
+      ! Variables that are read from the input file
+      real, intent(out) :: sigma_x, sigma_y, sigma_z
+      real, intent(out) :: den0, upar0
+      logical, intent(out) :: oddparity
+
+      !-------------------------------------------------------------------------
+
+      if (.not. proc0) return
+      call set_default_parameters_initialise_distribution_fourierblob
+      call read_input_file_initialise_distribution_fourierblob
+      call write_parameters_to_input_file
+
+   contains
+
+      !------------------------ Default input parameters -----------------------
+      subroutine set_default_parameters_initialise_distribution_fourierblob
+
+         implicit none
+
+         sigma_x = -1.0
+         sigma_y = -1.0
+         sigma_z = -1.0
+         den0 = 1.0
+         upar0 = 0.0
+         oddparity = .false.
+
+      end subroutine set_default_parameters_initialise_distribution_fourierblob
+
+      !---------------------------- Read input file ----------------------------
+      subroutine read_input_file_initialise_distribution_fourierblob
+
+         use file_utils, only: input_unit_exist
+
+         implicit none
+
+         namelist /initialise_distribution_fourierblob/ sigma_x, sigma_y, sigma_z, den0, upar0, &
+            oddparity
+         in_file = input_unit_exist('initialise_distribution_fourierblob', dexist)
+         if (dexist) read (unit=in_file, nml=initialise_distribution_fourierblob)
+
+      end subroutine read_input_file_initialise_distribution_fourierblob
+
+      !------------------------- Write input parameters ------------------------
+      subroutine write_parameters_to_input_file
+
+         use file_units, only: unit => unit_input_file_with_defaults
+
+         implicit none
+
+         !-------------------------------------------------------------------------
+
+         write (unit, '(A)') '&initialise_distribution_fourierblob'
+         write (unit, '(A, ES12.4)') '  sigma_x = ', sigma_x
+         write (unit, '(A, ES12.4)') '  sigma_y = ', sigma_y
+         write (unit, '(A, ES12.4)') '  sigma_z = ', sigma_z
+         write (unit, '(A, ES12.4)') '  den0 = ', den0
+         write (unit, '(A, ES12.4)') '  upar0 = ', upar0
+         write (unit, '(A, L1)') '  oddparity = ', oddparity
+         write (unit, '(A)') '/'
+         write (unit, '(A)') ''
+
+      end subroutine write_parameters_to_input_file
+
+   end subroutine read_namelist_initialise_distribution_fourierblob
+
    !****************************************************************************
    !                       INITIALISE DISTRIBUTION: NOISE                      !
    !****************************************************************************
