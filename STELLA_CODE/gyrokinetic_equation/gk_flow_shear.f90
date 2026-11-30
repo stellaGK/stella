@@ -252,11 +252,11 @@ contains
          shift_state = 0.
       end if
 
+      ! The zonal mode (aky = 0) is never shifted
+      shift_times = huge(0.)
       if (nakx > 1 .and. abs(g_exb * g_exbfac) > 0) then
-         shift_times = abs(akx(2) / (aky * g_exb * g_exbfac))
+         where (.not. zonal_mode) shift_times = abs(akx(2) / (aky * g_exb * g_exbfac))
       end if
-      
-      if (zonal_mode(1)) shift_times(1) = huge(0.)
 
       if (g_exb * g_exbfac > 0.) then
          shift_sign = -1
