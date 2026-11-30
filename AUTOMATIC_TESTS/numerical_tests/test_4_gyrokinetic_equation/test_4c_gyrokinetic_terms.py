@@ -12,6 +12,7 @@
 #     - magnetic drifts explicit       (xdriftknob and ydriftknob)
 #     - diamagnetic drifts explicit    (wstarknob)
 #     - drifts implicit                (xdriftknob, ydriftknob, wstarknob, include_parallel_streaming, drifts_implicit)
+#     - perpendicular flow shear       (prp_shear_enabled, g_exb)
 # 
 # The relevant parameters in the input file are:
 #       &physics_flags 
@@ -158,3 +159,15 @@ def test_whether_drifts_implicit_evolves_correctly(tmp_path, stella_version, err
     print('  -->  We are just testing here whether the routine has changed.')
     return
 
+#-------------------------------------------------------------------------------
+#                           PERPENDICULAR FLOW SHEAR                           #
+#-------------------------------------------------------------------------------
+def test_whether_flow_shear_evolves_correctly(tmp_path, stella_version, error=False):
+
+    # Run stella inside of <tmp_path>
+    run_data = run_local_stella_simulation('flow_shear.in', tmp_path, stella_version)
+
+    # Compare phi2(t) in the netCDF files
+    compare_local_potential_with_expected_potential(run_data=run_data, error=False)
+    print('  -->  The perpendicular flow shear is evolving correctly.')
+    return
