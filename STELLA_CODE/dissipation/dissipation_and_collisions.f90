@@ -90,15 +90,17 @@ contains
       call broadcast(vnew_ref)
       call broadcast(zeff)
 
-      ! An unknown collision model would otherwise run without collisions
-      if (include_collisions .and. .not. (collision_model == "dougherty" .or. collision_model == "fokker-planck")) then
+      ! An unknown collision model would otherwise run without collisions. These checks stop on proc0 only, since
+      ! mp_abort only prints the message there and another processor could otherwise end the run first
+      if (proc0 .and. include_collisions .and. &
+          .not. (collision_model == "dougherty" .or. collision_model == "fokker-planck")) then
          call mp_abort('Unknown collision_model "'//trim(collision_model)//'" in &dissipation_and_collisions_options: '// &
             'use "dougherty" or "fokker-planck". Aborting.')
       end if
 
       ! The radial variation of the background (radial_variation) is only implemented in the explicit Dougherty
       ! operator; the implicit Dougherty and both Fokker-Planck algorithms would silently ignore it
-      if (include_collisions .and. radial_variation .and. (collision_model == "fokker-planck" .or. collisions_implicit)) then
+      if (proc0 .and. include_collisions .and. radial_variation .and. (collision_model == "fokker-planck" .or. collisions_implicit)) then
          call mp_abort('Collisions with radial_variation are only implemented for the explicit Dougherty operator '// &
             '(collision_model = "dougherty", collisions_implicit = .false.). Aborting.')
       end if
@@ -183,16 +185,52 @@ contains
    !--------------------------- Initialise collisions --------------------------
    subroutine init_collisions
 
+      use mp, only: proc0, mp_abort
+      use grids_species, only: nspec
       use collisions_dougherty, only: init_collisions_dougherty
       use collisions_fokkerplanck, only: init_collisions_fp
 
       implicit none
-      
+
+      ! The checks below are made once, also when reset_dt() calls this routine again
+      logical, save :: checked_collisions = .false.
+
       !-------------------------------------------------------------------------
 
       ! Only initialise once
       if (initialised_collisions) return
       initialised_collisions = .true.
+
+      if (.not. checked_collisions) then
+         checked_collisions = .true.
+
+         ! The collision frequencies are vnew_ref times factors of the species; vnew_ref < 0 (its default) is only
+         ! replaced for species_option = 'inputprofiles' or 'euterpe', otherwise every collision frequency would be
+         ! negative, which makes the collisions anti-diffusive. Only proc0 stops, since mp_abort only prints the
+         ! message there and another processor could otherwise end the run first
+         if (proc0 .and. vnew_ref < 0.) then
+            call mp_abort('include_collisions = .true. needs the reference collision frequency vnew_ref >= 0 in '// &
+               '&dissipation_and_collisions_options. Aborting.')
+         end if
+
+         ! The Dougherty operator only has collisions between particles of the same species (vnew(is) of every
+         ! species), so the collision frequencies between different species are left out
+         if (proc0 .and. collision_model == "dougherty" .and. nspec > 1 .and. .not. ecoll_zeff) then
+            write (*, '(A)') 'Warning: the Dougherty operator only has collisions between particles of the same '// &
+               'species, so the collisions between different species (e.g. between electrons and ions) are left '// &
+               'out. Set ecoll_zeff = .true. to include the electron-ion collisions in the electron collision '// &
+               'frequency, or use collision_model = "fokker-planck".'
+         end if
+
+         ! ecoll_zeff sets the collision frequencies between different species to zero and multiplies nu_ee by
+         ! (1 + zeff), the approximation for an operator that only has like-species collisions
+         if (proc0 .and. collision_model == "fokker-planck" .and. ecoll_zeff) then
+            write (*, '(A)') 'Warning: ecoll_zeff = .true. sets the collision frequencies between different species '// &
+               'to zero and multiplies the electron-electron collision frequency by (1 + zeff), so the Fokker-Planck '// &
+               'operator has no collisions between different species, and include_unlike_species_collisions, '// &
+               'scale_nu_ie and scale_nu_ei have no effect. Use ecoll_zeff = .false. with the Fokker-Planck operator.'
+         end if
+      end if
 
       ! Initialise collision model
       if (collision_model == "dougherty") then

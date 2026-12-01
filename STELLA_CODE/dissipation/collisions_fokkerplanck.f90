@@ -447,6 +447,15 @@ contains
             end do
          end if
 
+         ! The species are only of type ion or electron, so with several ion species (e.g. an impurity) the factors
+         ! on the ion collision frequencies act on all of them: scale_nu_ii on the collisions between any two ion
+         ! species, scale_nu_ie and scale_nu_ei on those of every ion species with the electrons
+         if (proc0 .and. count(spec(:nspec)%type == ion_species) > 1 .and. &
+             any([scale_nu_ii, scale_nu_ie, scale_nu_ei] /= 1.)) then
+            write (*, '(A)') 'Warning: scale_nu_ii, scale_nu_ie and scale_nu_ei act on every ion species, also on '// &
+               'impurities: stella has no separate factors for the collisions of impurities.'
+         end if
+
          ! control inter-species collisions
          do is = 1, nspec
             do is2 = 1, nspec

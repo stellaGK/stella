@@ -65,7 +65,7 @@
 !     scale_to_outboard = .false.
 ! 
 ! Text options for <dissipation:collision_model> are:
-!   {dougherty, fokker-planck}
+!   {dougherty, fokker-planck}, in any case and with '_' or '-'
 ! 
 ! For each namelists two (or three) routines exist:
 !    - set_default_parameters_<namelist>
@@ -155,9 +155,42 @@ contains
       !------------------------- Check input parameters ------------------------
       subroutine check_inputs_dissipation_and_collisions_options
 
+         use file_utils, only: input_unit_exist
+
          implicit none
 
+         integer :: i, unit_dummy
+         logical :: namelist_exists
+
          if (.not. include_collisions) collisions_implicit = .false.
+
+         ! Accept the collision model in any case and with an underscore, e.g. 'Fokker_Planck'
+         do i = 1, len_trim(collision_model)
+            if (collision_model(i:i) >= 'A' .and. collision_model(i:i) <= 'Z') then
+               collision_model(i:i) = achar(iachar(collision_model(i:i)) + 32)
+            end if
+            if (collision_model(i:i) == '_') collision_model(i:i) = '-'
+         end do
+
+         ! The namelists of a collision model are only read when that model is used, and <hyper_dissipation> only
+         ! with hyper_dissipation = .true.; warn instead of silently ignoring them
+         unit_dummy = input_unit_exist('collisions_dougherty', namelist_exists)
+         if (namelist_exists .and. .not. (include_collisions .and. collision_model == 'dougherty')) then
+            write (*, '(A)') 'Warning: the namelist &collisions_dougherty is ignored, since it is only read with '// &
+               'include_collisions = .true. and collision_model = "dougherty" in &dissipation_and_collisions_options.'
+         end if
+         unit_dummy = input_unit_exist('collisions_fokker_planck', namelist_exists)
+         if (.not. namelist_exists) unit_dummy = input_unit_exist('collisions_fokker_planck_developers', namelist_exists)
+         if (namelist_exists .and. .not. (include_collisions .and. collision_model == 'fokker-planck')) then
+            write (*, '(A)') 'Warning: the namelists &collisions_fokker_planck and &collisions_fokker_planck_developers '// &
+               'are ignored, since they are only read with include_collisions = .true. and collision_model = '// &
+               '"fokker-planck" in &dissipation_and_collisions_options.'
+         end if
+         unit_dummy = input_unit_exist('hyper_dissipation', namelist_exists)
+         if (namelist_exists .and. .not. hyper_dissipation) then
+            write (*, '(A)') 'Warning: the namelist &hyper_dissipation is ignored, since it is only read with '// &
+               'hyper_dissipation = .true. in &dissipation_and_collisions_options.'
+         end if
 
       end subroutine check_inputs_dissipation_and_collisions_options
       
@@ -621,6 +654,11 @@ contains
             'test_particle_matrix'])) then
             call mp_abort('exact_conservation_algorithm in &collisions_fokker_planck_developers must be "automatic", '// &
                '"block_products" or "test_particle_matrix". Aborting.')
+         end if
+
+         if (exact_conservation_algorithm /= 'automatic' .and. .not. exact_conservation) then
+            write (*, '(A)') 'Warning: exact_conservation_algorithm in &collisions_fokker_planck_developers is '// &
+               'ignored, since it is only used with exact_conservation = .true.'
          end if
 
          ! The explicit algorithm is a developer option, chosen in <collisions_fokker_planck_developers>
