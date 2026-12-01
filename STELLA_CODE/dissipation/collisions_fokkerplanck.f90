@@ -118,6 +118,9 @@ module collisions_fokkerplanck
    integer :: nz_local, iz_share_lo, iz_share_hi
    integer, dimension(:), allocatable :: izl, iz_of_izl
    logical, dimension(:), allocatable :: local_z
+   ! The test-particle operator -code_dt C^{ab} applied to vpa F0a (1) and v^2 F0a (2), at the point (naky, 1, iz, 1)
+   ! of every z point of this processor that it owns on kxkyzt_lo (exact_conservation, see apply_testpart_matrix)
+   real, dimension(:, :, :, :, :), allocatable :: tp_f0moments
    real, dimension(:, :, :, :, :), allocatable :: psijnorm
    real, dimension(:, :, :, :, :), allocatable :: legendre_vpamu
    real, dimension(:, :, :, :, :, :), allocatable :: jm
@@ -465,6 +468,12 @@ contains
          if (.not. allocated(blockmatrix_sum)) &
             allocate (blockmatrix_sum(nvpa * nmu, nvpa * nmu, kxkyzt_lo%llim_proc:kxkyzt_lo%ulim_alloc, nspec))
          blockmatrix = 0.
+      end if
+      ! exact_conservation only needs the test-particle operator applied to vpa F0 and v^2 F0 (see apply_testpart_matrix),
+      ! which are taken from the blocks of every chunk below, without building blockmatrix
+      if (exact_conservation) then
+         if (.not. allocated(tp_f0moments)) allocate (tp_f0moments(nvpa * nmu, 2, nz_local, nspec, nspec))
+         tp_f0moments = 0.
       end if
 
       do ikxkyzt_first = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc, npoints_chunk
@@ -1495,6 +1504,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       end do  ! ikxkyzt
 
+      if (exact_conservation) call get_tp_f0moments(ikxkyzt_first, ikxkyzt_last)
+
       deallocate (aa_blcs, bb_blcs, cc_blcs)
       end do  ! chunks of ikxkyzt
 
@@ -1827,6 +1838,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! Only on the z points of this processor, see init_local_z
       allocate (deltaj(0:lmax, 0:jmax, nspec, nspec, nvpa, nmu, ia, nz_local))
       allocate (deltaj_tp(0:lmax, 0:jmax, nspec, nspec, nvpa, nmu, ia, nz_local))
+      ! deltaj_tp is not calculated for the pairs of species that do not collide (vnew = 0)
+      deltaj_tp = 0
       allocate (psijnorm(0:lmax, 0:jmax, nspec, nspec, -nzgrid:nzgrid))
 
       allocate (mwnorm(-nzgrid:nzgrid))
@@ -1842,6 +1855,15 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          conservative_wgts = .false.
          call set_vpa_weights(conservative_wgts)
       end if
+
+      ! The integrals of mw and modmw that remove the density moment of the field-particle part below. In a flux tube
+      ! mw is the same for every species (normalised to its own thermal speed), so they are calculated once, for
+      ! species 1; with radial variation or a full flux surface, which this operator does not support, they need
+      ! a species index
+      do iz = -nzgrid, nzgrid
+         call integrate_vmu(mw(:, :, iz, 1), iz, mwnorm(iz))
+         call integrate_vmu(modmw(:, :, iz, 1), iz, modmwnorm(iz))
+      end do
 
       ! AVB: to do - option for cons_wgts when exact_conservation is true
 
@@ -1894,22 +1916,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         !write (tmpunit,*)
                         !call close_output_file (tmpunit)
 
-                        ! calculate delta_{j=0,l=1}^{ab} using the differential test particle operator C^{ab} acting on m_a v_\parallel F0a
-                        do iv = 1, nvpa
-                           do imu = 1, nmu
-                              do iz = -nzgrid, nzgrid
-                                 vpaF0vec(nmu * (iv - 1) + imu, iz) = vpa(iv) * mw(iv, imu, iz, isa)
-                              end do
-                           end do
-                        end do
-
-                        do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
-                           iky = iky_idx(kxkyzt_lo, ikxkyzt)
-                           ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
-                           iz = iz_idx(kxkyzt_lo, ikxkyzt)
-                           is = isa  ! all species local on kxkyzt_lo
-       vpaF0vec(:, iz) = matmul(blockmatrix(:, :, ikxkyzt, is, isb) / code_dt / spec(is)%vnew(isb), (spec(isa)%mass / spec(isb)%mass)**2 * vpaF0vec(:, iz))
-                        end do
+                        ! calculate delta_{j,l}^{ab} using the differential test particle operator C^{ab} acting on m_a v_\parallel F0a, on every z point
+                        call apply_testpart_matrix(vpaF0vec, 1, isa, isb, (spec(isa)%mass / spec(isb)%mass)**2)
 
                         do izs = 1, nz_local
                            do ix = 1, nvpa
@@ -1944,23 +1952,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         !   call close_output_file (tmpunit)
                         !end if
 
-                        ! calculate delta_{j=0,l=1}^{ab} using the differential test particle operator C^{ab} acting on m_a v_\parallel F0a
-                        do iv = 1, nvpa
-                           do imu = 1, nmu
-                              do iz = -nzgrid, nzgrid
-                                 vpaF0vec(nmu * (iv - 1) + imu, iz) = vpa(iv) * mw(iv, imu, iz, isa)
-                              end do
-                           end do
-                        end do
-
-                        do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
-                           iky = iky_idx(kxkyzt_lo, ikxkyzt)
-                           ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
-                           iz = iz_idx(kxkyzt_lo, ikxkyzt)
-                           is = isa  ! all species local on kxkyzt_lo
-                           if (iky /= naky) cycle
-       vpaF0vec(:, iz) = matmul(blockmatrix(:, :, ikxkyzt, is, isb) / code_dt / spec(is)%vnew(isb), (spec(isa)%mass / spec(isb)%mass)**2 * vpaF0vec(:, iz))
-                        end do
+                        ! calculate delta_{j,l}^{ab} using the differential test particle operator C^{ab} acting on m_a v_\parallel F0a, on every z point
+                        call apply_testpart_matrix(vpaF0vec, 1, isa, isb, (spec(isa)%mass / spec(isb)%mass)**2)
 
                         do izs = 1, nz_local
                            do ix = 1, nvpa
@@ -1999,22 +1992,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         !write (tmpunit,*)
                         !call close_output_file (tmpunit)
 
-                        ! calculate delta_{j=1,l=0}^{ab} using the differential test particle operator C^{ab} acting on m_a v^2 F0a
-                        do iv = 1, nvpa
-                           do imu = 1, nmu
-                              do iz = -nzgrid, nzgrid
-                                 v2F0vec(nmu * (iv - 1) + imu, iz) = (vpa(iv)**2 + 2 * bmag(ia, iz) * mu(imu)) * mw(iv, imu, iz, isa)
-                              end do
-                           end do
-                        end do
-
-                        do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
-                           iky = iky_idx(kxkyzt_lo, ikxkyzt)
-                           ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
-                           iz = iz_idx(kxkyzt_lo, ikxkyzt)
-                           is = isa  ! all species local on kxkyzt_lo
-      v2F0vec(:, iz) = matmul(blockmatrix(:, :, ikxkyzt, is, isb) / code_dt / spec(is)%vnew(isb), -(spec(isa)%mass / spec(isb)%mass)**1.5 * v2F0vec(:, iz))
-                        end do
+                        ! calculate delta_{j,l}^{ab} using the differential test particle operator C^{ab} acting on m_a v^2 F0a, on every z point
+                        call apply_testpart_matrix(v2F0vec, 2, isa, isb, -(spec(isa)%mass / spec(isb)%mass)**1.5)
 
                         do izs = 1, nz_local
                            do ix = 1, nvpa
@@ -2045,23 +2024,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         !    call close_output_file (tmpunit)
                         !end if
 
-                        ! calculate delta_{j=1,l=0}^{ab} using the differential test particle operator C^{ab} acting on m_a v_\parallel^2 F0a
-                        do iv = 1, nvpa
-                           do imu = 1, nmu
-                              do iz = -nzgrid, nzgrid
-                                 v2F0vec(nmu * (iv - 1) + imu, iz) = (vpa(iv)**2 + 2 * bmag(ia, iz) * mu(imu)) * mw(iv, imu, iz, isa)
-                              end do
-                           end do
-                        end do
-
-                        do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
-                           iky = iky_idx(kxkyzt_lo, ikxkyzt)
-                           ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
-                           iz = iz_idx(kxkyzt_lo, ikxkyzt)
-                           is = isa  ! all species local on kxkyzt_lo
-                           if (iky /= naky) cycle
-      v2F0vec(:, iz) = matmul(blockmatrix(:, :, ikxkyzt, is, isb) / code_dt / spec(is)%vnew(isb), -(spec(isa)%mass / spec(isb)%mass)**1.5 * v2F0vec(:, iz))
-                        end do
+                        ! calculate delta_{j,l}^{ab} using the differential test particle operator C^{ab} acting on m_a v^2 F0a, on every z point
+                        call apply_testpart_matrix(v2F0vec, 2, isa, isb, -(spec(isa)%mass / spec(isb)%mass)**1.5)
 
                         do izs = 1, nz_local
                            do ix = 1, nvpa
@@ -2082,15 +2046,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
                   !conservative_wgts = .false.
                   !call set_vpa_weights (conservative_wgts)
-
-                  ! required integrals to ensure density conservation in field particle operator:
-                  do iz = -nzgrid, nzgrid
-                     call integrate_vmu(mw(:, :, iz, isa), iz, mwnorm(iz))
-                  end do
-
-                  do iz = -nzgrid, nzgrid
-                     call integrate_vmu(modmw(:, :, iz, isa), iz, modmwnorm(iz))
-                  end do
 
                   ! The l = 0 terms of the field-particle part (energy exchange, j >= 1) must not change the density.
                   ! For electrons colliding with ions, Delta_j^{ab} depends on the ion speed, which is sqrt(m_i/m_e) = 43
@@ -2348,6 +2303,104 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       !call close_output_file (tmpunit)
 
    end subroutine init_deltaj_vmu
+
+   !****************************************************************************
+   !        The test-particle operator applied to a moment of F0 on every z
+   !****************************************************************************
+   ! vec(:, iz) = factor * C^{isa, isb}[F0 moment] = factor * tp_f0moments / code_dt / vnew
+   ! on every z point, with moment 1 for vpa F0a and 2 for v^2 F0a, for the exact
+   ! conservation terms of init_deltaj_vmu, which do not depend on (ky, kx). The operator
+   ! of one point per z point, (iky = naky, ikx = 1, tube 1), is used (get_tp_f0moments);
+   ! it is on one processor (kxkyzt_lo), and the sum over the processors gives the result
+   ! on every processor.
+   !****************************************************************************
+   subroutine apply_testpart_matrix(vec, moment, isa, isb, factor)
+
+      use mp, only: sum_allreduce
+      use grids_z, only: nzgrid
+      use grids_kxky, only: naky
+      use grids_species, only: spec
+      use grids_time, only: code_dt
+      use parallelisation_layouts, only: kxkyzt_lo, idx
+
+      implicit none
+
+      real, dimension(:, -nzgrid:), intent(out) :: vec
+      integer, intent(in) :: moment, isa, isb
+      real, intent(in) :: factor
+
+      integer :: iz, ikxkyzt
+
+      !-------------------------------------------------------------------------
+
+      do iz = -nzgrid, nzgrid
+         ikxkyzt = idx(kxkyzt_lo, naky, 1, iz, 1)
+         if (ikxkyzt >= kxkyzt_lo%llim_proc .and. ikxkyzt <= kxkyzt_lo%ulim_proc) then
+            vec(:, iz) = factor * tp_f0moments(:, moment, izl(iz), isa, isb) / code_dt / spec(isa)%vnew(isb)
+         else
+            vec(:, iz) = 0.
+         end if
+      end do
+      call sum_allreduce(vec)
+
+   end subroutine apply_testpart_matrix
+
+   !****************************************************************************
+   !         The test-particle operator applied to vpa F0 and v^2 F0
+   !****************************************************************************
+   ! At the point (iky = naky, ikx = 1, tube 1) of every z point among the points
+   ! ikxkyzt_first to ikxkyzt_last of kxkyzt_lo, apply the block-tridiagonal matrix
+   ! -code_dt C^{ab} of the chunk of blocks aa_blcs, bb_blcs and cc_blcs (see
+   ! init_fp_diffmatrix) to vpa F0a and v^2 F0a, and store the real part in tp_f0moments.
+   ! The block row iv has the blocks aa_blcs(iv) (column iv - 1), bb_blcs(iv) (column iv)
+   ! and cc_blcs(iv) (column iv + 1), as blockmatrix in init_fp_diffmatrix.
+   !****************************************************************************
+   subroutine get_tp_f0moments(ikxkyzt_first, ikxkyzt_last)
+
+      use grids_species, only: nspec
+      use grids_velocity, only: vpa, nvpa, mu, nmu
+      use grids_kxky, only: naky
+      use geometry, only: bmag
+      use parallelisation_layouts, only: kxkyzt_lo, iz_idx, idx
+
+      implicit none
+
+      integer, intent(in) :: ikxkyzt_first, ikxkyzt_last
+
+      integer :: ikxkyzt, iz, is, isb, iv, imu, im, ia
+      real, dimension(nvpa, nmu, 2) :: x
+      complex :: prod
+
+      !-------------------------------------------------------------------------
+
+      ia = 1
+      do ikxkyzt = ikxkyzt_first, ikxkyzt_last
+         iz = iz_idx(kxkyzt_lo, ikxkyzt)
+         if (ikxkyzt /= idx(kxkyzt_lo, naky, 1, iz, 1)) cycle
+         do is = 1, nspec
+            do iv = 1, nvpa
+               do imu = 1, nmu
+                  x(iv, imu, 1) = vpa(iv) * mw(iv, imu, iz, is)
+                  x(iv, imu, 2) = (vpa(iv)**2 + 2 * bmag(ia, iz) * mu(imu)) * mw(iv, imu, iz, is)
+               end do
+            end do
+            do isb = 1, nspec
+               do im = 1, 2
+                  do iv = 1, nvpa
+                     do imu = 1, nmu
+                        prod = 0.
+                        if (iv > 1) prod = prod + sum(aa_blcs(iv, imu, :, ikxkyzt, is, isb) * x(iv - 1, :, im))
+                        prod = prod + sum(bb_blcs(iv, imu, :, ikxkyzt, is, isb) * x(iv, :, im))
+                        if (iv < nvpa) prod = prod + sum(cc_blcs(iv, imu, :, ikxkyzt, is, isb) * x(iv + 1, :, im))
+                        tp_f0moments(nmu * (iv - 1) + imu, im, izl(iz), is, isb) = real(prod)
+                     end do
+                  end do
+               end do
+            end do
+         end do
+      end do
+
+   end subroutine get_tp_f0moments
 
    !****************************************************************************
    !                                      Title
@@ -2766,8 +2819,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       implicit none
       if (allocated(deltaj)) deallocate (deltaj)
+      if (allocated(deltaj_tp)) deallocate (deltaj_tp)
       if (allocated(psijnorm)) deallocate (psijnorm)
       if (allocated(mwnorm)) deallocate (mwnorm)
+      if (allocated(modmwnorm)) deallocate (modmwnorm)
 
    end subroutine finish_deltaj
 
@@ -2787,6 +2842,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       if (allocated(cdiffmat_band)) deallocate (cdiffmat_band)
       if (allocated(blockmatrix)) deallocate (blockmatrix)
       if (allocated(blockmatrix_sum)) deallocate (blockmatrix_sum)
+      if (allocated(tp_f0moments)) deallocate (tp_f0moments)
+      if (allocated(ipiv)) deallocate (ipiv)
 
    end subroutine finish_fp_diffmatrix
 
@@ -3026,12 +3083,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   ! to be restructured to loop over kxkyzt_lo with a kxkyz<->kxkyzt
                   ! redistribute, similar to the zgbtrs sites elsewhere in this module.
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
-                  ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%vnew(isa), ghrs)
-                  do iv = 1, nvpa
-                     g0(iv, :) = -vpa(iv) * ghrs(nmu * (iv - 1) + 1:nmu * iv)
-                  end do
+                  ! blockmatrix is zero for a pair of species that does not collide
                   if (spec(is)%vnew(isa) == 0) then
                      g0 = 0.
+                  else
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%vnew(isa), ghrs)
+                     do iv = 1, nvpa
+                        g0(iv, :) = -vpa(iv) * ghrs(nmu * (iv - 1) + 1:nmu * iv)
+                     end do
                   end if
 
                else if ((exact_conservation_tp) .and. ((ll == 0) .and. (jj == 1))) then
@@ -3039,12 +3098,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      ghrs(nmu * (iv - 1) + 1:nmu * iv) = clm * (spec(is)%mass / spec(isa)%mass)**1.5 * jm(:, -mm, iky, ikx, izl(iz), is) * g(iv, :, ikxkyz)
                   end do
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
-                  ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%vnew(isa), ghrs)
-                  do iv = 1, nvpa
-                     g0(iv, :) = velvpamu(iv, :, iz)**2 * ghrs(nmu * (iv - 1) + 1:nmu * iv)
-                  end do
+                  ! blockmatrix is zero for a pair of species that does not collide
                   if (spec(is)%vnew(isa) == 0) then
                      g0 = 0.
+                  else
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%vnew(isa), ghrs)
+                     do iv = 1, nvpa
+                        g0(iv, :) = velvpamu(iv, :, iz)**2 * ghrs(nmu * (iv - 1) + 1:nmu * iv)
+                     end do
                   end if
 
                else
@@ -3097,12 +3158,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   ! loop is no longer needed -- a single direct lookup suffices.
                   ! Requires this rank to own the kxkyzt point; see TODO note above.
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
-                  ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%vnew(isa), ghrs)
-                  do iv = 1, nvpa
-                     g0(iv, :) = -vpa(iv) * ghrs(nmu * (iv - 1) + 1:nmu * iv)
-                  end do
+                  ! blockmatrix is zero for a pair of species that does not collide
                   if (spec(isb)%vnew(isa) == 0) then
                      g0 = 0.
+                  else
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%vnew(isa), ghrs)
+                     do iv = 1, nvpa
+                        g0(iv, :) = -vpa(iv) * ghrs(nmu * (iv - 1) + 1:nmu * iv)
+                     end do
                   end if
 
                else if ((exact_conservation_tp) .and. ((ll == 0) .and. (jj == 1))) then
@@ -3111,12 +3174,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                                          * jm(:, mm, iky, ikx, izl(iz), isb) * g(iv, :, ikxkyz)
                   end do
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
-                  ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%vnew(isa), ghrs)
-                  do iv = 1, nvpa
-                     g0(iv, :) = velvpamu(iv, :, iz)**2 * ghrs(nmu * (iv - 1) + 1:nmu * iv)
-                  end do
+                  ! blockmatrix is zero for a pair of species that does not collide
                   if (spec(isb)%vnew(isa) == 0) then
                      g0 = 0.
+                  else
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%vnew(isa), ghrs)
+                     do iv = 1, nvpa
+                        g0(iv, :) = velvpamu(iv, :, iz)**2 * ghrs(nmu * (iv - 1) + 1:nmu * iv)
+                     end do
                   end if
                else
                   g0 = clm * g(:, :, ikxkyz) / mw(:, :, iz, is) * spread(jm(:, mm, iky, ikx, izl(iz), isb), 1, nvpa) &
