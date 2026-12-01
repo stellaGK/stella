@@ -162,8 +162,9 @@ def test_whether_the_collision_model_is_accepted_in_any_case(tmp_path, stella_ve
     if stella_version!='master': pytest.skip('Older stella versions only accept "fokker-planck".')
     netcdf_files = {}
     models = ['landau', 'Landau', 'Fokker_Planck']
-    for model in models:
-        folder = tmp_path / model; folder.mkdir()
+    for i, model in enumerate(models):
+        # Number the folders, since 'landau' and 'Landau' are the same folder on macOS
+        folder = tmp_path / f'model_{i}'; folder.mkdir()
         write_input_file([("collision_model = 'landau'", f"collision_model = '{model}'")], folder)
         returncode, output = run_stella_and_capture_output(stella_version, folder)
         assert returncode == 0, f'stella stopped with collision_model = "{model}":\n{output[-2000:]}'
