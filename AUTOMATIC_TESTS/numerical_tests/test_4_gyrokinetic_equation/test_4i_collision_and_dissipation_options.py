@@ -8,7 +8,11 @@
 # different species with the Dougherty operator, ecoll_zeff with the Fokker-Planck
 # operator, exact_conservation_algorithm without exact_conservation, and the
 # factors on the ion collision frequencies with several ion species (impurities).
-# The collision model is accepted in any case and with an underscore.
+# The collision model is accepted in any case and with an underscore. The old
+# names of the hyper-dissipation and Dougherty options (d_hyper, hyp_zed, hyp_vpa,
+# vpa_operator, mu_operator) must give the same simulation as their new names, and
+# include_perpendicular_hyper_dissipation = .false. the same as d_perp = 0; each
+# of these settings must change the simulation.
 ################################################################################
 
 # Python modules
@@ -29,11 +33,37 @@ namelist_fokker_planck = '&collisions_fokker_planck\n  include_field_particle_pa
 impurity = "  type = 'electron'\n  z = -1.0\n/\n&species_parameters_3\n  dens = 0.01\n  fprim = 1.0\n  mass = 6.0\n" \
     "  temp = 1.0\n  tprim = 3.0\n  type = 'ion'\n  z = 6.0\n/"
 
+# Hyper-dissipation in the input file, with the given options
+def hyper(options):
+    return [(end_dissipation, end_dissipation.replace('/', '  hyper_dissipation = .true.\n/')),
+        (namelist_fokker_planck, namelist_fokker_planck + '\n&hyper_dissipation\n' + options + '/')]
+dougherty = [("collision_model = 'fokker-planck'", "collision_model = 'dougherty'"), (namelist_fokker_planck, '')]
+
 # Inputs that must stop stella: replacements in the input file, and part of the message
 stops = {
     'negative_vnew_ref': ([(end_dissipation, '  vnew_ref = -1.0\n/')], 'needs the reference collision frequency vnew_ref >= 0'),
     'unknown_collision_model': ([("collision_model = 'fokker-planck'", "collision_model = 'landau'")],
         'Unknown collision_model "landau"'),
+    'old_and_new_name_of_d_perp': (hyper('  d_hyper = 0.1\n  d_perp = 0.2\n'),
+        'Both the old option d_hyper and its new name d_perp are set'),
+}
+
+# Pairs of inputs that must give the same simulation: the new names, and the old names or an equivalent setting;
+# and a reference input without the setting, which must give another simulation
+same_simulations = {
+    'old_names_of_the_hyper_dissipation': (
+        hyper('  d_perp = 0.5\n  include_zed_hyper_dissipation = .true.\n  include_vpa_hyper_dissipation = .true.\n'),
+        hyper('  d_hyper = 0.5\n  hyp_zed = .true.\n  hyp_vpa = .true.\n'), hyper('')),
+    'perpendicular_hyper_dissipation_switched_off': (
+        hyper('  include_perpendicular_hyper_dissipation = .false.\n  include_vpa_hyper_dissipation = .true.\n'),
+        hyper('  d_perp = 0.0\n  include_vpa_hyper_dissipation = .true.\n'),
+        hyper('  include_vpa_hyper_dissipation = .true.\n')),
+    'old_name_of_the_dougherty_mu_operator': (
+        dougherty + [(end_dissipation, end_dissipation + '\n&collisions_dougherty\n  include_mu_operator = .false.\n/')],
+        dougherty + [(end_dissipation, end_dissipation + '\n&collisions_dougherty\n  mu_operator = .false.\n/')], dougherty),
+    'old_name_of_the_dougherty_vpa_operator': (
+        dougherty + [(end_dissipation, end_dissipation + '\n&collisions_dougherty\n  include_vpa_operator = .false.\n/')],
+        dougherty + [(end_dissipation, end_dissipation + '\n&collisions_dougherty\n  vpa_operator = .false.\n/')], dougherty),
 }
 
 # Inputs that must run with a warning: replacements in the input file, and part of the warning
@@ -128,4 +158,24 @@ def test_whether_the_collision_model_is_accepted_in_any_case(tmp_path, stella_ve
     assert relative_difference(netcdf_files['lower_case'], netcdf_files['mixed_case']) < 1e-10, \
         'collision_model = "Fokker_Planck" gives another simulation than "fokker-planck".'
     print('  -->  collision_model = "Fokker_Planck" gives the same simulation as "fokker-planck".')
+    return
+
+#-------------------------------------------------------------------------------
+#     The old names and equivalent settings give the same simulation          #
+#-------------------------------------------------------------------------------
+@pytest.mark.parametrize('case', same_simulations.keys())
+def test_whether_renamed_dissipation_options_give_the_same_simulation(case, tmp_path, stella_version):
+    if stella_version!='master': pytest.skip('Older stella versions do not have the new option names.')
+    netcdf_files = []
+    for i, replacements in enumerate(same_simulations[case]):
+        folder = tmp_path / f'input_{i}'; folder.mkdir()
+        write_input_file(replacements, folder)
+        returncode, output = run_stella_and_capture_output(stella_version, folder)
+        assert returncode == 0, f'stella stopped ({case}):\n{output[-2000:]}'
+        netcdf_files.append(folder / input_filename.replace('.in', '.out.nc'))
+    difference = relative_difference(netcdf_files[0], netcdf_files[1])
+    assert difference < 1e-10, f'The two inputs differ ({case}; relative difference {difference:.1e}).'
+    change = relative_difference(netcdf_files[2], netcdf_files[0])
+    assert change > 1e-6, f'The setting does not change the simulation ({case}; relative difference {change:.1e}).'
+    print(f'  -->  The two inputs give the same simulation, and another one than the reference ({case}).')
     return

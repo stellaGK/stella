@@ -7,7 +7,9 @@
 ! A small amount of hyper-viscosity is typically employed in simulations to 
 ! avoid spectral pile-up. The form for hyper-viscosity is
 ! 
-!   dg/dt = - <d_hyper> * k_perp**4 / k_perp_max**4 * g
+!   dg/dt = - <d_perp> * k_perp**4 / k_perp_max**4 * g
+! 
+! with hyper-dissipation in z (<d_zed>) and vpa (<d_vpa>) on top, if they are switched on.
 ! 
 !--------------------------------- Questions -----------------------------------
 ! 
@@ -22,14 +24,19 @@
 !   hyper_dissipation = .false
 !/
 !&hyper_dissipation
-!   d_hyper = 0.05
+!   include_perpendicular_hyper_dissipation = .true.
+!   include_zed_hyper_dissipation = .false.
+!   include_vpa_hyper_dissipation = .false.
+!   d_perp = 0.05
 !   d_zed = 0.05
 !   d_vpa = 0.05
-!   hyp_zed = .false.
-!   hyp_vpa = .false.
 !   use_physical_ksqr = .true.
 !   scale_to_outboard = .false.
 !/
+! 
+! Before Nov 2026, d_perp was called d_hyper, and include_zed_hyper_dissipation and
+! include_vpa_hyper_dissipation were called hyp_zed and hyp_vpa; the old names are
+! still read. Internally the old names are used.
 ! 
 !###############################################################################
 module dissipation_hyper
@@ -57,6 +64,8 @@ module dissipation_hyper
    logical :: use_physical_ksqr, scale_to_outboard
    real :: D_hyper, D_zed, D_vpa
    logical :: hyp_vpa, hyp_zed
+   ! Whether the perpendicular hyper-dissipation is included (include_perpendicular_hyper_dissipation)
+   logical :: hyp_perp
    
    ! Variables calculated at initialisation
    real :: k2max  ! Maximum of the perpendicular wanumber squared, i.e., max(kperp**2)
@@ -82,7 +91,7 @@ contains
 
       ! Read hyper dissipation namelist from input file
       call read_namelist_hyper_dissipation (D_hyper, D_zed, D_vpa, &
-         hyp_zed, hyp_vpa, use_physical_ksqr, scale_to_outboard)
+         hyp_zed, hyp_vpa, use_physical_ksqr, scale_to_outboard, hyp_perp)
 
       ! Broadcast the parameters to all processors
       call broadcast(use_physical_ksqr)
@@ -92,6 +101,7 @@ contains
       call broadcast(D_vpa)
       call broadcast(hyp_vpa)
       call broadcast(hyp_zed)
+      call broadcast(hyp_perp)
 
    end subroutine read_parameters_hyper
 
@@ -222,6 +232,9 @@ contains
       integer :: ia, ivmu, iz, it, iky
 
       !-------------------------------------------------------------------------
+
+      ! The perpendicular hyper-dissipation can be switched off, to use only the terms in z or vpa
+      if (.not. hyp_perp) return
 
       ! Assume we only have a single field line
       ia = 1

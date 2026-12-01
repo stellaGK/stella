@@ -846,6 +846,7 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     
     # The options of the Fokker-Planck operator were renamed in Nov 2026, see rename_fokker_planck_options()
     if downgrade: input_parameters = rename_fokker_planck_options(input_parameters, downgrade=True)
+    if downgrade: input_parameters = rename_dissipation_options(input_parameters, downgrade=True)
     
     renamed_variables = { 
         #------------------- dissipation --> dissipation ------------------
@@ -1120,6 +1121,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         # The options of the Fokker-Planck operator were renamed in Nov 2026
         input_parameters = rename_fokker_planck_options(input_parameters)
 
+        # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
+        input_parameters = rename_dissipation_options(input_parameters)
+
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
         if 'knobs' not in input_parameters.keys(): input_parameters['knobs'] = {}
@@ -1204,6 +1208,27 @@ def uses_fokker_planck_operator(input_parameters):
     collisions = input_parameters.get('dissipation_and_collisions_options', {})
     model = str(collisions.get('collision_model', '')).lower().replace('_', '-')
     return model == 'fokker-planck' and collisions.get('include_collisions', False) == True
+
+# In Nov 2026 the options of the hyper-dissipation and of the Dougherty operator were renamed: (namelist, old name, new name)
+dissipation_options = [
+    ('hyper_dissipation', 'd_hyper', 'd_perp'),
+    ('hyper_dissipation', 'hyp_zed', 'include_zed_hyper_dissipation'),
+    ('hyper_dissipation', 'hyp_vpa', 'include_vpa_hyper_dissipation'),
+    ('collisions_dougherty', 'vpa_operator', 'include_vpa_operator'),
+    ('collisions_dougherty', 'mu_operator', 'include_mu_operator'),
+]
+
+def rename_dissipation_options(input_parameters, downgrade=False):
+    '''Rename the options of <dissipation_options>; with <downgrade>, go back to the old names (stella before Nov 2026
+    has no include_perpendicular_hyper_dissipation, so it is left out, which keeps the perpendicular term).'''
+    for namelist, old_name, new_name in dissipation_options:
+        options = input_parameters.get(namelist, {})
+        if downgrade: old_name, new_name = new_name, old_name
+        if old_name in options: options[new_name] = options.pop(old_name)
+    if downgrade and input_parameters.get('hyper_dissipation', {}).pop('include_perpendicular_hyper_dissipation', True) == False:
+        print('Warning: include_perpendicular_hyper_dissipation = .false. does not exist before Nov 2026; set d_hyper = 0 instead.')
+        input_parameters['hyper_dissipation']['d_hyper'] = 0.0
+    return input_parameters
 
 def rename_fokker_planck_options(input_parameters, downgrade=False):
 

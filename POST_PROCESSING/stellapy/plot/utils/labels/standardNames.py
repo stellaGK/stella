@@ -91,6 +91,7 @@ standardNames = {
     "tri"           : "Triangularity",\
     "boundary_option" : "Boundary option",\
     "d_hyper"       : "D hyper",\
+    "d_perp"        : "D perp",\
     "explicit_option" : "Runge Kutta",\
     "cfl_cushion"   : "CFL cushion",\
     "cfl_cushion_upper"   : "CFL cushion up",\

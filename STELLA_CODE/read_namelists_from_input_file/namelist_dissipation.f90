@@ -16,8 +16,8 @@
 !   collisions_dougherty
 !     momentum_conservation = .true.
 !     energy_conservation = .true.
-!     vpa_operator = .true.
-!     mu_operator = .true.
+!     include_vpa_operator = .true.
+!     include_mu_operator = .true.
 !   
 !   collisions_fokker_planck
 !     include_field_particle_part = collisions_implicit
@@ -56,11 +56,12 @@
 !     exact_conservation_algorithm = 'automatic'
 !   
 !   hyper_dissipation
-!     d_hyper = 0.05
+!     include_perpendicular_hyper_dissipation = .true.
+!     include_zed_hyper_dissipation = .false.
+!     include_vpa_hyper_dissipation = .false.
+!     d_perp = 0.05
 !     d_zed = 0.05
 !     d_vpa = 0.05
-!     hyp_zed = .false.
-!     hyp_vpa = .false.
 !     use_physical_ksqr = .true.
 !     scale_to_outboard = .false.
 ! 
@@ -253,15 +254,27 @@ contains
       end subroutine set_default_parameters_collisions_dougherty
 
       !---------------------------- Read input file ----------------------------
+      ! Before Nov 2026 include_vpa_operator and include_mu_operator were called vpa_operator and mu_operator;
+      ! the old names are still read, with a note, and setting both the old and the new name stops stella
       subroutine read_input_file_collisions_dougherty
 
          use file_utils, only: input_unit_exist
 
          implicit none
 
-         namelist /collisions_dougherty/ momentum_conservation, energy_conservation, vpa_operator, mu_operator
+         logical :: include_vpa_operator, include_mu_operator
+
+         namelist /collisions_dougherty/ momentum_conservation, energy_conservation, include_vpa_operator, &
+            include_mu_operator, vpa_operator, mu_operator
+
+         include_vpa_operator = .true.
+         include_mu_operator = .true.
          in_file = input_unit_exist('collisions_dougherty', dexist)
          if (dexist) read (unit=in_file, nml=collisions_dougherty)
+         call combine_renamed_logical('vpa_operator', vpa_operator, 'include_vpa_operator', include_vpa_operator, &
+            .true., 'collisions_dougherty')
+         call combine_renamed_logical('mu_operator', mu_operator, 'include_mu_operator', include_mu_operator, &
+            .true., 'collisions_dougherty')
 
       end subroutine read_input_file_collisions_dougherty
       
@@ -277,8 +290,8 @@ contains
          write (unit, '(A)') '&collisions_dougherty'
          write (unit, '(A, L1)') '  momentum_conservation = ', momentum_conservation
          write (unit, '(A, L1)') '  energy_conservation = ', energy_conservation
-         write (unit, '(A, L1)') '  vpa_operator = ', vpa_operator
-         write (unit, '(A, L1)') '  mu_operator = ', mu_operator
+         write (unit, '(A, L1)') '  include_vpa_operator = ', vpa_operator
+         write (unit, '(A, L1)') '  include_mu_operator = ', mu_operator
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
          
@@ -918,7 +931,7 @@ contains
    !                              HYPER DISSIPATION                            !
    !****************************************************************************
    subroutine read_namelist_hyper_dissipation(D_hyper, D_zed, D_vpa, hyp_zed, &
-      hyp_vpa, use_physical_ksqr, scale_to_outboard)
+      hyp_vpa, use_physical_ksqr, scale_to_outboard, hyp_perp)
 
       use mp, only: proc0, mp_abort
       use parameters_physics, only: initialised_parameters_physics
@@ -928,7 +941,12 @@ contains
       ! Variables that are read from the input file
       logical, intent (out) :: use_physical_ksqr, scale_to_outboard
       real, intent (out) :: D_hyper, D_zed, D_vpa
-      logical, intent (out) :: hyp_vpa, hyp_zed
+      logical, intent (out) :: hyp_vpa, hyp_zed, hyp_perp
+
+      ! The names since Nov 2026 of D_hyper, hyp_zed and hyp_vpa, and the switch of the perpendicular term
+      real :: d_perp
+      logical :: include_zed_hyper_dissipation, include_vpa_hyper_dissipation
+      logical :: include_perpendicular_hyper_dissipation
          
       !-------------------------------------------------------------------------
       
@@ -961,6 +979,13 @@ contains
          hyp_vpa = .false.
          hyp_zed = .false.
 
+         ! The names since Nov 2026: the perpendicular term, dg/dt = -d_perp (k_perp/k_perp_max)^4 g, can be
+         ! switched off, to use only the hyper-dissipation in z or vpa
+         include_perpendicular_hyper_dissipation = .true.
+         include_zed_hyper_dissipation = .false.
+         include_vpa_hyper_dissipation = .false.
+         d_perp = 0.05
+
       end subroutine set_default_parameters_hyper_dissipation
 
       !---------------------------- Read input file ----------------------------
@@ -970,15 +995,30 @@ contains
 
          implicit none
 
-         ! Variables in the <hyper_dissipation> namelist
-         namelist /hyper_dissipation/ D_hyper, D_zed, D_vpa, hyp_zed, &
-            hyp_vpa, use_physical_ksqr, scale_to_outboard
+         ! Variables in the <hyper_dissipation> namelist: the names since Nov 2026, and the old names D_hyper,
+         ! hyp_zed and hyp_vpa, which are still read, with a note (setting both the old and the new name stops stella)
+         namelist /hyper_dissipation/ include_perpendicular_hyper_dissipation, include_zed_hyper_dissipation, &
+            include_vpa_hyper_dissipation, d_perp, D_zed, D_vpa, use_physical_ksqr, scale_to_outboard, &
+            D_hyper, hyp_zed, hyp_vpa
          
          !----------------------------------------------------------------------
 
          ! Overwrite the default input parameters by those specified in the input file
          in_file = input_unit_exist('hyper_dissipation', dexist)
          if (dexist) read (unit=in_file, nml=hyper_dissipation)
+
+         ! Combine the old and the new names
+         if (D_hyper /= 0.05) then
+            if (d_perp /= 0.05) call stop_renamed_option_set_twice('d_hyper', 'd_perp', 'hyper_dissipation')
+            call note_renamed_option('d_hyper', 'd_perp', 'hyper_dissipation')
+         else
+            D_hyper = d_perp
+         end if
+         call combine_renamed_logical('hyp_zed', hyp_zed, 'include_zed_hyper_dissipation', &
+            include_zed_hyper_dissipation, .false., 'hyper_dissipation')
+         call combine_renamed_logical('hyp_vpa', hyp_vpa, 'include_vpa_hyper_dissipation', &
+            include_vpa_hyper_dissipation, .false., 'hyper_dissipation')
+         hyp_perp = include_perpendicular_hyper_dissipation
 
       end subroutine read_input_file_hyper_dissipation
       
@@ -993,13 +1033,14 @@ contains
          !-------------------------------------------------------------------------
 
          write (unit, '(A)') '&hyper_dissipation'
+         write (unit, '(A, L1)') '  include_perpendicular_hyper_dissipation = ', hyp_perp
+         write (unit, '(A, L1)') '  include_zed_hyper_dissipation = ', hyp_zed
+         write (unit, '(A, L1)') '  include_vpa_hyper_dissipation = ', hyp_vpa
+         write (unit, '(A, ES12.4)') '  d_perp = ', D_hyper
+         write (unit, '(A, ES12.4)') '  d_zed = ', D_zed
+         write (unit, '(A, ES12.4)') '  d_vpa = ', D_vpa
          write (unit, '(A, L1)') '  use_physical_ksqr = ', use_physical_ksqr
          write (unit, '(A, L1)') '  scale_to_outboard = ', scale_to_outboard
-         write (unit, '(A, L1)') '  hyp_vpa = ', hyp_vpa
-         write (unit, '(A, L1)') '  hyp_zed = ', hyp_zed
-         write (unit, '(A, ES12.4)') '  D_hyper = ', D_hyper
-         write (unit, '(A, ES12.4)') '  D_zed = ', D_zed
-         write (unit, '(A, ES12.4)') '  D_vpa = ', D_vpa
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 
@@ -1007,6 +1048,50 @@ contains
 
    end subroutine read_namelist_hyper_dissipation
 
+   !****************************************************************************
+   !                       Options that were renamed                           !
+   !****************************************************************************
+   ! An old name counts as set when its value differs from the default (Fortran namelists cannot tell an option
+   ! that was left out from one set to its default); on return, old_value holds the value to use
+   subroutine combine_renamed_logical(old_name, old_value, new_name, new_value, default_value, namelist_name)
+
+      implicit none
+
+      character(len=*), intent(in) :: old_name, new_name, namelist_name
+      logical, intent(in out) :: old_value
+      logical, intent(in) :: new_value, default_value
+
+      if (old_value .neqv. default_value) then
+         if (new_value .neqv. default_value) call stop_renamed_option_set_twice(old_name, new_name, namelist_name)
+         call note_renamed_option(old_name, new_name, namelist_name)
+      else
+         old_value = new_value
+      end if
+
+   end subroutine combine_renamed_logical
+
+   subroutine note_renamed_option(old_name, new_name, namelist_name)
+
+      implicit none
+
+      character(len=*), intent(in) :: old_name, new_name, namelist_name
+
+      write (*, '(A)') 'Note: '//old_name//' in &'//namelist_name//' has been renamed '//new_name// &
+         '; please use the new name.'
+
+   end subroutine note_renamed_option
+
+   subroutine stop_renamed_option_set_twice(old_name, new_name, namelist_name)
+
+      use mp, only: mp_abort
+
+      implicit none
+
+      character(len=*), intent(in) :: old_name, new_name, namelist_name
+
+      call mp_abort('Both the old option '//old_name//' and its new name '//new_name//' are set in &'// &
+         namelist_name//': use only '//new_name//'. Aborting.')
+
+   end subroutine stop_renamed_option_set_twice
+
 end module namelist_dissipation
-
-

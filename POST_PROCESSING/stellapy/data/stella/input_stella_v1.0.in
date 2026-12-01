@@ -421,8 +421,8 @@
 &collisions_dougherty
   momentum_conservation = .true.
   energy_conservation = .true.
-  vpa_operator = .true.
-  mu_operator = .true.
+  include_vpa_operator = .true.
+  include_mu_operator = .true.
 /
 
 &collisions_fokker_planck
@@ -464,11 +464,12 @@
 /
 
 &hyper_dissipation
-  d_hyper = 0.05
+  include_perpendicular_hyper_dissipation = .true.
+  include_zed_hyper_dissipation = .false.
+  include_vpa_hyper_dissipation = .false.
+  d_perp = 0.05
   d_zed = 0.05
   d_vpa = 0.05
-  hyp_zed = .false.
-  hyp_vpa = .false.
   use_physical_ksqr = .true.
   scale_to_outboard = .false.
 /

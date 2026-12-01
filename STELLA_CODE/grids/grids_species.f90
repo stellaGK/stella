@@ -304,13 +304,14 @@ contains
                ! Initialise nu_ss' = 0 for all s'
                spec(is)%vnew = 0.
                
-               ! Set collision frequency for self collisions, i.e., is=is
-               ! FLAG -- only contains self-collisions at the moment
+               ! Set collision frequency for self collisions, i.e., is=is; the collisions between different
+               ! species are left out (for operators that only have like-species collisions, e.g. Dougherty)
                spec(is)%vnew(is) = vnew_ref * spec(is)%dens * spec(is)%z**4 &
                    / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                    
-               ! Set collision frequency for electron-ion collisions
-               ! FLAG -- aren't these electron-electron collisions?
+               ! Add the electron-ion (and electron-impurity) collisions to the electron self-collision frequency:
+               ! nu_ee (1 + Z_eff), the usual approximation of the pitch-angle scattering of electrons off ions with
+               ! effective charge Z_eff, which is then treated as part of the electron-electron operator
                if (spec(is)%type == electron_species) then
                   spec(is)%vnew(is) = spec(is)%vnew(is) * (1.+zeff)
                end if

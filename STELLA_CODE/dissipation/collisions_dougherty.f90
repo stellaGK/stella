@@ -7,7 +7,9 @@
 ! the same collision frequency, a finite-Larmor-radius (classical diffusion)
 ! term, and the momentum and energy restoring terms (momentum_conservation and
 ! energy_conservation). It only has collisions between particles of the same
-! species (it uses spec(is)%vnew(is)).
+! species (it uses spec(is)%vnew(is)). The vpa and mu parts can be left out with
+! include_vpa_operator and include_mu_operator in <collisions_dougherty> (called
+! vpa_operator and mu_operator before Nov 2026, and in this module).
 ! 
 ! Two algorithms:
 !   explicit (advance_collisions_dougherty_explicit): the operator is applied to
