@@ -301,7 +301,6 @@ contains
          call init_nusDpa
 
          if (collisions_implicit) then
-            write (*, *) 'Coll. algorithm: implicit'
             fully_explicit = .false.
 
             call init_local_z
@@ -325,7 +324,12 @@ contains
          do is = 1, nspec
             vnew_max = max(vnew_max, maxval(spec(is)%vnew))
          end do
-         cfl_dt_collisions = min(2.0 * dvpa**2 / vnew_max, minval(bmag) / (vnew_max * maxval(mu(2:) / dmu(:nmu - 1)**2)))
+         ! With every collision frequency zero (e.g. without like-species collisions) there is no limit
+         if (vnew_max > 0.0) then
+            cfl_dt_collisions = min(2.0 * dvpa**2 / vnew_max, minval(bmag) / (vnew_max * maxval(mu(2:) / dmu(:nmu - 1)**2)))
+         else
+            cfl_dt_collisions = huge(0.0)
+         end if
       end if
 
       initialised_fokker_planck = .true.
@@ -411,11 +415,11 @@ contains
          end do
       end do
 
-      nux = nuxfac * (nupa - deflknob * nuD)
+      nux = nuxfac * (nupa - nuD)
 
       if (nspec > 1) then
          ! eiediffknob controls e-i energy diffusion, note that it is also used in blockmatrix
-         nux(:, :, :, 2, 1) = nuxfac * (eiediffknob * nupa(:, :, :, 2, 1) - eideflknob * deflknob * nuD(:, :, :, 2, 1))
+         nux(:, :, :, 2, 1) = nuxfac * (eiediffknob * nupa(:, :, :, 2, 1) - eideflknob * nuD(:, :, :, 2, 1))
          nuD(:, :, :, 2, 1) = eideflknob * nuD(:, :, :, 2, 1)
       end if
 
@@ -586,13 +590,13 @@ contains
                            mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) / xp**3
+                              nuDp = spec(is)%vnew(isb) / xp**3
                            else
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
                          + (gam_mup*(-1) / dmu(imu) - gam_mu*(-1) / dmu(imu)) * mu(imu) / (dmu(imu) / 2.)) / mw(iv, imu, iz, is) / (dmu(imu) / 2.+mu(imu))
@@ -667,13 +671,13 @@ contains
                            mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) / xm**3
+                              nuDm = spec(is)%vnew(isb) / xm**3
                            else
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            if (density_conservation) then
                               ! to ensure density conservation we assume that the argument of the outer derivative vanishes at nmu+1/2, ie
@@ -760,17 +764,17 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) / xp**3
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) / xm**3
+                              nuDp = spec(is)%vnew(isb) / xp**3
+                              nuDm = spec(is)%vnew(isb) / xm**3
                            else
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
 
@@ -813,9 +817,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      xmv = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
                    nupamv = vfac*spec(is)%vnew(isb)*2*(erf(xmv/sqrt(massr))-xmv/sqrt(massr)*(2/sqrt(pi))*exp(-xmv**2/massr)) / (2*xmv**2/massr)/xmv**3
                      if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                        nuDmv = eidefl * deflknob * vfac * spec(is)%vnew(isb) / xmv**3
+                        nuDmv = vfac * spec(is)%vnew(isb) / xmv**3
                      else
-                        nuDmv = eidefl * deflknob * vfac * spec(is)%vnew(isb) * (erf(xmv / sqrt(massr)) &
+                        nuDmv = vfac * spec(is)%vnew(isb) * (erf(xmv / sqrt(massr)) &
                                - (erf(xmv / sqrt(massr)) - xmv / sqrt(massr) * (2 / sqrt(pi)) * exp(-xmv**2 / massr)) / (2 * xmv**2 / massr)) / xmv**3
                      end if
                      if (imu == 1) then
@@ -847,13 +851,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) / xp**3
+                              nuDp = spec(is)%vnew(isb) / xp**3
                            else
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
 
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
@@ -935,13 +939,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) / xm**3
+                              nuDm = spec(is)%vnew(isb) / xm**3
                            else
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-     gam_mu  = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+     gam_mu  = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            if (density_conservation) then
                               ! to ensure density conservation we assume that the argument of the outer derivative vanishes at nmu+1/2, ie
@@ -1029,15 +1033,15 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) / xp**3
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) / xm**3
+                              nuDp = spec(is)%vnew(isb) / xp**3
+                              nuDm = spec(is)%vnew(isb) / xm**3
                            else
-                                     nuDp = eidefl*deflknob*spec(is)%vnew(isb)*(erf(xp/sqrt(massr))-(erf(xp/sqrt(massr))-xp/sqrt(massr)*(2/sqrt(pi))*exp(-xp**2/massr)) / (2*xp**2/massr)) / xp**3
-                                     nuDm = eidefl*deflknob*spec(is)%vnew(isb)*(erf(xm/sqrt(massr))-(erf(xm/sqrt(massr))-xm/sqrt(massr)*(2/sqrt(pi))*exp(-xm**2/massr)) / (2*xm**2/massr)) / xm**3
+                                     nuDp = spec(is)%vnew(isb)*(erf(xp/sqrt(massr))-(erf(xp/sqrt(massr))-xp/sqrt(massr)*(2/sqrt(pi))*exp(-xp**2/massr)) / (2*xp**2/massr)) / xp**3
+                                     nuDm = spec(is)%vnew(isb)*(erf(xm/sqrt(massr))-(erf(xm/sqrt(massr))-xm/sqrt(massr)*(2/sqrt(pi))*exp(-xm**2/massr)) / (2*xm**2/massr)) / xm**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                            bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
@@ -1084,12 +1088,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                    nupamv = vfac*spec(is)%vnew(isb)*2*(erf(xmv/sqrt(massr))-xmv/sqrt(massr)*(2/sqrt(pi))*exp(-xmv**2/massr)) / (2*xmv**2/massr)/xmv**3
                    nupapv = vfac*spec(is)%vnew(isb)*2*(erf(xpv/sqrt(massr))-xpv/sqrt(massr)*(2/sqrt(pi))*exp(-xpv**2/massr)) / (2*xpv**2/massr)/xpv**3
                      if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                        nuDmv = eidefl * deflknob * vfac * spec(is)%vnew(isb) / xmv**3
-                        nuDpv = eidefl * deflknob * vfac * spec(is)%vnew(isb) / xpv**3
+                        nuDmv = vfac * spec(is)%vnew(isb) / xmv**3
+                        nuDpv = vfac * spec(is)%vnew(isb) / xpv**3
                      else
-                        nuDmv = eidefl * deflknob * vfac * spec(is)%vnew(isb) * (erf(xmv / sqrt(massr)) &
+                        nuDmv = vfac * spec(is)%vnew(isb) * (erf(xmv / sqrt(massr)) &
                                - (erf(xmv / sqrt(massr)) - xmv / sqrt(massr) * (2 / sqrt(pi)) * exp(-xmv**2 / massr)) / (2 * xmv**2 / massr)) / xmv**3
-                        nuDpv = eidefl * deflknob * vfac * spec(is)%vnew(isb) * (erf(xpv / sqrt(massr)) &
+                        nuDpv = vfac * spec(is)%vnew(isb) * (erf(xpv / sqrt(massr)) &
                                - (erf(xpv / sqrt(massr)) - xpv / sqrt(massr) * (2 / sqrt(pi)) * exp(-xpv**2 / massr)) / (2 * xpv**2 / massr)) / xpv**3
                      end if
 
@@ -1134,13 +1138,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) / xp**3
+                              nuDp = spec(is)%vnew(isb) / xp**3
                            else
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
                          + (gam_mup*(-1) / dmu(imu) - gam_mu*(-1) / dmu(imu)) * mu(imu) / (dmu(imu) / 2.)) / mw(iv, imu, iz, is) / (dmu(imu) / 2.+mu(imu))
@@ -1216,13 +1220,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) / xm**3
+                              nuDm = spec(is)%vnew(isb) / xm**3
                            else
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
 
                            if (density_conservation) then
@@ -1318,17 +1322,17 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (eimassr_approx)) then
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) / xp**3
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) / xm**3
+                              nuDp = spec(is)%vnew(isb) / xp**3
+                              nuDm = spec(is)%vnew(isb) / xm**3
                            else
-                              nuDp = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
-                              nuDm = eidefl * deflknob * spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+eidefl*deflknob*nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                            ! mu_operator (interior treatment):
@@ -1369,21 +1373,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       end do
       end do
 
-      if (testpart .eqv. .false.) then
+      ! Without the test-particle part (testpart = .false., to test the field-particle part alone) all blocks
+      ! are zero: the identity of 1 - C^{ab} is added once below, after the blocks of all species are summed.
+      ! (Before Nov 2026 the diagonal blocks were set to 1 for every species pair, which gave (nspec + 1) times
+      ! the identity.) The classical (FLR) diffusion below is part of the test-particle part and left out too.
+      if (.not. testpart) then
          aa_blcs = 0.
          cc_blcs = 0.
          bb_blcs = 0.
-         do is = 1, nspec
-            do isb = 1, nspec
-               do imu = 1, nmu
-                  do iv = 1, nvpa
-                     do ikxkyzt = ikxkyzt_first, ikxkyzt_last
-                        bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = 1. ! AVB: in beta
-                     end do
-                  end do
-               end do
-            end do
-         end do
       end if
 
       ! construct full block matrix
@@ -1525,7 +1522,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             do iv = 1, nvpa
                do imu = 1, nmu
                   ivv = nmu * (iv - 1) + imu
-                  cdiffmat_band(nmu + 1 + nmu + 1 + 1, ivv, ikxkyzt, is) = cdiffmat_band(nmu + 1 + nmu + 1 + 1, ivv, ikxkyzt, is) &
+                  if (testpart) cdiffmat_band(nmu + 1 + nmu + 1 + 1, ivv, ikxkyzt, is) = cdiffmat_band(nmu + 1 + nmu + 1 + 1, ivv, ikxkyzt, is) &
                      + code_dt * cfac * kperp2(iky, ikx, ia, iz) * gyro_diffusion_coefficient(iv, imu, iz, is)
                end do
             end do
@@ -1707,14 +1704,15 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      jm(imu, 0, iky, ikx, izs, is) = j0(arg)**aj0exp
                   end do
                   do mm = 1, lmax
+                     ! the same argument as J_0, with bess_fac (0 for a drift-kinetic species)
                      if (mm == 1) then
                         do imu = 1, nmu
-                           arg = spec(is)%smz_psi0 * sqrt(vperp2(ia, iz, imu) * kperp2(iky, ikx, ia, iz)) / bmag(ia, iz)
+                           arg = spec(is)%bess_fac * spec(is)%smz_psi0 * sqrt(vperp2(ia, iz, imu) * kperp2(iky, ikx, ia, iz)) / bmag(ia, iz)
                            jm(imu, mm, iky, ikx, izs, is) = bessel_jn(mm, arg)**aj1exp * aj1fac
                         end do
                      else
                         do imu = 1, nmu
-                           arg = spec(is)%smz_psi0 * sqrt(vperp2(ia, iz, imu) * kperp2(iky, ikx, ia, iz)) / bmag(ia, iz)
+                           arg = spec(is)%bess_fac * spec(is)%smz_psi0 * sqrt(vperp2(ia, iz, imu) * kperp2(iky, ikx, ia, iz)) / bmag(ia, iz)
                            jm(imu, mm, iky, ikx, izs, is) = bessel_jn(mm, arg)
                         end do
                      end if
@@ -2358,7 +2356,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       do iz = -nzgrid, nzgrid
          ikxkyzt = idx(kxkyzt_lo, naky, 1, iz, 1)
-         if (ikxkyzt >= kxkyzt_lo%llim_proc .and. ikxkyzt <= kxkyzt_lo%ulim_proc) then
+         ! without a-b collisions (vnew = 0) the operator and the term are zero
+         if (ikxkyzt >= kxkyzt_lo%llim_proc .and. ikxkyzt <= kxkyzt_lo%ulim_proc .and. spec(isa)%vnew(isb) /= 0.) then
             vec(:, iz) = factor * tp_f0moments(:, moment, izl(iz), isa, isb) / code_dt / spec(isa)%vnew(isb)
          else
             vec(:, iz) = 0.
@@ -3893,7 +3892,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = 1
       vpap = 0.5 * (vpa(iv) + vpa(iv + 1))
       xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
       nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
       dvpahp = (h(iv + 1, imu) / mw(iv + 1, imu, iz, is) - h(iv, imu) / mw(iv, imu, iz, is)) / dvpa
@@ -3923,7 +3922,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = nvpa
       vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
       xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
       nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       mwm = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
       dvpahm = (h(iv, imu) / mw(iv, imu, iz, is) - h(iv - 1, imu) / mw(iv - 1, imu, iz, is)) / dvpa
@@ -3957,8 +3956,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
          xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
          xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-         nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
          nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
          nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
@@ -4055,7 +4054,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mup = 0.5 * (mu(imu) + mu(imu + 1))
       mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
       xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
-      nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
       nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       ! second mu-derivative term at mu_{i}:
       ! use d/dmu[...]_{1} = ([...]_{1+1/2} - [...]_{0})/(dmu_{1}/2+mu(1)), where [...]_{0} is a ghost cell at mu_{0} = 0, with [...]_{0} = 0.
@@ -4063,7 +4062,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                + (2 * (nupap * mup**2 + nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp * Dmuh_p &
                - 2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh)*mu(imu)/(dmu(imu)/2.) )/(mu(imu)+dmu(imu)/2.)
       ! add differential terms and gyro-diffusive term:
-      Dh(iv, imu) = Dmuh2 + Dmuh1 - cfac * 0.5 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
+      Dh(iv, imu) = Dmuh2 + Dmuh1 - cfac * 0.5 * kperp2(iky, ikx, ia, iz) * (spec(is)%bess_fac * spec(is)%smz / bmag(ia, iz))**2 &
                 * (nupa(iv, imu, iz, is, is) * bmag(ia, iz) * mu(imu) + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))) * h(iv, imu)
 
       imu = nmu
@@ -4097,7 +4096,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mum = 0.5 * (mu(imu) + mu(imu - 1))
       mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
       xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-      nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
       nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       ! second mu-derivative term at mu_{nmu}:
       ! use d/dmu[...]_{nmu} = ([...]_{nmu+1} - [...]_{nmu-1/2})/(dmu_{nmu-1}/2+dmu(nmu-1)), where [...]_{nmu+1} is a ghost cell at mu = mu_{nmu} + dmu(nmu-1), with [...]_{nmu+1} = 0.
@@ -4106,7 +4105,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                + (-2 * (nupa(iv, imu, iz, is, is) * mu(imu)**2 + nuD(iv, imu, iz, is, is) * vpa(iv)**2 / (2 * bmag(ia, iz)) &
                         * mu(imu)) * mw(iv, imu, iz, is) * Dmuh) * dmu(imu - 1) / 2./dmu(imu - 1)) / (dmu(imu - 1) / 2.+dmu(imu - 1))
       ! add differential terms and gyro-diffusive term:
-      Dh(iv, imu) = Dmuh2 + Dmuh1 - cfac * 0.5 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
+      Dh(iv, imu) = Dmuh2 + Dmuh1 - cfac * 0.5 * kperp2(iky, ikx, ia, iz) * (spec(is)%bess_fac * spec(is)%smz / bmag(ia, iz))**2 &
                 * (nupa(iv, imu, iz, is, is) * bmag(ia, iz) * mu(imu) + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))) * h(iv, imu)
 
       do imu = 2, nmu - 1
@@ -4143,8 +4142,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
          xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
          xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-         nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
          nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
          nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          ! second mu-derivative term at mu_{i}:
@@ -4153,7 +4152,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                  + (2 * (nupap * mup**2 + nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp * Dmuh_p - 2 * (nupa(iv, imu, iz, is, is) * mu(imu)**2 &
                        +nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh )*dmu(imu-1)/dmu(imu) )*2/(dmu(imu-1)+dmu(imu))
          ! add differential terms and gyro-diffusive term:
-         Dh(iv,imu) = Dmuh2 + Dmuh1 - cfac*0.5*kperp2(iky,ikx,ia,iz)*(spec(is)%smz/bmag(ia,iz))**2*(nupa(iv,imu,iz,is,is)*bmag(ia,iz)*mu(imu) &
+         Dh(iv,imu) = Dmuh2 + Dmuh1 - cfac*0.5*kperp2(iky,ikx,ia,iz)*(spec(is)%bess_fac*spec(is)%smz/bmag(ia,iz))**2*(nupa(iv,imu,iz,is,is)*bmag(ia,iz)*mu(imu) &
                                                                       + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))) * h(iv, imu)
       end do
 
@@ -4183,7 +4182,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = 1
       vpap = 0.5 * (vpa(iv) + vpa(iv + 1))
       xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
       nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
       dvpahp = (h(iv + 1, imu) / mw(iv + 1, imu, iz, is) - h(iv, imu) / mw(iv, imu, iz, is)) / dvpa
@@ -4213,7 +4212,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = nvpa
       vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
       xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
       nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       mwm = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
       dvpahm = (h(iv, imu) / mw(iv, imu, iz, is) - h(iv - 1, imu) / mw(iv - 1, imu, iz, is)) / dvpa
@@ -4247,8 +4246,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
          xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
          xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-         nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
          nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
          nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
@@ -4363,7 +4362,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mup = 0.5 * (mu(imu) + mu(imu + 1))
       mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
       xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
-      nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
       nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       ! second mu-derivative term at mu_{i}:
       ! use d/dmu[...]_{1} = ([...]_{1+1/2} - [...]_{0})/(dmu_{1}/2+mu(1)), where [...]_{0} is a ghost cell at mu_{0} = 0, with [...]_{0} = 0.
@@ -4371,7 +4370,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                + (2 * (nupap * mup**2 + nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp * Dmuh_p &
         - 2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh)*mu(imu)/(dmu(imu)/2.) )/(mu(imu)+dmu(imu)/2.)
       ! add differential terms and gyro-diffusive term:
-      Dh(iv, imu) = Dmuh2 + Dmuh1 - cfac * 0.5 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
+      Dh(iv, imu) = Dmuh2 + Dmuh1 - cfac * 0.5 * kperp2(iky, ikx, ia, iz) * (spec(is)%bess_fac * spec(is)%smz / bmag(ia, iz))**2 &
                 * (nupa(iv, imu, iz, is, is) * bmag(ia, iz) * mu(imu) + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))) * h(iv, imu)
 
       do imu = 2, nmu - 1
@@ -4413,8 +4412,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
          xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
          xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-         nuDp = spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nuDp = deflknob * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
          nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
          nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          ! second mu-derivative term at mu_{i}:
@@ -4423,7 +4422,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   + (2 * (nupap * mup**2 + nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp * Dmuh_p &
             - 2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh )*dmu(imu-1)/dmu(imu) )*2/(dmu(imu-1)+dmu(imu))
          ! add differential terms and gyro-diffusive term:
-         Dh(iv,imu) = Dmuh2 + Dmuh1 - cfac*0.5*kperp2(iky,ikx,ia,iz)*(spec(is)%smz/bmag(ia,iz))**2*(nupa(iv,imu,iz,is,is)*bmag(ia,iz)*mu(imu) &
+         Dh(iv,imu) = Dmuh2 + Dmuh1 - cfac*0.5*kperp2(iky,ikx,ia,iz)*(spec(is)%bess_fac*spec(is)%smz/bmag(ia,iz))**2*(nupa(iv,imu,iz,is,is)*bmag(ia,iz)*mu(imu) &
                                                                       + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))) * h(iv, imu)
       end do
 
@@ -4457,7 +4456,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mum = 0.5 * (mu(imu) + mu(imu - 1))
       mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
       xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-      nuDm = spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nuDm = deflknob * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
       nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       ! second mu-derivative term at mu_{nmu}:
       ! to ensure density conservation
@@ -4467,7 +4466,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                + (-2 * (nupa(iv, imu, iz, is, is) * mu(imu)**2 + nuD(iv, imu, iz, is, is) * vpa(iv)**2 / (2 * bmag(ia, iz)) * mu(imu)) &
                   * mw(iv, imu, iz, is) * Dmuh) * dmu(imu - 1) / dmu(imu - 1)) / (dmu(imu - 1) / 2.+dmu(imu - 1) / 2.)
       ! add differential terms and gyro-diffusive term:
-      Dh(iv,imu) = Dmuh2 + Dmuh1 - cfac*0.5*kperp2(iky,ikx,ia,iz)*(spec(is)%smz/bmag(ia,iz))**2*(nupa(iv,imu,iz,is,is)*bmag(ia,iz)*mu(imu) &
+      Dh(iv,imu) = Dmuh2 + Dmuh1 - cfac*0.5*kperp2(iky,ikx,ia,iz)*(spec(is)%bess_fac*spec(is)%smz/bmag(ia,iz))**2*(nupa(iv,imu,iz,is,is)*bmag(ia,iz)*mu(imu) &
                                                                       + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))) * h(iv, imu)
 
    end subroutine mu_differential_operator_fp_conservative
@@ -4808,26 +4807,25 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       integer, intent(in) :: iv, imu, iz, is
 
-      real :: eiediff, eidefl, nusum
+      real :: eiediff, nusum
       integer :: isb, ia
 
       ia = 1
       ! intra-species
-      nusum = nupa(iv, imu, iz, is, is) * bmag(ia, iz) * mu(imu) + deflknob * nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))
+      nusum = nupa(iv, imu, iz, is, is) * bmag(ia, iz) * mu(imu) + nuD(iv, imu, iz, is, is) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))
       ! inter-species
       do isb = 1, nspec
          if (isb == is) cycle
          if ((is == 2) .and. (isb == 1)) then
             eiediff = eiediffknob
-            eidefl = eideflknob
          else
             eiediff = 1
-            eidefl = 1
          end if
          nusum = nusum + eiediff * nupa(iv, imu, iz, is, isb) * bmag(ia, iz) * mu(imu) &
-                 + eidefl * deflknob * nuD(iv, imu, iz, is, isb) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))
+                 + nuD(iv, imu, iz, is, isb) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))
       end do
-      gyro_diffusion_coefficient = 0.5 * (spec(is)%smz / bmag(ia, iz))**2 * nusum
+      ! (k_perp rho)^2 / k_perp^2 of species is, with bess_fac as in the argument of the Bessel functions
+      gyro_diffusion_coefficient = 0.5 * (spec(is)%bess_fac * spec(is)%smz / bmag(ia, iz))**2 * nusum
 
    end function gyro_diffusion_coefficient
 
@@ -4876,7 +4874,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          ! the diagonal finite-Larmor-radius term of cdiffmat_band (see init_fp_diffmatrix)
          do iv = 1, nvpa
             do imu = 1, nmu
-               flr_diag(iv, imu) = 1. + code_dt * cfac * kperp2(iky, ikx, ia, iz) * gyro_diffusion_coefficient(iv, imu, iz, is)
+               flr_diag(iv, imu) = 1.
+               if (testpart) flr_diag(iv, imu) = flr_diag(iv, imu) + code_dt * cfac * kperp2(iky, ikx, ia, iz) * gyro_diffusion_coefficient(iv, imu, iz, is)
             end do
          end do
       end if
