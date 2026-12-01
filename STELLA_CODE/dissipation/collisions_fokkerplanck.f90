@@ -81,7 +81,8 @@ module collisions_fokkerplanck
    logical :: spitzer_problem, no_j1l1, no_j1l2, no_j0l2
    logical :: fieldpart, testpart
    logical :: interspec, intraspec
-   logical :: advfield_coll
+   ! The algorithm of exact_conservation: 'automatic' (from the mu grid), 'block_products' or 'test_particle_matrix'
+   character(len=30) :: exact_conservation_algorithm
 
    integer :: nresponse = 1
    real :: cfac
@@ -90,7 +91,6 @@ module collisions_fokkerplanck
    logical :: eimassr_approx
    integer :: jmax = 1
    integer :: lmax = 1
-   integer :: nvel_local
 
    real, dimension(:, :), allocatable :: aa_vpa, bb_vpa, cc_vpa
    complex, dimension(:, :, :), allocatable :: fp_response
@@ -119,9 +119,6 @@ module collisions_fokkerplanck
    real, dimension(:, :, :, :), allocatable :: mw, modmw
    real, dimension(:, :, :), allocatable :: velvpamu
    integer :: info
-
-   real, dimension(:), allocatable :: wgts_v
-   real, dimension(:), allocatable :: vel
 
    real, dimension(:, :, :, :, :, :, :, :), allocatable :: deltaj, deltaj_tp
    complex, dimension(:, :, :, :), allocatable :: deltajint
@@ -158,24 +155,45 @@ contains
    !****************************************************************************
    !                                      Title
    !****************************************************************************
-   subroutine read_parameters_fp
+   ! The checks of the options in init_collisions_fp are made by every processor, but mp_abort only prints its
+   ! message on proc0, so another processor could end the run before the message is printed: stop on proc0 only
+   subroutine abort_on_proc0(message)
+
+      use mp, only: proc0, mp_abort
+
+      implicit none
+
+      character(len=*), intent(in) :: message
+
+      if (proc0) call mp_abort(message)
+
+   end subroutine abort_on_proc0
+
+   subroutine read_parameters_fp(collisions_implicit)
 
       use mp, only: broadcast
       use namelist_dissipation, only: read_namelist_collisions_fokker_planck
 
       implicit none
 
+      ! In: whether <dissipation_and_collisions_options> asks for implicit collisions. Out: .false. if the
+      ! explicit algorithm is used, which is chosen with use_explicit_algorithm in the developer namelist
+      logical, intent(in out) :: collisions_implicit
+
+      logical :: explicit_algorithm
+
       !----------------------------------------------------------------------
 
-      ! Read collisions namelist from input file
-      call read_namelist_collisions_fokker_planck (testpart, fieldpart, lmax, jmax, nvel_local, &
+      ! Read the namelists <collisions_fokker_planck> and <collisions_fokker_planck_developers>; the options are
+      ! returned under the internal names of this module, see read_namelist_collisions_fokker_planck
+      call read_namelist_collisions_fokker_planck(collisions_implicit, testpart, fieldpart, lmax, jmax, &
                interspec, intraspec, iiknob, ieknob, eeknob, eiknob, &
                eiediffknob, eideflknob, deflknob, eimassr_approx, &
-               advfield_coll, spitzer_problem, density_conservation, &
+               spitzer_problem, density_conservation, &
                density_conservation_field, density_conservation_tp, &
-               exact_conservation, exact_conservation_tp, &
+               exact_conservation, exact_conservation_algorithm, &
                vpa_operator, mu_operator, &
-               cfac, nuxfac, i1fac, i2fac, no_j1l1, no_j1l2, no_j0l2)
+               cfac, nuxfac, i1fac, i2fac, no_j1l1, no_j1l2, no_j0l2, explicit_algorithm)
 
       ! Broadcast the parameters to all processors
       call broadcast(fieldpart)
@@ -190,12 +208,11 @@ contains
       call broadcast(deflknob)
       call broadcast(eimassr_approx)
       call broadcast(eideflknob)
-      call broadcast(advfield_coll)
       call broadcast(density_conservation)
       call broadcast(density_conservation_field)
       call broadcast(density_conservation_tp)
       call broadcast(exact_conservation)
-      call broadcast(exact_conservation_tp)
+      call broadcast(exact_conservation_algorithm)
       call broadcast(spitzer_problem)
       call broadcast(vpa_operator)
       call broadcast(mu_operator)
@@ -203,12 +220,18 @@ contains
       call broadcast(nuxfac)
       call broadcast(jmax)
       call broadcast(lmax)
-      call broadcast(nvel_local)
       call broadcast(i1fac)
       call broadcast(i2fac)
       call broadcast(no_j1l1)
       call broadcast(no_j1l2)
       call broadcast(no_j0l2)
+      call broadcast(explicit_algorithm)
+
+      if (explicit_algorithm) collisions_implicit = .false.
+
+      ! The user's exact_conservation is turned into one of the two algorithms in init_collisions_fp, once the
+      ! mu grid is known
+      exact_conservation_tp = .false.
 
    end subroutine read_parameters_fp
 
@@ -222,12 +245,12 @@ contains
    subroutine init_collisions_fp(collisions_implicit, cfl_dt_collisions)
 
       use grids_species, only: spec, nspec, has_electron_species
-      use grids_velocity, only: dvpa, dmu, mu, nmu
+      use grids_velocity, only: dvpa, dmu, mu, nmu, equally_spaced_mu_grid, conservative_wgts_vpa
       use geometry, only: bmag
       use parallelisation_layouts
       use parameters_numerical, only: fully_explicit
       use common_types, only: spec_type
-      use mp, only: mp_abort, nproc
+      use mp, only: mp_abort, nproc, proc0
 
       implicit none
 
@@ -253,23 +276,89 @@ contains
          ! (advance_collisions_fp_explicit) applies the test-particle operator only, so stop instead of
          ! silently running without the field-particle part
          if (fieldpart .and. .not. collisions_implicit) then
-            call mp_abort('The field-particle part of the Fokker-Planck operator (fieldpart = .true.) is only ' &
-               //'implemented for implicit collisions (collisions_implicit = .true.). Aborting.')
+            call abort_on_proc0('The field-particle part of the Fokker-Planck operator (include_field_particle_part = .true.) ' &
+               //'is only implemented in the implicit algorithm. Aborting.')
+         end if
+
+         ! The explicit algorithm only has like-species collisions (it uses vnew(is) of the species itself), so stop
+         ! instead of silently dropping the collisions between different species
+         if (.not. collisions_implicit .and. interspec .and. nspec > 1) then
+            call abort_on_proc0('The explicit Fokker-Planck algorithm only has collisions between particles of the same ' &
+               //'species: with several species, set include_unlike_species_collisions = .false. in ' &
+               //'&collisions_fokker_planck. Aborting.')
+         end if
+
+         ! The explicit algorithm always applies the whole test-particle operator and has no source term of the Spitzer
+         ! problem, so stop instead of silently ignoring these developer options
+         if (.not. collisions_implicit .and. (.not. testpart .or. spitzer_problem)) then
+            call abort_on_proc0('The explicit Fokker-Planck algorithm always has the whole test-particle part and no ' &
+               //'Spitzer problem: include_test_particle_part = .false. and spitzer_problem = .true. need the implicit ' &
+               //'algorithm. Aborting.')
+         end if
+
+         ! exact_conservation (conserve momentum and energy to machine precision) has two algorithms, chosen from
+         ! the mu grid unless the developer option exact_conservation_algorithm says otherwise:
+         !  - on the equally spaced mu grid, 'block_products' (internally exact_conservation): the test-particle
+         !    operator applied to vpa F0 and v^2 F0 is taken from the blocks of the matrix (cheap, MPI parallel);
+         !  - on the Gauss-Laguerre mu grid, 'test_particle_matrix' (internally exact_conservation_tp): the field-
+         !    particle terms are computed with the dense test-particle matrix (expensive, and with several species
+         !    not MPI parallel).
+         ! Both need the discretisation of the test-particle part that conserves density (density_conservation), set
+         ! here: without it the energy is only conserved to about 1e-4 (equally spaced) or 1e-2 (Gauss-Laguerre). On
+         ! the Gauss-Laguerre grid that discretisation alone does not conserve the density, so the density term of
+         ! density_conservation_tp is added too. With ions and electrons (test 4g), the momentum and energy are then
+         ! conserved to about 1e-12 on both grids, the density to 1e-11 (equally spaced) and 1e-8 (Gauss-Laguerre).
+         if (exact_conservation) then
+            if (.not. fieldpart) call abort_on_proc0('exact_conservation needs the field-particle part of the ' &
+               //'Fokker-Planck operator (include_field_particle_part = .true.). Aborting.')
+            if (.not. testpart) call abort_on_proc0('exact_conservation needs the test-particle part of the ' &
+               //'Fokker-Planck operator (include_test_particle_part = .true.). Aborting.')
+            if (lmax /= 1 .or. jmax /= 1) call abort_on_proc0('exact_conservation only works with ' &
+               //'field_particle_lmax = field_particle_jmax = 1. Aborting.')
+            ! The exact conservation terms assume that the test-particle operator has no mixed (nux) derivative
+            ! terms, whose discretisation does not conserve; with them, exact_conservation conserves the energy
+            ! worse than without it. Dropping them changes the operator, so it is left to the user.
+            if (nuxfac /= 0.) call abort_on_proc0('exact_conservation only works without the mixed-derivative terms ' &
+               //'of the test-particle part: set include_mixed_derivative_terms = .false. in ' &
+               //'&collisions_fokker_planck_developers. Aborting.')
+            ! Without the conservative vpa weights the energy is only conserved to 1e-5 to 1e-2
+            if (.not. conservative_wgts_vpa) call abort_on_proc0('exact_conservation needs the conservative vpa ' &
+               //'integration weights: set conservative_wgts_vpa = .true. in &velocity_grids. Aborting.')
+            if (exact_conservation_algorithm == 'test_particle_matrix' .or. &
+                (exact_conservation_algorithm == 'automatic' .and. .not. equally_spaced_mu_grid)) then
+               exact_conservation = .false.
+               exact_conservation_tp = .true.
+               if (.not. equally_spaced_mu_grid) density_conservation_tp = .true.
+               if (proc0) write (*, '(A)') 'Warning: exact_conservation on the Gauss-Laguerre mu grid uses the ' &
+                  //'dense test-particle matrix, (nvpa*nmu)^2 complex numbers per point and species pair, and a ' &
+                  //'matrix product every time step; the equally spaced mu grid (equally_spaced_mu_grid = .true.) ' &
+                  //'is much cheaper.'
+            else
+               if (.not. equally_spaced_mu_grid) call abort_on_proc0('exact_conservation_algorithm = "block_products" ' &
+                  //'needs the equally spaced mu grid (equally_spaced_mu_grid = .true.). Aborting.')
+            end if
+            density_conservation = .true.
+            if (proc0) then
+               if (exact_conservation) then
+                  write (*, '(A)') 'exact_conservation: using the block-products algorithm, with density_conservation.'
+               else
+                  if (density_conservation_tp) then
+                     write (*, '(A)') 'exact_conservation: using the test-particle-matrix algorithm, with ' &
+                        //'density_conservation and density_conservation_tp.'
+                  else
+                     write (*, '(A)') 'exact_conservation: using the test-particle-matrix algorithm, with density_conservation.'
+                  end if
+               end if
+            end if
          end if
 
          ! With several species, these options use the test-particle matrices (blockmatrix) of another
          ! species at the same (ky,kx,z) point (get_psi, get_testpart_density), which are only available
          ! when that block is on the same processor; otherwise the term is silently skipped
          if (fieldpart .and. (exact_conservation_tp .or. density_conservation_tp) .and. nspec > 1 .and. nproc > 1) then
-            call mp_abort('The options exact_conservation_tp and density_conservation_tp of the Fokker-Planck ' &
-               //'field-particle part are not MPI parallel for several species: run on one processor. Aborting.')
-         end if
-
-         ! The exact conservation terms assume that the test-particle operator has no mixed (nux) derivative terms, whose
-         ! discretisation does not conserve; with them, exact_conservation conserves the energy worse than without it
-         if (fieldpart .and. exact_conservation .and. nuxfac /= 0.) then
-            call mp_abort('The option exact_conservation of the Fokker-Planck field-particle part only works without ' &
-               //'the mixed derivative terms of the test-particle part: set nuxfac = 0. Aborting.')
+            call abort_on_proc0('exact_conservation on the Gauss-Laguerre mu grid and field_particle_density_from_test_particle ' &
+               //'are not MPI parallel for several species: run on one processor, or use exact_conservation on the ' &
+               //'equally spaced mu grid (equally_spaced_mu_grid = .true.). Aborting.')
          end if
 
          ! disable inter-species collisions if interspec==false
@@ -312,6 +401,19 @@ contains
             end do
          end do
 
+         ! The exact conservation terms of the field-particle part of species a use the test-particle operator of the
+         ! collisions of species b with species a, which is only calculated when these collisions are switched on
+         if (exact_conservation .or. exact_conservation_tp) then
+            do is = 1, nspec
+               do is2 = 1, nspec
+                  if ((spec(is)%vnew(is2) == 0.) .neqv. (spec(is2)%vnew(is) == 0.)) then
+                     call abort_on_proc0('exact_conservation needs the collisions between two species in both ' &
+                        //'directions: set scale_nu_ie and scale_nu_ei both to zero or both to a nonzero value. Aborting.')
+                  end if
+               end do
+            end do
+         end if
+
          ! initialise speed dependent collision frequencies
          call init_nusDpa
 
@@ -320,7 +422,6 @@ contains
 
             call init_local_z
             call init_legendre
-            call init_vgrid
             call init_bessel_fn
          end if
 
@@ -470,7 +571,7 @@ contains
       real :: vpap, vpam, vfac, mum, mup
       real :: xpv, xmv, nupapv, nupamv, nuDpv, nuDmv, mwpv, mwmv, gam_mu, gam_mum, gam_mup
       real :: mwm, mwp, nuDm, nuDp, nupam, nupap, xm, xp
-      real :: nuDfac, massr, eiediff, eidefl
+      real :: nuDfac, massr, scale_energy_diffusion_ab, scale_pitch_angle_scattering_ab
 
       integer, parameter :: ion_species = 1
       integer, parameter :: electron_species = 2
@@ -541,19 +642,19 @@ contains
                   ! for Spitzer problem, disable e-i energy diffusion if eiediffknob = 0.
                   if (spitzer_problem) then
                      if ((is == 2) .and. (isb == 1)) then
-                        eiediff = eiediffknob
-                        eidefl = eideflknob
+                        scale_energy_diffusion_ab = eiediffknob
+                        scale_pitch_angle_scattering_ab = eideflknob
                      else
-                        eiediff = 1.
-                        eidefl = 1.
+                        scale_energy_diffusion_ab = 1.
+                        scale_pitch_angle_scattering_ab = 1.
                      end if
                   else
                      if ((is == 2) .and. (isb == 1)) then
-                        eiediff = eiediffknob
-                        eidefl = eideflknob
+                        scale_energy_diffusion_ab = eiediffknob
+                        scale_pitch_angle_scattering_ab = eideflknob
                      else
-                        eiediff = 1.
-                        eidefl = 1.
+                        scale_energy_diffusion_ab = 1.
+                        scale_pitch_angle_scattering_ab = 1.
                      end if
                   end if
 
@@ -578,14 +679,14 @@ contains
                         !cc_blcs(iv,imu,imu+1,iz,is) = cc_blcs(iv,imu,imu+1,iz,is) &
                         !  - vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu+1,iz,is) / (2*dvpa) / dmu(imu)
                         !cc_blcs(iv,imu,imu,iz,is)   = cc_blcs(iv,imu,imu,iz,is) &
-                        !  - code_dt*0.5*(eiediff*nupapv*vpap**2 + 2*nuDpv*bmag(ia,iz)*mu(imu))*mwpv / dvpa**2 / mw(iv+1,imu,iz,is) &
+                        !  - code_dt*0.5*(scale_energy_diffusion_ab*nupapv*vpap**2 + 2*nuDpv*bmag(ia,iz)*mu(imu))*mwpv / dvpa**2 / mw(iv+1,imu,iz,is) &
                         !                                +vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu,iz,is) / (2*dvpa) / dmu(imu)
                         ! using ghost cell at mu=0:
                         cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
        - 0.5*vfac*code_dt*vpa(iv+1)*0.5*(mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)+mu(imu+1)*nux(iv+1,imu+1,iz,is,isb)*mw(iv+1,imu+1,iz,is))&
                                                                  / mw(iv + 1, imu + 1, iz, is) / (dvpa) / dmu(imu)
                         cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
        + 0.5*vfac*code_dt*vpa(iv+1)*0.5*(mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)+mu(imu+1)*nux(iv+1,imu+1,iz,is,isb)*mw(iv+1,imu+1,iz,is))&
                                                              / mw(iv + 1, imu, iz, is) / (dvpa) / dmu(imu)
                         bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
@@ -596,7 +697,7 @@ contains
                                                              / mw(iv, imu, iz, is) / (dvpa) / dmu(imu)
                         !
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-      + code_dt * (0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv) / dvpa**2 / mw(iv, imu, iz, is)
+      + code_dt * (0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -611,8 +712,8 @@ contains
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
                          + (gam_mup*(-1) / dmu(imu) - gam_mu*(-1) / dmu(imu)) * mu(imu) / (dmu(imu) / 2.)) / mw(iv, imu, iz, is) / (dmu(imu) / 2.+mu(imu))
           bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) - code_dt * (gam_mu * 1 / dmu(imu) * dmu(imu) / 2./mu(imu) &
@@ -654,7 +755,7 @@ contains
                         !cc_blcs(iv,imu,imu-1,iz,is) = cc_blcs(iv,imu,imu-1,iz,is) &
                         !  + 1.000*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
                         !cc_blcs(iv,imu,imu,iz,is)   = cc_blcs(iv,imu,imu,iz,is) &
-                        !  - code_dt*0.5*(eiediff*nupapv*vpap**2 + 2*nuDpv*bmag(ia,iz)*mu(imu))*mwpv / dvpa**2 / mw(iv+1,imu,iz,is) &
+                        !  - code_dt*0.5*(scale_energy_diffusion_ab*nupapv*vpap**2 + 2*nuDpv*bmag(ia,iz)*mu(imu))*mwpv / dvpa**2 / mw(iv+1,imu,iz,is) &
                         !  - 1.000*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu,iz,is) / (2*dvpa) / dmu(nmu-1)
                         ! AVB: second-order:
                         if (density_conservation) then
@@ -662,7 +763,7 @@ contains
        + 0.5*vfac*code_dt*vpa(iv+1)*0.5*(mu(imu-1)*nux(iv+1,imu-1,iz,is,isb)*mw(iv+1,imu-1,iz,is)+mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is))&
                                                                     / mw(iv + 1, imu - 1, iz, is) / (dvpa) / dmu(nmu - 1)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
        - 0.5*vfac*code_dt*vpa(iv+1)*0.5*(mu(imu-1)*nux(iv+1,imu-1,iz,is,isb)*mw(iv+1,imu-1,iz,is)+mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is))&
                                                                 / mw(iv + 1, imu, iz, is) / (dvpa) / dmu(nmu - 1)
                            bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
@@ -675,11 +776,11 @@ contains
                            cc_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
                           + 1.0*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
                             - 1.0*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu,iz,is) / (2*dvpa) / dmu(nmu-1)
                         end if
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-      + code_dt * (0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv) / dvpa**2 / mw(iv, imu, iz, is)
+      + code_dt * (0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv) / dvpa**2 / mw(iv, imu, iz, is)
                         ! mu operator
                         if (mu_operator) then
                            mum = 0.5 * (mu(imu) + mu(imu - 1))
@@ -692,8 +793,8 @@ contains
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            if (density_conservation) then
                               ! to ensure density conservation we assume that the argument of the outer derivative vanishes at nmu+1/2, ie
                               ! d/dmu[...]_{nmu} = ([...]_{nmu+1/2} - [...]_{nmu-1/2})/(dmu_{nmu-1}/2+dmu(nmu-1)/2)
@@ -757,7 +858,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
                                 - 0.5*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu+1,iz,is)*dmu(imu-1)/dmu(imu) / (dmu(imu-1)+dmu(imu)) / (dvpa)
                         cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
              - 0.5*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (dvpa)
                         bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
      + 0.5*vfac*code_dt*vpa(iv)*mu(imu)*nux(iv,imu,iz,is,isb)*mw(iv,imu,iz,is)/mw(iv,imu-1,iz,is)*dmu(imu)/dmu(imu-1) / (dmu(imu-1)+dmu(imu)) / (dvpa)
@@ -767,7 +868,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                  - 0.5*vfac*code_dt*vpa(iv)*mu(imu)*nux(iv,imu,iz,is,isb)*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (dvpa)
 
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-      + code_dt * (0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv) / dvpa**2 / mw(iv, imu, iz, is)
+      + code_dt * (0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -789,9 +890,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
-                           gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
+                           gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
 
                            bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
                   - code_dt*((gam_mu*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) - gam_mum / dmu(imu-1))*dmu(imu)/dmu(imu-1) &
@@ -845,8 +946,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         aa_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
        + 0.5*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)+mu(imu+1)*nux(iv-1,imu+1,iz,is,isb)*mw(iv-1,imu+1,iz,is))&
                                                                  / mw(iv - 1, imu + 1, iz, is) / (dvpa) / dmu(imu)
-                        aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * 0.5 * (eiediff * nupamv * vpam**2 &
-                                                + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+                        aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 &
+                                                + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
        - 0.5*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)+mu(imu+1)*nux(iv-1,imu+1,iz,is,isb)*mw(iv-1,imu+1,iz,is))&
                                                              / mw(iv - 1, imu, iz, is) / (dvpa) / dmu(imu)
                         bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
@@ -857,7 +958,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                                              / mw(iv, imu, iz, is) / (dvpa) / dmu(imu)
 
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-      + code_dt * (0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
+      + code_dt * (0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -872,8 +973,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
 
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
                          + (gam_mup*(-1) / dmu(imu) - gam_mu*(-1) / dmu(imu)) * mu(imu) / (dmu(imu) / 2.)) / mw(iv, imu, iz, is) / (dmu(imu) / 2.+mu(imu))
@@ -913,13 +1014,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      else if (imu == nmu) then
                         ! one-sided difference for mu-derivative at imu=nmu:
                         !aa_blcs(iv,imu,imu-1,iz,is) = aa_blcs(iv,imu,imu-1,iz,is) - 1.000*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
-                        !aa_blcs(iv,imu,imu,iz,is)   = aa_blcs(iv,imu,imu,iz,is) - code_dt*0.5*(eiediff*nupamv*vpam**2 + 2*nuDmv*bmag(ia,iz)*mu(imu))*mwmv / dvpa**2  / mw(iv-1,imu,iz,is) &
+                        !aa_blcs(iv,imu,imu,iz,is)   = aa_blcs(iv,imu,imu,iz,is) - code_dt*0.5*(scale_energy_diffusion_ab*nupamv*vpam**2 + 2*nuDmv*bmag(ia,iz)*mu(imu))*mwmv / dvpa**2  / mw(iv-1,imu,iz,is) &
                         !  + 1.000*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu,iz,is) / (2*dvpa) / dmu(nmu-1)
                         ! 24.02.21, second order:
                         if (density_conservation) then
                            !aa_blcs(iv,imu,imu-1,iz,is) = aa_blcs(iv,imu,imu-1,iz,is) &
                            !- 1.000*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu-1)*nux(iv-1,imu-1,iz,is,isb)*mw(iv-1,imu-1,iz,is)+mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is))/mw(iv-1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
-                           !aa_blcs(iv,imu,imu,iz,is)   = aa_blcs(iv,imu,imu  ,iz,is) - code_dt*0.5*(eiediff*nupamv*vpam**2 + 2*nuDmv*bmag(ia,iz)*mu(imu))*mwmv / dvpa**2 / mw(iv-1,imu,iz,is) &
+                           !aa_blcs(iv,imu,imu,iz,is)   = aa_blcs(iv,imu,imu  ,iz,is) - code_dt*0.5*(scale_energy_diffusion_ab*nupamv*vpam**2 + 2*nuDmv*bmag(ia,iz)*mu(imu))*mwmv / dvpa**2 / mw(iv-1,imu,iz,is) &
                            ! + 1.000*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu-1)*nux(iv-1,imu-1,iz,is,isb)*mw(iv-1,imu-1,iz,is)+mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is))/mw(iv-1,imu  ,iz,is) / (2*dvpa) / dmu(nmu-1)
                            ! take vpa derivative using ghost cell at nvpa+0.5
                            ! ie d/dvpa [vpa*mu*nux*F0*dhdmu] = [ ]_nvpa+0.5-[ ]_nvpa-0.5 / dvpa = -[ ]_nvpa-0.5 / dvpa
@@ -929,7 +1030,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
        - 0.5*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu-1)*nux(iv-1,imu-1,iz,is,isb)*mw(iv-1,imu-1,iz,is)+mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is))&
                                                                     / mw(iv - 1, imu - 1, iz, is) / (dvpa) / dmu(nmu - 1)
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
        + 0.5*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu-1)*nux(iv-1,imu-1,iz,is,isb)*mw(iv-1,imu-1,iz,is)+mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is))&
                                                                 / mw(iv - 1, imu, iz, is) / (dvpa) / dmu(nmu - 1)
                            bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
@@ -942,11 +1043,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
                           - 1.0*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
                             + 1.0*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu,iz,is) / (2*dvpa) / dmu(nmu-1)
                         end if
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-      + code_dt * (0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
+      + code_dt * (0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -960,8 +1061,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-     gam_mu  = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
+     gam_mu  = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            if (density_conservation) then
                               ! to ensure density conservation we assume that the argument of the outer derivative vanishes at nmu+1/2, ie
                               ! d/dmu[...]_{nmu} = ([...]_{nmu+1/2} - [...]_{nmu-1/2})/(dmu_{nmu-1}/2+dmu(nmu-1)/2), where [...]_{nmu+1/2} is a ghost cell at mu = mu_{nmu} + dmu(nmu-1)/2, with [...]_{nmu+1/2} = 0.
@@ -1026,7 +1127,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         aa_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
                                 + 0.5*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu+1,iz,is) * dmu(imu-1)/dmu(imu) / (dmu(imu-1)+dmu(imu)) / (dvpa)
                         aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
              + 0.5*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (dvpa)
                         bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
    - 0.5*vfac*code_dt*vpa(iv)*mu(imu)*nux(iv,imu,iz,is,isb)*mw(iv,imu,iz,is)/mw(iv,imu-1,iz,is) * dmu(imu)/dmu(imu-1) / (dmu(imu-1)+dmu(imu)) / (dvpa)
@@ -1036,7 +1137,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                  + 0.5*vfac*code_dt*vpa(iv)*mu(imu)*nux(iv,imu,iz,is,isb)*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (dvpa)
 
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-      + code_dt * (0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
+      + code_dt * (0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -1056,9 +1157,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
-                           gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
+                           gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                            bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
                   - code_dt*((gam_mu*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) - gam_mum / dmu(imu-1))*dmu(imu)/dmu(imu-1) &
        + (-gam_mu * (dmu(imu) / dmu(imu - 1) - dmu(imu - 1) / dmu(imu)) / (dmu(imu - 1) + dmu(imu)) - gam_mup / dmu(imu)) * dmu(imu - 1) / dmu(imu)) &
@@ -1118,12 +1219,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            aa_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
                                 + vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu+1,iz,is) / (2*dvpa) / dmu(imu)
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
                                                       - vfac * code_dt * vpa(iv - 1) * mu(imu) * nux(iv - 1, imu, iz, is, isb) / (2 * dvpa) / dmu(imu)
                            cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
                                 - vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu+1,iz,is) / (2*dvpa) / dmu(imu)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
                                                       + vfac * code_dt * vpa(iv + 1) * mu(imu) * nux(iv + 1, imu, iz, is, isb) / (2 * dvpa) / dmu(imu)
                         else if (density_conservation) then
                            ! to ensure density conservation, assume that nux*F0 vanishes at iv=1 and iv=nvpa
@@ -1131,20 +1232,20 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
            + 0.5*vfac*code_dt*vpa(iv-1)*(mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)+mu(imu+1)*nux(iv-1,imu+1,iz,is,isb)*mw(iv-1,imu+1,iz,is))&
                                                                     / mw(iv - 1, imu + 1, iz, is) / (2 * dvpa) / dmu(imu)
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
            - 0.5*vfac*code_dt*vpa(iv-1)*(mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)+mu(imu+1)*nux(iv-1,imu+1,iz,is,isb)*mw(iv-1,imu+1,iz,is))&
                                                                 / mw(iv - 1, imu, iz, is) / (2 * dvpa) / dmu(imu)
                            cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) &
            - 0.5*vfac*code_dt*vpa(iv+1)*(mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)+mu(imu+1)*nux(iv+1,imu+1,iz,is,isb)*mw(iv+1,imu+1,iz,is))&
                                                                     / mw(iv + 1, imu + 1, iz, is) / (2 * dvpa) / dmu(imu)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
            + 0.5*vfac*code_dt*vpa(iv+1)*(mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)+mu(imu+1)*nux(iv+1,imu+1,iz,is,isb)*mw(iv+1,imu+1,iz,is))&
                                                                 / mw(iv + 1, imu, iz, is) / (2 * dvpa) / dmu(imu)
                         end if
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-                                     + code_dt * (0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv &
-                 + 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
+                                     + code_dt * (0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv &
+                 + 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -1159,8 +1260,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
                          + (gam_mup*(-1) / dmu(imu) - gam_mu*(-1) / dmu(imu)) * mu(imu) / (dmu(imu) / 2.)) / mw(iv, imu, iz, is) / (dmu(imu) / 2.+mu(imu))
           bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu + 1, ikxkyzt, is, isb) - code_dt * (gam_mu * 1 / dmu(imu) * dmu(imu) / 2./mu(imu) &
@@ -1202,32 +1303,32 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
        - 1.0*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu-1)*nux(iv-1,imu-1,iz,is,isb)*mw(iv-1,imu-1,iz,is)+mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is))&
                                                                     / mw(iv - 1, imu - 1, iz, is) / (2 * dvpa) / dmu(nmu - 1)
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
        + 1.0*vfac*code_dt*vpa(iv-1)*0.5*(mu(imu-1)*nux(iv-1,imu-1,iz,is,isb)*mw(iv-1,imu-1,iz,is)+mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is))&
                                                                 / mw(iv - 1, imu, iz, is) / (2 * dvpa) / dmu(nmu - 1)
                            cc_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
        + 1.0*vfac*code_dt*vpa(iv+1)*0.5*(mu(imu-1)*nux(iv+1,imu-1,iz,is,isb)*mw(iv+1,imu-1,iz,is)+mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is))&
                                                                     / mw(iv + 1, imu - 1, iz, is) / (2 * dvpa) / dmu(nmu - 1)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
        - 1.0*vfac*code_dt*vpa(iv+1)*0.5*(mu(imu-1)*nux(iv+1,imu-1,iz,is,isb)*mw(iv+1,imu-1,iz,is)+mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is))&
                                                                 / mw(iv + 1, imu, iz, is) / (2 * dvpa) / dmu(nmu - 1)
                         else
                            aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
                           - 1.0*vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb)*mw(iv-1,imu,iz,is)/mw(iv-1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
                                             + 1.0 * vfac * code_dt * vpa(iv - 1) * mu(imu) * nux(iv - 1, imu, iz, is, isb) / (2 * dvpa) / dmu(nmu - 1)
                            cc_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
                           + 1.0*vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu-1,iz,is) / (2*dvpa) / dmu(nmu-1)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
                                             - 1.0 * vfac * code_dt * vpa(iv + 1) * mu(imu) * nux(iv + 1, imu, iz, is, isb) / (2 * dvpa) / dmu(nmu - 1)
                         end if
 
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-                                     + code_dt * (0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv &
-                 + 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
+                                     + code_dt * (0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv &
+                 + 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -1241,8 +1342,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
 
                            if (density_conservation) then
                               ! to ensure density conservation assume that argument of outer derivative vanishes at nmu+1/2, ie
@@ -1291,10 +1392,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      else ! interior mu points
                         if (density_conservation) then
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
               +vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb) * (dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (2*dvpa)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
               -vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb) * (dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (2*dvpa)
                            ! vpa operator, mixed (interior treatment):
                            aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
@@ -1307,10 +1408,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                                     - vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb)*mw(iv+1,imu,iz,is)/mw(iv+1,imu+1,iz,is) * dmu(imu-1)/dmu(imu) / (dmu(imu-1)+dmu(imu)) / (2*dvpa)
                         else
                            aa_blcs(iv, imu, imu, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupamv * vpam**2 + eidefl * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv / dvpa**2 / mw(iv - 1, imu, iz, is) &
               +vfac*code_dt*vpa(iv-1)*mu(imu)*nux(iv-1,imu,iz,is,isb) * (dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (2*dvpa)
                            cc_blcs(iv, imu, imu, ikxkyzt, is, isb) = cc_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-  - code_dt * 0.5 * (eiediff * nupapv * vpap**2 + eidefl * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
+  - code_dt * 0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + scale_pitch_angle_scattering_ab * deflknob * 2 * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv / dvpa**2 / mw(iv + 1, imu, iz, is) &
               -vfac*code_dt*vpa(iv+1)*mu(imu)*nux(iv+1,imu,iz,is,isb) * (dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) / (2*dvpa)
                            ! vpa operator, mixed (interior treatment):
                            aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) = aa_blcs(iv, imu, imu - 1, ikxkyzt, is, isb) &
@@ -1324,8 +1425,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         end if
 
                         bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
-                                     + code_dt * (0.5 * (eiediff * nupapv * vpap**2 + 2 * eidefl * deflknob * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv &
-                 + 0.5 * (eiediff * nupamv * vpam**2 + 2 * eidefl * deflknob * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
+                                     + code_dt * (0.5 * (scale_energy_diffusion_ab * nupapv * vpap**2 + 2 * scale_pitch_angle_scattering_ab * deflknob * nuDpv * bmag(ia, iz) * mu(imu)) * mwpv &
+                 + 0.5 * (scale_energy_diffusion_ab * nupamv * vpam**2 + 2 * scale_pitch_angle_scattering_ab * deflknob * nuDmv * bmag(ia, iz) * mu(imu)) * mwmv) / dvpa**2 / mw(iv, imu, iz, is)
 
                         ! mu operator
                         if (mu_operator) then
@@ -1347,9 +1448,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            end if
       nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
-      gam_mu = 2*(eiediff*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
-                           gam_mum = 2 * (eiediff * nupam * mum**2 + eidefl * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
-                           gam_mup = 2 * (eiediff * nupap * mup**2 + eidefl * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
+      gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
+                           gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * deflknob * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
+                           gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * deflknob * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                            ! mu_operator (interior treatment):
                            bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) &
                   - code_dt*((gam_mu*(dmu(imu)/dmu(imu-1) - dmu(imu-1)/dmu(imu)) / (dmu(imu-1)+dmu(imu)) - gam_mum / dmu(imu-1))*dmu(imu)/dmu(imu-1) &
@@ -1751,76 +1852,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
    end subroutine init_bessel_fn
 
-
-   !****************************************************************************
-   !                                      Title
-   !****************************************************************************
-   subroutine init_vgrid
-
-      ! v grid used for writing various coll freqs to file for debugging
-
-      use grids_velocity, only: mu, vpa
-      use geometry, only: bmag
-
-      integer :: ia, iv
-      real :: delv, vmax, vmin
-
-      !-------------------------------------------------------------------------
-
-      allocate (wgts_v(nvel_local)); wgts_v = 0.0
-      allocate (vel(nvel_local)); vel = 0.0
-      ia = 1
-
-      ! calculation of Delta_j[x^l L_j(x^2) exp(-x^2)] requires integrals over v, set these up below:
-      ! velocity grid, equally spaced, from 0 to vmax:
-      vmax = sqrt(maxval(vpa)**2 + 2 * maxval(bmag(ia, :)) * maxval(mu)) !sqrt(vperp_max**2 + vpa_max**2)
-      !vmin = 1e-9
-      delv = vmax / nvel_local ! (vmax-vmin)/(nvel_local-1)
-      vmin = sqrt(minval(abs(vpa))**2 + 2 * minval(bmag) * minval(mu)) !delv !1e-9
-      do iv = 1, nvel_local
-         vel(iv) = vmin + (iv - 1) * delv
-      end do
-
-      ! Trapezoidal rule:
-      wgts_v = 0.5 * delv
-
-      ! Composite Simpson's at interior nodes, average of Simpson's 3/8 and Composite at boundaries:
-      ! Lower boundary, Simpson's 3/8:
-      !del = 0.375*delv
-      !wgts_v(1) = del
-      !wgts_v(2:3) = 3.*del
-      !wgts_v(4) = del
-      ! Interior points, Composite:
-
-      !nv_seg = (nvel_local-4)/2
-      !del = delv/3.
-      !do iseg = 1, nv_seg
-      !   idx = 2*(iseg-1) + 4 ! for iseg = 1, idx = 4; for iseg = nv_seg, idx = nv-2.
-      !   wgts_v(idx) = wgts_v(idx) + del
-      !   wgts_v(idx+1) = wgts_v(idx+1) + 4.*del
-      !   wgts_v(idx+2) = wgts_v(idx+2) + del
-      !end do
-
-      ! Upper boundary, Simpson's 3/8:
-      !del = 0.375*delv
-      !wgts_v(nvel_local-3) = wgts_v(nvel_local-3) + del
-      !wgts_v(nvel_local-2:nvel_local-1) = wgts_v(nvel_local-2:nvel_local-1) + 3.*del
-      !wgts_v(nvel_local) = wgts_v(nvel_local) + del
-      ! Interior points, Composite:
-      !nv_seg = (nvel_local-4)/2
-      !del = delv/3.
-      !do iseg = 1, nv_seg
-      !   idx = 2*(iseg-1)+1 ! for iseg = 1, idx = 1; for iseg = nv_seg, idx = nv-5.
-      !   wgts_v(idx) = wgts_v(idx) + del
-      !   wgts_v(idx+1) = wgts_v(idx+1) + 4.*del
-      !   wgts_v(idx+2) = wgts_v(idx+2) + del
-      !end do
-
-      ! AVB: the points idx = 4 and idx = nv-3 are counted three times
-      ! divide by 2 to account for double-counting
-      !wgts_v = 0.5*wgts_v
-
-   end subroutine init_vgrid
 
    !****************************************************************************
    !                                      Title
@@ -2802,15 +2833,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       !      call close_output_file (tmpunit)
       !  end if
       !end do
-
-      ! If <advfield_coll> = False, the electrostatic potential terms are disabled in the field particle
-      ! operator, so decouple phi from the field particle terms in the response matrix. Otherwise the
-      ! (unused) phi component of the right-hand side would contaminate the field particle terms.
-      if (.not. advfield_coll) then
-         fp_response(1, :, :) = 0.
-         fp_response(:, 1, :) = 0.
-         fp_response(1, 1, :) = 1.
-      end if
 
       ! LU decomposition for response
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
@@ -4646,13 +4668,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! obtain phi^{n+1} and conservation terms using response matrix approach
 
       ! first get phi_inh^{n+1}
-      if (advfield_coll) then
-         call advance_fields_fluxtube_using_field_equations(g, phi, apar, bpar, dist='h')
-         flds(:, :, :, :, 1) = phi
-      else
-         ! phi is decoupled from the field particle terms in the response matrix (see init_fp_conserve)
-         flds(:, :, :, :, 1) = 0.
-      end if
+      call advance_fields_fluxtube_using_field_equations(g, phi, apar, bpar, dist='h')
+      flds(:, :, :, :, 1) = phi
 
       if (em_fields) then
          apar = apar_old; bpar = bpar_old
@@ -4711,17 +4728,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       flds = flds_solved
       deallocate (flds_solved)
 
-      if (advfield_coll) then
-         phi(:, :, :, :) = flds(:, :, :, :, 1)
-      end if
+      phi(:, :, :, :) = flds(:, :, :, :, 1)
 
       g = g_in
 
       ! RHS is g^{***} + Ze/T*<phi^{n+1}>*F0 + sum_jlm psi_jlm^{n+1}*delta_jl
       ! first two terms added via g_to_h subroutine
-      if (advfield_coll) then
-         call g_to_h(g, phi, bpar, fphi)
-      end if
+      call g_to_h(g, phi, bpar, fphi)
 
       ! add field particle contribution to RHS:
       if (fieldpart) then
@@ -4791,9 +4804,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       deallocate (g_kxkyzt)
 
       ! get g^{n+1} from h^{n+1} and phi^{n+1}
-      if (advfield_coll) then
-         call g_to_h(g, phi, bpar, -fphi)
-      end if
+      call g_to_h(g, phi, bpar, -fphi)
 
       !fields_updated = .false.
 
@@ -4822,7 +4833,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       integer, intent(in) :: iv, imu, iz, is
 
-      real :: eiediff, nusum
+      real :: scale_energy_diffusion_ab, nusum
       integer :: isb, ia
 
       ia = 1
@@ -4832,11 +4843,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       do isb = 1, nspec
          if (isb == is) cycle
          if ((is == 2) .and. (isb == 1)) then
-            eiediff = eiediffknob
+            scale_energy_diffusion_ab = eiediffknob
          else
-            eiediff = 1
+            scale_energy_diffusion_ab = 1
          end if
-         nusum = nusum + eiediff * nupa(iv, imu, iz, is, isb) * bmag(ia, iz) * mu(imu) &
+         nusum = nusum + scale_energy_diffusion_ab * nupa(iv, imu, iz, is, isb) * bmag(ia, iz) * mu(imu) &
                  + nuD(iv, imu, iz, is, isb) * (vpa(iv)**2 + bmag(ia, iz) * mu(imu))
       end do
       ! (k_perp rho)^2 / k_perp^2 of species is, with bess_fac as in the argument of the Bessel functions
