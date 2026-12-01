@@ -121,7 +121,7 @@ module collisions_fokkerplanck
    private
 
    logical :: include_vpa_derivatives, include_mu_derivatives
-   logical :: conservative_test_particle_density, exact_field_particle_density
+   logical :: conservative_test_particle_density
    logical :: field_particle_density_from_test_particle
    ! exact_conservation is the user's switch; init_collisions_fp turns it into one of the two algorithms
    logical :: exact_conservation, exact_conservation_block_products, exact_conservation_test_particle_matrix
@@ -183,7 +183,6 @@ module collisions_fokkerplanck
    real, dimension(:, :, :, :, :), allocatable :: psijnorm
    real, dimension(:, :, :, :, :), allocatable :: legendre_vpamu
    real, dimension(:, :, :, :, :, :), allocatable :: jm
-   real, dimension(:), allocatable :: mwnorm
    real, dimension(:), allocatable :: modmwnorm
    ! With kinetic electrons, restore the density of the test-particle solve on the velocity grid (see solve_test_particle_operator)
    logical :: density_correction_solve
@@ -237,7 +236,7 @@ contains
                include_like_species_collisions, scale_nu_ii, scale_nu_ie, scale_nu_ee, scale_nu_ei, &
                spitzer_scale_energy_diffusion_ei, spitzer_scale_pitch_angle_scattering_ei, scale_pitch_angle_scattering, &
                mass_ratio_approximation_ei, spitzer_problem, conservative_test_particle_density, &
-               exact_field_particle_density, field_particle_density_from_test_particle, &
+               field_particle_density_from_test_particle, &
                exact_conservation, exact_conservation_algorithm, include_vpa_derivatives, include_mu_derivatives, &
                scale_flr_terms, scale_mixed_derivative_terms, spitzer_scale_epar, spitzer_scale_grad_t, &
                no_j1l1, no_j1l2, no_j0l2, explicit_algorithm)
@@ -256,7 +255,6 @@ contains
       call broadcast(mass_ratio_approximation_ei)
       call broadcast(spitzer_scale_pitch_angle_scattering_ei)
       call broadcast(conservative_test_particle_density)
-      call broadcast(exact_field_particle_density)
       call broadcast(field_particle_density_from_test_particle)
       call broadcast(exact_conservation)
       call broadcast(exact_conservation_algorithm)
@@ -1889,7 +1887,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       deltaj_tp = 0
       allocate (psijnorm(0:lmax, 0:jmax, nspec, nspec, -nzgrid:nzgrid))
 
-      allocate (mwnorm(-nzgrid:nzgrid))
       allocate (modmwnorm(-nzgrid:nzgrid))
 
       if (conservative_test_particle_density) then
@@ -1903,12 +1900,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          call set_vpa_weights(conservative_wgts)
       end if
 
-      ! The integrals of mw and modmw that remove the density moment of the field-particle part below. In a flux tube
-      ! mw is the same for every species (normalised to its own thermal speed), so they are calculated once, for
-      ! species 1; with radial variation or a full flux surface, which this operator does not support, they need
+      ! The integral of modmw that removes the density moment of the field-particle part below. In a flux tube
+      ! mw is the same for every species (normalised to its own thermal speed), so it is calculated once, for
+      ! species 1; with radial variation or a full flux surface, which this operator does not support, it needs
       ! a species index
       do iz = -nzgrid, nzgrid
-         call integrate_vmu(mw(:, :, iz, 1), iz, mwnorm(iz))
          call integrate_vmu(modmw(:, :, iz, 1), iz, modmwnorm(iz))
       end do
 
@@ -2026,7 +2022,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      end if
                   end if
 
-                  ! The l = 0 terms of the field-particle part (energy exchange, j >= 1) must not change the density.
+                  ! The l = 0 terms of the field-particle part (energy exchange, j >= 1) must not change the density
+                  ! (eq. 85 of [2024 - Von Boetticher], with F*_0 = modmw of eq. 84, for all j >= 1).
                   ! For electrons colliding with ions, Delta_j^{ab} depends on the ion speed, which is sqrt(m_i/m_e) = 43
                   ! times the electron speed, so part of it lies inside the first cells of the electron grid. On the grid
                   ! its density moment was then as large as its energy moment (benchmark C2, Nov 2026), so the energy
@@ -2055,33 +2052,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                         deltaj(ll, jj, isa, isb, :, :, ia, izs) = deltaj(ll, jj, isa, isb, :, :, ia, izs) &
                                                 - velvpamu(:, :, iz) * mw(:, :, iz, isa) * deltajint(iz) / deltajint_tp(iz)
                      end do
-                  end if
-
-                  ! to ensure number conservation to machine precision, \Delta_{j=1} -> \Delta_{j=1} - F0/\int F0 dv * \int \Delta_{j=1} dv
-                  ! (eq. 85 of [2024 - Von Boetticher] with F0 in place of F*_0). The density moment of deltaj was already
-                  ! removed above with modmw, which is F*_0 of eq. 84, so for deltaj this only removes round-off; the
-                  ! results of test 4g change by at most 4e-12 with exact_field_particle_density (Nov 2026)
-
-                  ! AVB: to do - need to generalise this to higher-order terms in the field particle operator
-
-                  if ((exact_field_particle_density) .and. (ll == 0) .and. (jj == 1)) then
-
-                     do izs = 1, nz_local
-                        iz = iz_of_izl(izs)
-                        call integrate_vmu(deltaj(ll, jj, isa, isb, :, :, ia, izs), iz, deltajint(iz))
-                        call integrate_vmu(deltaj_tp(ll, jj, isa, isb, :, :, ia, izs), iz, deltajint_tp(iz))
-                     end do
-
-                     ! remove the density moment of deltaj and deltaj_tp
-
-                     do izs = 1, nz_local
-                        iz = iz_of_izl(izs)
-                        deltaj(ll, jj, isa, isb, :, :, ia, izs) = deltaj(ll, jj, isa, isb, :, :, ia, izs) &
-                                                - mw(:, :, iz, isa) / mwnorm(iz) * deltajint(iz)
-                        deltaj_tp(ll, jj, isa, isb, :, :, ia, izs) = deltaj_tp(ll, jj, isa, isb, :, :, ia, izs) &
-                                             - mw(:, :, iz, isa) / mwnorm(iz) * deltajint_tp(iz)
-                     end do
-
                   end if
 
                end do
@@ -2640,7 +2610,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       if (allocated(deltaj)) deallocate (deltaj)
       if (allocated(deltaj_tp)) deallocate (deltaj_tp)
       if (allocated(psijnorm)) deallocate (psijnorm)
-      if (allocated(mwnorm)) deallocate (mwnorm)
       if (allocated(modmwnorm)) deallocate (modmwnorm)
 
    end subroutine finish_deltaj

@@ -1332,6 +1332,10 @@ def rename_landau_options(input_parameters, downgrade=False):
     options = input_parameters.get('collisions_landau', {})
     if 'include_field_particle_part' in options:
         options['field_part_model'] = 'hirshman-sigmar' if options.pop('include_field_particle_part') else 'none'
+    # exact_field_particle_density is no longer used: stella always removes the density moment of the l = 0 terms
+    if input_parameters.get('collisions_landau_developers', {}).pop('exact_field_particle_density', False):
+        print('Note: exact_field_particle_density is no longer used (stella always removes the density moment of the '
+              'energy-exchange terms); it is left out of the converted input file.')
     return input_parameters
 
 #--------------------------------------------------------------

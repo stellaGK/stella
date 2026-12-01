@@ -7,7 +7,8 @@
 # used, or of hyper-dissipation when it is switched off, the collisions between
 # different species with the Dougherty operator, ecoll_zeff with the Landau
 # operator, exact_conservation_algorithm without exact_conservation, and the
-# factors on the ion collision frequencies with several ion species (impurities).
+# factors on the ion collision frequencies with several ion species (impurities),
+# and notes that the retired exact_field_particle_density is ignored.
 # The collision model is accepted in any case and with an underscore, and its old
 # name 'fokker-planck' gives the same simulation as 'landau'. The old
 # names of the hyper-dissipation and Dougherty options (d_hyper, hyp_zed, hyp_vpa,
@@ -68,6 +69,7 @@ same_simulations = {
 }
 
 # Inputs that must run with a warning: replacements in the input file, and part of the warning
+retired = 'exact_field_particle_density (density_conservation_field before Nov 2026) is no longer used and is ignored'
 warnings = {
     'unused_dougherty_namelist': ([(namelist_landau, namelist_landau
         + '\n&collisions_dougherty\n  momentum_conservation = .false.\n/')], 'the namelist &collisions_dougherty is ignored'),
@@ -90,6 +92,10 @@ warnings = {
     'factors_on_ion_collisions_with_an_impurity': ([('nspec = 2', 'nspec = 3'), ("  type = 'electron'\n  z = -1.0\n/", impurity),
         (namelist_landau, namelist_landau.replace('/', '  scale_nu_ii = 0.5\n/'))],
         'scale_nu_ii, scale_nu_ie and scale_nu_ei act on every ion species, also on impurities'),
+    'retired_exact_field_particle_density': ([(namelist_landau, namelist_landau
+        + '\n&collisions_landau_developers\n  exact_field_particle_density = .true.\n/')], retired),
+    'retired_density_conservation_field': ([(namelist_landau,
+        '&collisions_fokker_planck\n  include_flr_terms = .false.\n  density_conservation_field = .true.\n/')], retired),
 }
 
 #-------------------------------------------------------------------------------

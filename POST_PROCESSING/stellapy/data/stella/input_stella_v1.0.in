@@ -454,7 +454,6 @@
   include_j0_l2_term = .true.
   mass_ratio_approximation_ei = .false.
   conservative_test_particle_density = .false.
-  exact_field_particle_density = .false.
   field_particle_density_from_test_particle = .false.
   spitzer_problem = .false.
   spitzer_scale_epar = 1.0

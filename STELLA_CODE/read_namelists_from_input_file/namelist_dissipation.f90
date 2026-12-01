@@ -47,7 +47,6 @@
 !     include_j0_l2_term = .true.
 !     mass_ratio_approximation_ei = .false.
 !     conservative_test_particle_density = .false.
-!     exact_field_particle_density = .false.
 !     field_particle_density_from_test_particle = .false.
 !     spitzer_problem = .false.
 !     spitzer_scale_epar = 1.0
@@ -341,10 +340,10 @@ contains
    !      grids (with conservative_wgts_vpa);
    !   field_particle_density_from_test_particle: the term F*_0 psi in the field-particle part that removes
    !      the density that the test-particle part creates on the Gauss-Laguerre mu grid (eqs. 83-84);
-   !   exact_field_particle_density: removes the density moment of the energy-restoring (l = 0, j = 1)
-   !      term Delta_j^l of the field-particle part (eq. 85). stella always removes the density moment of the
-   !      l = 0 terms with F*_0 of eq. 84 (modmw in collisions_fokkerplanck, since Nov 2026), so this option,
-   !      which removes it again with F_0, only changes the results by round-off (about 1e-12);
+   !   (always on) the density moment of the energy-restoring (l = 0) terms Delta_j^l of the field-particle
+   !      part is removed with F*_0 of eq. 84 (eq. 85, modmw in collisions_fokkerplanck); the option
+   !      exact_field_particle_density, which removed it again with F_0, only changed the results by round-off
+   !      and has been retired;
    !   exact_conservation: computes the momentum- and energy-restoring terms of the field-particle part from
    !      the test-particle operator, so that they cancel the momentum and energy that the test-particle part
    !      changes: with eqs. 89 and 93 on the equally spaced mu grid ('block_products'), and with eqs. 86 and
@@ -368,7 +367,7 @@ contains
    !****************************************************************************
    subroutine read_namelist_collisions_landau(collisions_implicit, testpart, fieldpart, lmax, jmax, &
       interspec, intraspec, iiknob, ieknob, eeknob, eiknob, eiediffknob, eideflknob, deflknob, eimassr_approx, &
-      spitzer_problem, density_conservation, density_conservation_field, density_conservation_tp, &
+      spitzer_problem, density_conservation, density_conservation_tp, &
       exact_conservation, exact_conservation_algorithm, vpa_operator, mu_operator, &
       cfac, nuxfac, i1fac, i2fac, no_j1l1, no_j1l2, no_j0l2, explicit_algorithm)
 
@@ -384,7 +383,7 @@ contains
       integer, intent (out) :: jmax, lmax
       logical, intent (out) :: interspec, intraspec
       logical, intent (out) :: eimassr_approx, spitzer_problem
-      logical, intent (out) :: density_conservation, density_conservation_field, density_conservation_tp
+      logical, intent (out) :: density_conservation, density_conservation_tp
       logical, intent (out) :: exact_conservation
       character(len=30), intent (out) :: exact_conservation_algorithm
       logical, intent (out) :: vpa_operator, mu_operator
@@ -421,6 +420,8 @@ contains
       ! Removed or renamed options that are still accepted in <collisions_fokker_planck>
       integer :: nvel_local
       logical :: advfield_coll, exact_conservation_tp
+      ! The retired exact_field_particle_density, and its name before Nov 2026
+      logical :: density_conservation_field
       ! The name of the field-particle switch from Nov 2026 until field_part_model replaced it
       logical :: include_field_particle_part
 
@@ -544,9 +545,7 @@ contains
          ! Discretise the test-particle part so that it conserves density to machine precision (eqs. 55-56 and
          ! 60; needs the equally spaced mu grid and conservative_wgts_vpa); exact_conservation switches it on
          conservative_test_particle_density = .false.
-         ! Make the field-particle part conserve density to machine precision, by removing the density moment of
-         ! its (l = 0, j = 1) term (eq. 85; lmax and jmax < 2); stella already does this for all l = 0 terms, so
-         ! the option only changes the results by round-off
+         ! Retired: stella always removes the density moment of the l = 0 terms of the field-particle part (eq. 85)
          exact_field_particle_density = .false.
          ! Add the term F*_0 psi to the field-particle part, computed with the test-particle matrix, that conserves
          ! density, also on the Gauss-Laguerre mu grid (eqs. 83-84)
@@ -755,8 +754,6 @@ contains
             mass_ratio_approximation_ei, .false., developers)
          call combine_logical('density_conservation', density_conservation, 'conservative_test_particle_density', &
             conservative_test_particle_density, .false., developers)
-         call combine_logical('density_conservation_field', density_conservation_field, &
-            'exact_field_particle_density', exact_field_particle_density, .false., developers)
          call combine_logical('density_conservation_tp', density_conservation_tp, &
             'field_particle_density_from_test_particle', field_particle_density_from_test_particle, .false., developers)
          ! spitzer_problem keeps its name, but moves to the developer namelist
@@ -766,6 +763,12 @@ contains
          call combine_real('i2fac', i2fac, 'spitzer_scale_grad_t', spitzer_scale_grad_t, 0., developers)
 
          ! Removed options; nvel_local = 512, its old default, is in every input file written with the defaults
+         if (density_conservation_field .or. exact_field_particle_density) then
+            write (*, '(A)') 'Note: exact_field_particle_density (density_conservation_field before Nov 2026) is no '// &
+               'longer used and is ignored: stella always removes the density moment of the energy-exchange (l = 0) '// &
+               'terms of the field-particle part, with F*_0 of eq. 84 of von Boetticher et al. (2024); remove it from '// &
+               'the input file.'
+         end if
          if (nvel_local /= -1 .and. nvel_local /= 512) then
             write (*, '(A)') 'Note: nvel_local in &collisions_fokker_planck is no longer used and is ignored '// &
                '(it set up a speed grid that was never used); remove it from the input file.'
@@ -837,7 +840,6 @@ contains
          if (no_j0l2) call add_changed('include_j0_l2_term', .false.)
          if (eimassr_approx) call add_changed('mass_ratio_approximation_ei', .true.)
          if (density_conservation) call add_changed('conservative_test_particle_density', .true.)
-         if (density_conservation_field) call add_changed('exact_field_particle_density', .true.)
          if (density_conservation_tp) call add_changed('field_particle_density_from_test_particle', .true.)
          if (spitzer_problem) call add_changed('spitzer_problem', .true.)
          if (i1fac /= 1.) call add_changed_real('spitzer_scale_epar', i1fac)
@@ -896,7 +898,6 @@ contains
          write (unit, '(A, L1)') '  include_j0_l2_term = ', .not. no_j0l2
          write (unit, '(A, L1)') '  mass_ratio_approximation_ei = ', eimassr_approx
          write (unit, '(A, L1)') '  conservative_test_particle_density = ', density_conservation
-         write (unit, '(A, L1)') '  exact_field_particle_density = ', density_conservation_field
          write (unit, '(A, L1)') '  field_particle_density_from_test_particle = ', density_conservation_tp
          write (unit, '(A, L1)') '  spitzer_problem = ', spitzer_problem
          write (unit, '(A, ES12.4)') '  spitzer_scale_epar = ', i1fac
