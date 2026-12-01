@@ -5,10 +5,11 @@
 # its default, which is only replaced for species read from profiles), and warns
 # when options are silently ignored: namelists of a collision model that is not
 # used, or of hyper-dissipation when it is switched off, the collisions between
-# different species with the Dougherty operator, ecoll_zeff with the Fokker-Planck
+# different species with the Dougherty operator, ecoll_zeff with the Landau
 # operator, exact_conservation_algorithm without exact_conservation, and the
 # factors on the ion collision frequencies with several ion species (impurities).
-# The collision model is accepted in any case and with an underscore. The old
+# The collision model is accepted in any case and with an underscore, and its old
+# name 'fokker-planck' gives the same simulation as 'landau'. The old
 # names of the hyper-dissipation and Dougherty options (d_hyper, hyp_zed, hyp_vpa,
 # vpa_operator, mu_operator) must give the same simulation as their new names, and
 # include_perpendicular_hyper_dissipation = .false. the same as d_perp = 0; each
@@ -26,24 +27,24 @@ import xarray as xr
 module_path = str(pathlib.Path(__file__).parent.parent.parent / 'run_local_stella_simulation.py')
 with open(module_path, 'r') as file: exec(file.read())
 
-# Input file: collisions only, ions and electrons, Fokker-Planck operator (test 4e)
+# Input file: collisions only, ions and electrons, Landau operator (test 4e)
 input_filename = 'collisions_fokker_planck_conservation.in'
 end_dissipation = '  vnew_ref = 0.3\n/'
-namelist_fokker_planck = '&collisions_fokker_planck\n  include_field_particle_part = .true.\n  include_flr_terms = .false.\n/'
+namelist_landau = "&collisions_landau\n  field_part_model = 'hirshman-sigmar'\n  include_flr_terms = .false.\n/"
 impurity = "  type = 'electron'\n  z = -1.0\n/\n&species_parameters_3\n  dens = 0.01\n  fprim = 1.0\n  mass = 6.0\n" \
     "  temp = 1.0\n  tprim = 3.0\n  type = 'ion'\n  z = 6.0\n/"
 
 # Hyper-dissipation in the input file, with the given options
 def hyper(options):
     return [(end_dissipation, end_dissipation.replace('/', '  hyper_dissipation = .true.\n/')),
-        (namelist_fokker_planck, namelist_fokker_planck + '\n&hyper_dissipation\n' + options + '/')]
-dougherty = [("collision_model = 'fokker-planck'", "collision_model = 'dougherty'"), (namelist_fokker_planck, '')]
+        (namelist_landau, namelist_landau + '\n&hyper_dissipation\n' + options + '/')]
+dougherty = [("collision_model = 'landau'", "collision_model = 'dougherty'"), (namelist_landau, '')]
 
 # Inputs that must stop stella: replacements in the input file, and part of the message
 stops = {
     'negative_vnew_ref': ([(end_dissipation, '  vnew_ref = -1.0\n/')], 'needs the reference collision frequency vnew_ref >= 0'),
-    'unknown_collision_model': ([("collision_model = 'fokker-planck'", "collision_model = 'landau'")],
-        'Unknown collision_model "landau"'),
+    'unknown_collision_model': ([("collision_model = 'landau'", "collision_model = 'sugama'")],
+        'Unknown collision_model "sugama"'),
     'old_and_new_name_of_d_perp': (hyper('  d_hyper = 0.1\n  d_perp = 0.2\n'),
         'Both the old option d_hyper and its new name d_perp are set'),
 }
@@ -68,21 +69,26 @@ same_simulations = {
 
 # Inputs that must run with a warning: replacements in the input file, and part of the warning
 warnings = {
-    'unused_dougherty_namelist': ([(namelist_fokker_planck, namelist_fokker_planck
+    'unused_dougherty_namelist': ([(namelist_landau, namelist_landau
         + '\n&collisions_dougherty\n  momentum_conservation = .false.\n/')], 'the namelist &collisions_dougherty is ignored'),
-    'unused_fokker_planck_namelists': ([("collision_model = 'fokker-planck'", "collision_model = 'dougherty'")],
-        'the namelists &collisions_fokker_planck and &collisions_fokker_planck_developers are ignored'),
-    'unused_hyper_dissipation_namelist': ([(namelist_fokker_planck, namelist_fokker_planck
+    'unused_landau_namelists': ([("collision_model = 'landau'", "collision_model = 'dougherty'")],
+        'the namelists &collisions_landau and &collisions_landau_developers are ignored'),
+    'old_name_of_the_collision_model': ([("collision_model = 'landau'", "collision_model = 'fokker-planck'")],
+        'collision_model = "fokker-planck" has been renamed "landau"'),
+    'old_input_without_fieldpart': ([("collision_model = 'landau'", "collision_model = 'fokker-planck'"),
+        (namelist_landau, '&collisions_fokker_planck\n  cfac = 0.0\n/')],
+        'the field-particle part of the Landau operator is on by default since Nov 2026'),
+    'unused_hyper_dissipation_namelist': ([(namelist_landau, namelist_landau
         + '\n&hyper_dissipation\n  d_zed = 0.1\n/')], 'the namelist &hyper_dissipation is ignored'),
-    'dougherty_with_several_species': ([("collision_model = 'fokker-planck'", "collision_model = 'dougherty'")],
+    'dougherty_with_several_species': ([("collision_model = 'landau'", "collision_model = 'dougherty'")],
         'the Dougherty operator only has collisions between particles of the same species'),
-    'ecoll_zeff_with_fokker_planck': ([(end_dissipation, end_dissipation.replace('/', '  ecoll_zeff = .true.\n/'))],
-        'the Fokker-Planck operator has no collisions between different species'),
-    'exact_conservation_algorithm_without_exact_conservation': ([(namelist_fokker_planck, namelist_fokker_planck
-        + "\n&collisions_fokker_planck_developers\n  exact_conservation_algorithm = 'block_products'\n/")],
-        'exact_conservation_algorithm in &collisions_fokker_planck_developers is ignored'),
+    'ecoll_zeff_with_landau': ([(end_dissipation, end_dissipation.replace('/', '  ecoll_zeff = .true.\n/'))],
+        'the Landau operator has no collisions between different species'),
+    'exact_conservation_algorithm_without_exact_conservation': ([(namelist_landau, namelist_landau
+        + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'block_products'\n/")],
+        'exact_conservation_algorithm in &collisions_landau_developers is ignored'),
     'factors_on_ion_collisions_with_an_impurity': ([('nspec = 2', 'nspec = 3'), ("  type = 'electron'\n  z = -1.0\n/", impurity),
-        (namelist_fokker_planck, namelist_fokker_planck.replace('/', '  scale_nu_ii = 0.5\n/'))],
+        (namelist_landau, namelist_landau.replace('/', '  scale_nu_ii = 0.5\n/'))],
         'scale_nu_ii, scale_nu_ie and scale_nu_ei act on every ion species, also on impurities'),
 }
 
@@ -149,15 +155,17 @@ def test_whether_stella_warns_on_ignored_collision_options(case, tmp_path, stell
 def test_whether_the_collision_model_is_accepted_in_any_case(tmp_path, stella_version):
     if stella_version!='master': pytest.skip('Older stella versions only accept "fokker-planck".')
     netcdf_files = {}
-    for name, model in [('lower_case', 'fokker-planck'), ('mixed_case', 'Fokker_Planck')]:
-        folder = tmp_path / name; folder.mkdir()
-        write_input_file([("collision_model = 'fokker-planck'", f"collision_model = '{model}'")], folder)
+    models = ['landau', 'Landau', 'Fokker_Planck']
+    for model in models:
+        folder = tmp_path / model; folder.mkdir()
+        write_input_file([("collision_model = 'landau'", f"collision_model = '{model}'")], folder)
         returncode, output = run_stella_and_capture_output(stella_version, folder)
         assert returncode == 0, f'stella stopped with collision_model = "{model}":\n{output[-2000:]}'
-        netcdf_files[name] = folder / input_filename.replace('.in', '.out.nc')
-    assert relative_difference(netcdf_files['lower_case'], netcdf_files['mixed_case']) < 1e-10, \
-        'collision_model = "Fokker_Planck" gives another simulation than "fokker-planck".'
-    print('  -->  collision_model = "Fokker_Planck" gives the same simulation as "fokker-planck".')
+        netcdf_files[model] = folder / input_filename.replace('.in', '.out.nc')
+    for model in models[1:]:
+        assert relative_difference(netcdf_files['landau'], netcdf_files[model]) < 1e-10, \
+            f'collision_model = "{model}" gives another simulation than "landau".'
+    print('  -->  collision_model = "Landau" and the old name "Fokker_Planck" give the same simulation as "landau".')
     return
 
 #-------------------------------------------------------------------------------

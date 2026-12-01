@@ -5,7 +5,7 @@
 ! Add various types of dissipation to the simulations:
 !     - hyper dissipation
 !     - dougherty collisions
-!     - fokker-planck collisions
+!     - Landau collisions (collision_model = 'landau', called 'fokker-planck' before Nov 2026)
 ! 
 !###############################################################################
 module dissipation_and_collisions
@@ -31,7 +31,7 @@ module dissipation_and_collisions
    logical :: hyper_dissipation
    logical :: ecoll_zeff
    
-   ! Collision model is "dougherty" or "fokker-planck"
+   ! Collision model is "dougherty" or "landau"
    character(30) :: collision_model
 
    ! Parameters
@@ -93,23 +93,23 @@ contains
       ! An unknown collision model would otherwise run without collisions. These checks stop on proc0 only, since
       ! mp_abort only prints the message there and another processor could otherwise end the run first
       if (proc0 .and. include_collisions .and. &
-          .not. (collision_model == "dougherty" .or. collision_model == "fokker-planck")) then
+          .not. (collision_model == "dougherty" .or. collision_model == "landau")) then
          call mp_abort('Unknown collision_model "'//trim(collision_model)//'" in &dissipation_and_collisions_options: '// &
-            'use "dougherty" or "fokker-planck". Aborting.')
+            'use "dougherty" or "landau". Aborting.')
       end if
 
       ! The radial variation of the background (radial_variation) is only implemented in the explicit Dougherty
-      ! operator; the implicit Dougherty and both Fokker-Planck algorithms would silently ignore it
-      if (proc0 .and. include_collisions .and. radial_variation .and. (collision_model == "fokker-planck" .or. collisions_implicit)) then
+      ! operator; the implicit Dougherty and both Landau algorithms would silently ignore it
+      if (proc0 .and. include_collisions .and. radial_variation .and. (collision_model == "landau" .or. collisions_implicit)) then
          call mp_abort('Collisions with radial_variation are only implemented for the explicit Dougherty operator '// &
             '(collision_model = "dougherty", collisions_implicit = .false.). Aborting.')
       end if
 
-      ! Read input parameters for the dougherty or fokker-planck collision model
+      ! Read input parameters for the Dougherty or Landau collision model
       if (include_collisions) then
          if (collision_model == "dougherty") then
             call read_parameters_dougherty
-         else if (collision_model == "fokker-planck") then
+         else if (collision_model == "landau") then
             call read_parameters_fp(collisions_implicit)
          end if
       end if
@@ -140,8 +140,8 @@ contains
                else
                   write (*, *) 'Coll. algorithm: explicit'
                end if
-            else if (collision_model == "fokker-planck") then
-               write (*, *) 'Coll. model:     Fokker-Planck'
+            else if (collision_model == "landau") then
+               write (*, *) 'Coll. model:     Landau'
                if (collisions_implicit) then
                   write (*, *) 'Coll. algorithm: implicit'
                else
@@ -219,23 +219,23 @@ contains
             write (*, '(A)') 'Warning: the Dougherty operator only has collisions between particles of the same '// &
                'species, so the collisions between different species (e.g. between electrons and ions) are left '// &
                'out. Set ecoll_zeff = .true. to include the electron-ion collisions in the electron collision '// &
-               'frequency, or use collision_model = "fokker-planck".'
+               'frequency, or use collision_model = "landau".'
          end if
 
          ! ecoll_zeff sets the collision frequencies between different species to zero and multiplies nu_ee by
          ! (1 + zeff), the approximation for an operator that only has like-species collisions
-         if (proc0 .and. collision_model == "fokker-planck" .and. ecoll_zeff) then
+         if (proc0 .and. collision_model == "landau" .and. ecoll_zeff) then
             write (*, '(A)') 'Warning: ecoll_zeff = .true. sets the collision frequencies between different species '// &
-               'to zero and multiplies the electron-electron collision frequency by (1 + zeff), so the Fokker-Planck '// &
+               'to zero and multiplies the electron-electron collision frequency by (1 + zeff), so the Landau '// &
                'operator has no collisions between different species, and include_unlike_species_collisions, '// &
-               'scale_nu_ie and scale_nu_ei have no effect. Use ecoll_zeff = .false. with the Fokker-Planck operator.'
+               'scale_nu_ie and scale_nu_ei have no effect. Use ecoll_zeff = .false. with the Landau operator.'
          end if
       end if
 
       ! Initialise collision model
       if (collision_model == "dougherty") then
          call init_collisions_dougherty(collisions_implicit, cfl_dt_collisions)
-      else if (collision_model == "fokker-planck") then
+      else if (collision_model == "landau") then
          call init_collisions_fp(collisions_implicit, cfl_dt_collisions)
       end if
 
@@ -264,7 +264,7 @@ contains
 
       if (collision_model == "dougherty") then
          call finish_collisions_dougherty
-      else if (collision_model == "fokker-planck") then
+      else if (collision_model == "landau") then
          call finish_collisions_fp
       end if
 
@@ -311,7 +311,7 @@ contains
       ! Advance the explicit collisions
       if (collision_model == "dougherty") then
          call advance_collisions_dougherty_explicit(g, phi, bpar, gke_rhs, time_collisions)
-      else if (collision_model == "fokker-planck") then
+      else if (collision_model == "landau") then
          call advance_collisions_fp_explicit(g, phi, bpar, gke_rhs, time_collisions)
       end if
 
@@ -368,7 +368,7 @@ contains
       ! Advance the implicit collisions
       if (collision_model == "dougherty") then
          call advance_collisions_dougherty_implicit(phi, apar, bpar)
-      else if (collision_model == "fokker-planck") then
+      else if (collision_model == "landau") then
          call advance_collisions_fp_implicit(phi, apar, bpar)
       end if
 

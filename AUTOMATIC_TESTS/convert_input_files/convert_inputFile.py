@@ -844,7 +844,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     #                                   Dissipation                                  
     #===============================================================================
     
-    # The options of the Fokker-Planck operator were renamed in Nov 2026, see rename_fokker_planck_options()
+    # The options of the Fokker-Planck operator were renamed in Nov 2026, see rename_fokker_planck_options(),
+    # and then the operator became the Landau operator, see rename_landau_options()
+    if downgrade: input_parameters = rename_landau_options(input_parameters, downgrade=True)
     if downgrade: input_parameters = rename_fokker_planck_options(input_parameters, downgrade=True)
     if downgrade: input_parameters = rename_dissipation_options(input_parameters, downgrade=True)
     
@@ -1118,8 +1120,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
             if namelist in input_parameters.keys():
                 input_parameters[namelist].pop(variable, None)
 
-        # The options of the Fokker-Planck operator were renamed in Nov 2026
+        # The options of the Fokker-Planck operator were renamed in Nov 2026, and it became the Landau operator
         input_parameters = rename_fokker_planck_options(input_parameters)
+        input_parameters = rename_landau_options(input_parameters)
 
         # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
         input_parameters = rename_dissipation_options(input_parameters)
@@ -1267,8 +1270,8 @@ def rename_fokker_planck_options(input_parameters, downgrade=False):
     if uses_fokker_planck_operator(input_parameters):
         if 'fieldpart' not in options and 'include_field_particle_part' not in options:
             options['include_field_particle_part'] = False
-            print('Note: include_field_particle_part = .false. is added to keep the old default of the Fokker-Planck operator; '
-                  'the new default (.true.) conserves momentum and energy.')
+            print("Note: field_part_model = 'none' is added to keep the old default of the Fokker-Planck operator; "
+                  "the new default ('hirshman-sigmar') conserves momentum and energy.")
         # The explicit Fokker-Planck algorithm is now a developer option; it only ever had the collisions between
         # particles of the same species, and stella now stops with several species unless the others are switched off
         if collisions.get('collisions_implicit', True) == False:
@@ -1300,6 +1303,35 @@ def rename_fokker_planck_options(input_parameters, downgrade=False):
         print('Warning: advfield_coll = .false. has been removed from stella; it is left out of the converted input file.')
 
     if developers: input_parameters['collisions_fokker_planck_developers'] = developers
+    return input_parameters
+
+#--------------------------------------------------------------
+# In Nov 2026 the Fokker-Planck operator became the Landau operator: (old namelist, new namelist)
+landau_namelists = [('collisions_fokker_planck', 'collisions_landau'),
+    ('collisions_fokker_planck_developers', 'collisions_landau_developers')]
+
+def rename_landau_options(input_parameters, downgrade=False):
+    '''Rename collision_model = 'fokker-planck' to 'landau', the namelists <landau_namelists>, and
+    include_field_particle_part to field_part_model; with <downgrade>, go back to the old names.'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    model = str(collisions.get('collision_model', '')).lower().replace('_', '-')
+    if downgrade:
+        if model == 'landau': collisions['collision_model'] = 'fokker-planck'
+        for old_namelist, new_namelist in landau_namelists:
+            if new_namelist in input_parameters:
+                input_parameters.setdefault(old_namelist, {}).update(input_parameters.pop(new_namelist))
+        options = input_parameters.get('collisions_fokker_planck', {})
+        if 'field_part_model' in options:
+            field_part_model = str(options.pop('field_part_model')).lower().replace('_', '-')
+            options['include_field_particle_part'] = field_part_model == 'hirshman-sigmar'
+        return input_parameters
+    if model == 'fokker-planck': collisions['collision_model'] = 'landau'
+    for old_namelist, new_namelist in landau_namelists:
+        if old_namelist in input_parameters:
+            input_parameters.setdefault(new_namelist, {}).update(input_parameters.pop(old_namelist))
+    options = input_parameters.get('collisions_landau', {})
+    if 'include_field_particle_part' in options:
+        options['field_part_model'] = 'hirshman-sigmar' if options.pop('include_field_particle_part') else 'none'
     return input_parameters
 
 #--------------------------------------------------------------
@@ -1373,7 +1405,7 @@ def write_dictionaryToNamelist(path, dictionary, downgrade, indent="  ", sort_kn
         '&Ion, electron and impurity species', 'species_options', 'adiabatic_electron_response', 'adiabatic_ion_response', 'species_parameters_1', 'species_parameters_2', 'species_parameters_3', 'species_parameters_4', 'species_parameters_5', 'euterpe_parameters', 
         '&Discretized (kx,ky,z,mu,vpa) grid', 'kxky_grid_option', 'kxky_grid_range', 'kxky_grid_box', 'z_grid', 'z_boundary_condition', 'velocity_grids',
         '&Numerics', 'time_trace_options', 'time_step', 'numerical_algorithms', 'numerical_upwinding_for_derivatives', 
-        '&Dissipation', 'dissipation_and_collisions_options', 'hyper_dissipation', 'collisions_dougherty', 'collisions_fokker_planck',
+        '&Dissipation', 'dissipation_and_collisions_options', 'hyper_dissipation', 'collisions_dougherty', 'collisions_fokker_planck', 'collisions_landau', 'collisions_landau_developers',
         '&Neoclassics', 'neoclassical_input', 'sfincs_input', 
         '&Radial variation', 'multibox_parameters', 'sources', 'flow_shear', 
         '&Parallelisation', 'parallelisation', 

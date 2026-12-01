@@ -1,7 +1,7 @@
 ################################################################################
 #   Check that exact_conservation conserves momentum and energy exactly       #
 ################################################################################
-# With exact_conservation, the Fokker-Planck collision operator must conserve the
+# With exact_conservation, the Landau collision operator must conserve the
 # total parallel momentum sum_s m_s n_s upar_s and the total energy
 # sum_s 3/2 (delta T_s + T_s delta n_s) of all species to machine precision, and
 # the density of every species. stella chooses the algorithm from the mu grid:
@@ -30,8 +30,8 @@ input_filename = 'collisions_fokker_planck_exact_conservation.in'
 cases = {
     'equally_spaced_mu_grid': ([], None, 1e-10, 'block-products'),
     'gauss_laguerre_mu_grid': ([('  equally_spaced_mu_grid = .true.\n', '')], 1, 1e-7, 'test-particle-matrix'),
-    'equally_spaced_mu_grid_test_particle_matrix': ([('&collisions_fokker_planck_developers\n',
-        "&collisions_fokker_planck_developers\n  exact_conservation_algorithm = 'test_particle_matrix'\n")], 1, 1e-10,
+    'equally_spaced_mu_grid_test_particle_matrix': ([('&collisions_landau_developers\n',
+        "&collisions_landau_developers\n  exact_conservation_algorithm = 'test_particle_matrix'\n")], 1, 1e-10,
         'test-particle-matrix'),
 }
 

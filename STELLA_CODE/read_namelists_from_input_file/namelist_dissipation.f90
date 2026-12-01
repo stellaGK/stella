@@ -19,8 +19,8 @@
 !     include_vpa_operator = .true.
 !     include_mu_operator = .true.
 !   
-!   collisions_fokker_planck
-!     include_field_particle_part = collisions_implicit
+!   collisions_landau
+!     field_part_model = 'hirshman-sigmar' (with collisions_implicit, otherwise 'none')
 !     include_flr_terms = .true.
 !     include_like_species_collisions = .true.
 !     include_unlike_species_collisions = .true.
@@ -30,7 +30,7 @@
 !     scale_nu_ei = 1.0
 !     scale_flr_terms = 1.0
 !   
-!   collisions_fokker_planck_developers
+!   collisions_landau_developers
 !     include_mixed_derivative_terms = .true.
 !     exact_conservation = .false.
 !     use_explicit_algorithm = .false.
@@ -66,7 +66,9 @@
 !     scale_to_outboard = .false.
 ! 
 ! Text options for <dissipation:collision_model> are:
-!   {dougherty, fokker-planck}, in any case and with '_' or '-'
+!   {dougherty, landau}, in any case and with '_' or '-'; 'fokker-planck' is the old name of 'landau'
+! Text options for <collisions_landau:field_part_model> are:
+!   {hirshman-sigmar, none}, in any case and with '_' or '-'
 ! 
 ! For each namelists two (or three) routines exist:
 !    - set_default_parameters_<namelist>
@@ -85,7 +87,7 @@ module namelist_dissipation
    ! Make reading routines accesible to other modules
    public :: read_namelist_dissipation_and_collisions_options
    public :: read_namelist_collisions_dougherty
-   public :: read_namelist_collisions_fokker_planck
+   public :: read_namelist_collisions_landau
    public :: read_namelist_hyper_dissipation
    
    private
@@ -93,6 +95,9 @@ module namelist_dissipation
    ! These variables are used in every single subroutine, so make them global
    integer :: in_file
    logical :: dexist
+
+   ! Whether the input file uses the name of the Landau operator before Nov 2026 (collision_model = 'fokker-planck')
+   logical :: old_collision_model_name = .false.
 
 contains
 
@@ -135,7 +140,7 @@ contains
          zeff = 1.0
          vnew_ref = -1.0
          
-         ! Text options: dougherty or fokker-planck
+         ! Text options: dougherty or landau
          collision_model = 'dougherty'
 
       end subroutine set_default_parameters_dissipation_and_collisions_options
@@ -160,18 +165,22 @@ contains
 
          implicit none
 
-         integer :: i, unit_dummy
-         logical :: namelist_exists
+         integer :: unit_dummy
+         logical :: namelist_exists, landau_namelist_exists
 
          if (.not. include_collisions) collisions_implicit = .false.
 
-         ! Accept the collision model in any case and with an underscore, e.g. 'Fokker_Planck'
-         do i = 1, len_trim(collision_model)
-            if (collision_model(i:i) >= 'A' .and. collision_model(i:i) <= 'Z') then
-               collision_model(i:i) = achar(iachar(collision_model(i:i)) + 32)
-            end if
-            if (collision_model(i:i) == '_') collision_model(i:i) = '-'
-         end do
+         ! Accept the collision model in any case and with an underscore, e.g. 'Landau' or 'Fokker_Planck'
+         call normalise_text_option(collision_model)
+
+         ! The Landau operator was called the Fokker-Planck operator before Nov 2026; Dougherty, Lorentz and
+         ! Sugama operators are Fokker-Planck operators too, so 'landau' names the operator that stella uses
+         if (collision_model == 'fokker-planck') then
+            if (include_collisions) write (*, '(A)') 'Note: collision_model = "fokker-planck" has been renamed '// &
+               '"landau" (the linearised Landau operator): use collision_model = "landau" instead.'
+            collision_model = 'landau'
+            old_collision_model_name = .true.
+         end if
 
          ! The namelists of a collision model are only read when that model is used, and <hyper_dissipation> only
          ! with hyper_dissipation = .true.; warn instead of silently ignoring them
@@ -180,12 +189,19 @@ contains
             write (*, '(A)') 'Warning: the namelist &collisions_dougherty is ignored, since it is only read with '// &
                'include_collisions = .true. and collision_model = "dougherty" in &dissipation_and_collisions_options.'
          end if
+         landau_namelist_exists = .false.
+         unit_dummy = input_unit_exist('collisions_landau', namelist_exists)
+         landau_namelist_exists = landau_namelist_exists .or. namelist_exists
+         unit_dummy = input_unit_exist('collisions_landau_developers', namelist_exists)
+         landau_namelist_exists = landau_namelist_exists .or. namelist_exists
          unit_dummy = input_unit_exist('collisions_fokker_planck', namelist_exists)
-         if (.not. namelist_exists) unit_dummy = input_unit_exist('collisions_fokker_planck_developers', namelist_exists)
-         if (namelist_exists .and. .not. (include_collisions .and. collision_model == 'fokker-planck')) then
-            write (*, '(A)') 'Warning: the namelists &collisions_fokker_planck and &collisions_fokker_planck_developers '// &
+         landau_namelist_exists = landau_namelist_exists .or. namelist_exists
+         unit_dummy = input_unit_exist('collisions_fokker_planck_developers', namelist_exists)
+         landau_namelist_exists = landau_namelist_exists .or. namelist_exists
+         if (landau_namelist_exists .and. .not. (include_collisions .and. collision_model == 'landau')) then
+            write (*, '(A)') 'Warning: the namelists &collisions_landau and &collisions_landau_developers '// &
                'are ignored, since they are only read with include_collisions = .true. and collision_model = '// &
-               '"fokker-planck" in &dissipation_and_collisions_options.'
+               '"landau" in &dissipation_and_collisions_options.'
          end if
          unit_dummy = input_unit_exist('hyper_dissipation', namelist_exists)
          if (namelist_exists .and. .not. hyper_dissipation) then
@@ -300,29 +316,57 @@ contains
    end subroutine read_namelist_collisions_dougherty
 
    !****************************************************************************
-   !                          COLLISIONS: FOKKER-PLANCK                        !
+   !                            COLLISIONS: LANDAU                             !
    !****************************************************************************
-   ! The options of the Fokker-Planck operator are read from two namelists:
-   !   <collisions_fokker_planck> holds the choices a user makes: whether to include the field-particle part
-   !      and the finite-Larmor-radius terms, and the collision channels (like-species and unlike-species
+   ! The linearised Landau operator of [2024 - Von Boetticher - Linearised Fokker-Planck collision model for
+   ! gyrokinetic simulations, PPCF 66 105016]: an exact test-particle part (pitch-angle scattering, energy
+   ! diffusion and the mixed vpa-mu terms with the Chandrasekhar functions, without a mass-ratio expansion;
+   ! section 2.1 of the paper) and a field-particle part from the expansion of Hirshman and Sigmar in spherical
+   ! harmonics (l <= field_particle_lmax) and Laguerre polynomials (j <= field_particle_jmax), section 2.2.
+   ! It is not the exact linearised operator, since the field-particle part is truncated.
+   !
+   ! Its options are read from two namelists:
+   !   <collisions_landau> holds the choices a user makes: the model of the field-particle part and whether to
+   !      include the finite-Larmor-radius terms, and the collision channels (like-species and unlike-species
    !      collisions), the factors on the collision frequencies and the factor on the finite-Larmor-radius
    !      terms, to isolate their effects;
-   !   <collisions_fokker_planck_developers> holds the options that change the operator for tests and
-   !      benchmarks of the operator itself (switching off parts of the operator, the mixed-derivative terms,
-   !      exact_conservation, scale factors, the explicit algorithm, the Spitzer problem). stella prints a
+   !   <collisions_landau_developers> holds the options that change the operator for tests and benchmarks of
+   !      the operator itself (switching off parts of the operator, the mixed-derivative terms, the
+   !      conservation options, scale factors, the explicit algorithm, the Spitzer problem). stella prints a
    !      warning whenever one of them is changed.
    !
-   ! Before Nov 2026 all options were in <collisions_fokker_planck>, under other names (e.g. cfac, nuxfac,
-   ! iiknob, no_j1l1). These old names, and exact_conservation, are still accepted in <collisions_fokker_planck>,
-   ! with a note that tells which new option to use; setting both the old and the new name of an option stops
-   ! stella.
+   ! The conservation options and the equations of the paper that they implement:
+   !   conservative_test_particle_density: the conservative discretisation of the test-particle part
+   !      (eqs. 55-56, and eq. 60 for the mixed derivatives), which conserves density on the equally spaced
+   !      grids (with conservative_wgts_vpa);
+   !   field_particle_density_from_test_particle: the term F*_0 psi in the field-particle part that removes
+   !      the density that the test-particle part creates on the Gauss-Laguerre mu grid (eqs. 83-84);
+   !   exact_field_particle_density: removes the density moment of the energy-restoring (l = 0, j = 1)
+   !      term Delta_j^l of the field-particle part (eq. 85). stella always removes the density moment of the
+   !      l = 0 terms with F*_0 of eq. 84 (modmw in collisions_fokkerplanck, since Nov 2026), so this option,
+   !      which removes it again with F_0, only changes the results by round-off (about 1e-12);
+   !   exact_conservation: computes the momentum- and energy-restoring terms of the field-particle part from
+   !      the test-particle operator, so that they cancel the momentum and energy that the test-particle part
+   !      changes: with eqs. 89 and 93 on the equally spaced mu grid ('block_products'), and with eqs. 86 and
+   !      90 on the Gauss-Laguerre grid ('test_particle_matrix').
+   ! The paper defines conservation for k_perp = 0 (eq. 94): the finite-Larmor-radius terms (the classical
+   ! diffusion of the test-particle part and the Bessel functions) change the gyrocentre density, momentum
+   ! and energy physically, so these options only make them exact without those terms.
+   !
+   ! Before Nov 2026 the Landau operator was called the Fokker-Planck operator, and all options were in
+   ! <collisions_fokker_planck>, under other names (e.g. fieldpart, cfac, nuxfac, iiknob, no_j1l1). The old
+   ! namelists <collisions_fokker_planck> and <collisions_fokker_planck_developers> are still read instead of
+   ! <collisions_landau> and <collisions_landau_developers>, and the old names, and exact_conservation, are
+   ! still accepted in <collisions_fokker_planck>, with a note that tells which new option to use; setting
+   ! both the old and the new name of an option stops stella.
    ! Fortran namelists cannot tell an option that was left out from an option that was set to its default,
    ! so an old name counts as set when its value differs from the default of the new option.
    !
    ! The values are returned under the internal names of the module collisions_fokkerplanck, which are the old
-   ! names; cfac, nuxfac and deflknob combine the include_* switch with the scale_* factor of the same terms.
+   ! names; cfac, nuxfac and deflknob combine the include_* switch with the scale_* factor of the same terms,
+   ! and fieldpart is .true. with field_part_model = 'hirshman-sigmar'.
    !****************************************************************************
-   subroutine read_namelist_collisions_fokker_planck(collisions_implicit, testpart, fieldpart, lmax, jmax, &
+   subroutine read_namelist_collisions_landau(collisions_implicit, testpart, fieldpart, lmax, jmax, &
       interspec, intraspec, iiknob, ieknob, eeknob, eiknob, eiediffknob, eideflknob, deflknob, eimassr_approx, &
       spitzer_problem, density_conservation, density_conservation_field, density_conservation_tp, &
       exact_conservation, exact_conservation_algorithm, vpa_operator, mu_operator, &
@@ -349,14 +393,15 @@ contains
       real, intent (out) :: cfac, nuxfac, i1fac, i2fac
       logical, intent (out) :: explicit_algorithm
 
-      ! Options of <collisions_fokker_planck>
-      logical :: include_field_particle_part, include_flr_terms
+      ! Options of <collisions_landau>
+      character(len=30) :: field_part_model
+      logical :: include_flr_terms
       logical :: include_like_species_collisions, include_unlike_species_collisions
       real :: scale_nu_ii, scale_nu_ie, scale_nu_ee, scale_nu_ei, scale_flr_terms
 
-      ! Options of <collisions_fokker_planck_developers>
+      ! Options of <collisions_landau_developers>
       logical :: include_mixed_derivative_terms
-      ! exact_conservation of <collisions_fokker_planck_developers> (the old exact_conservation has the same name)
+      ! exact_conservation of <collisions_landau_developers> (the old exact_conservation has the same name)
       logical :: exact_conservation_developers
       logical :: use_explicit_algorithm
       logical :: include_test_particle_part
@@ -368,7 +413,7 @@ contains
       logical :: mass_ratio_approximation_ei
       logical :: conservative_test_particle_density, exact_field_particle_density
       logical :: field_particle_density_from_test_particle
-      ! spitzer_problem of <collisions_fokker_planck_developers> (the old spitzer_problem has the same name)
+      ! spitzer_problem of <collisions_landau_developers> (the old spitzer_problem has the same name)
       logical :: spitzer_problem_developers
       real :: spitzer_scale_epar, spitzer_scale_grad_t
       real :: scale_mixed_derivative_terms
@@ -376,6 +421,8 @@ contains
       ! Removed or renamed options that are still accepted in <collisions_fokker_planck>
       integer :: nvel_local
       logical :: advfield_coll, exact_conservation_tp
+      ! The name of the field-particle switch from Nov 2026 until field_part_model replaced it
+      logical :: include_field_particle_part
 
       ! The default of the field-particle part: on with the implicit algorithm (the only one that has it)
       logical :: default_field_particle_part
@@ -385,26 +432,32 @@ contains
       !-------------------------------------------------------------------------
 
       if (.not. proc0) return
-      call set_default_parameters_collisions_fokker_planck_developers
-      call read_input_file_collisions_fokker_planck_developers
+      call set_default_parameters_collisions_landau_developers
+      call read_input_file_collisions_landau_developers
       explicit_algorithm = use_explicit_algorithm .or. .not. collisions_implicit
       default_field_particle_part = .not. explicit_algorithm
-      call set_default_parameters_collisions_fokker_planck
-      call read_input_file_collisions_fokker_planck
+      call set_default_parameters_collisions_landau
+      call read_input_file_collisions_landau
       call combine_old_and_new_options
-      call check_inputs_collisions_fokker_planck
+      call check_inputs_collisions_landau
       call write_parameters_to_input_file
 
    contains
 
       !------------------------ Default input parameters -----------------------
-      subroutine set_default_parameters_collisions_fokker_planck
+      subroutine set_default_parameters_collisions_landau
 
          implicit none
 
-         ! The field-particle part restores the conservation of momentum and energy that the test-particle part
-         ! alone violates; without it, zonal flows decay too fast (about 3 times faster at nu_ii = 0.01)
-         include_field_particle_part = default_field_particle_part
+         ! The model of the field-particle part: 'hirshman-sigmar' (the expansion of Hirshman and Sigmar) or
+         ! 'none' (the test-particle operator alone). The field-particle part restores the conservation of
+         ! momentum and energy that the test-particle part alone violates; without it, zonal flows decay too
+         ! fast (about 3 times faster at nu_ii = 0.01). The explicit algorithm only has 'none'.
+         if (default_field_particle_part) then
+            field_part_model = 'hirshman-sigmar'
+         else
+            field_part_model = 'none'
+         end if
          ! The finite-Larmor-radius terms: the classical diffusion of the test-particle part and the J_1 terms of
          ! the field-particle part; without them (.false.) the operator is the drift-kinetic one
          include_flr_terms = .true.
@@ -421,6 +474,7 @@ contains
 
          ! The old names, set to the values that mean "not set" (the defaults of the new options)
          exact_conservation = .false.
+         include_field_particle_part = default_field_particle_part
          fieldpart = default_field_particle_part
          testpart = .true.
          lmax = 1
@@ -452,9 +506,9 @@ contains
          no_j1l2 = .false.
          no_j0l2 = .false.
 
-      end subroutine set_default_parameters_collisions_fokker_planck
+      end subroutine set_default_parameters_collisions_landau
 
-      subroutine set_default_parameters_collisions_fokker_planck_developers
+      subroutine set_default_parameters_collisions_landau_developers
 
          implicit none
 
@@ -462,6 +516,7 @@ contains
          include_mixed_derivative_terms = .true.
          ! Conserve momentum and energy to machine precision (needs include_mixed_derivative_terms = .false. and
          ! conservative_wgts_vpa = .true.); the algorithm is chosen from the mu grid, see collisions_fokkerplanck
+         ! (eqs. 89 and 93 of [2024 - Von Boetticher] on the equally spaced mu grid, eqs. 86 and 90 otherwise)
          exact_conservation_developers = .false.
          ! Use the explicit algorithm, which has only the test-particle part and only like-species collisions;
          ! it is kept to compare parts of the operator with the implicit algorithm
@@ -486,13 +541,15 @@ contains
          include_j0_l2_term = .true.
          ! The mass-ratio approximation of the electron-ion pitch-angle scattering (beta)
          mass_ratio_approximation_ei = .false.
-         ! Discretise the test-particle part so that it conserves density to machine precision (needs the
-         ! equally spaced mu grid and conservative_wgts_vpa); exact_conservation switches it on there
+         ! Discretise the test-particle part so that it conserves density to machine precision (eqs. 55-56 and
+         ! 60; needs the equally spaced mu grid and conservative_wgts_vpa); exact_conservation switches it on
          conservative_test_particle_density = .false.
-         ! Make the field-particle part conserve density to machine precision (lmax and jmax < 2)
+         ! Make the field-particle part conserve density to machine precision, by removing the density moment of
+         ! its (l = 0, j = 1) term (eq. 85; lmax and jmax < 2); stella already does this for all l = 0 terms, so
+         ! the option only changes the results by round-off
          exact_field_particle_density = .false.
-         ! Add a term to the field-particle part, computed with the test-particle matrix, that conserves density,
-         ! also on the Gauss-Laguerre mu grid
+         ! Add the term F*_0 psi to the field-particle part, computed with the test-particle matrix, that conserves
+         ! density, also on the Gauss-Laguerre mu grid (eqs. 83-84)
          field_particle_density_from_test_particle = .false.
          ! Solve the Spitzer problem, a test of the operator, with factors on E_par and grad T
          spitzer_problem_developers = .false.
@@ -505,16 +562,23 @@ contains
          ! works on the equally spaced grid, to compare the two)
          exact_conservation_algorithm = 'automatic'
 
-      end subroutine set_default_parameters_collisions_fokker_planck_developers
+      end subroutine set_default_parameters_collisions_landau_developers
 
       !---------------------------- Read input file ----------------------------
-      subroutine read_input_file_collisions_fokker_planck
+      subroutine read_input_file_collisions_landau
 
          use file_utils, only: input_unit_exist
 
          implicit none
 
-         ! Variables in the <collisions_fokker_planck> namelist: the new options, and the old names
+         logical :: old_namelist_exists
+
+         ! Variables in the <collisions_landau> namelist
+         namelist /collisions_landau/ field_part_model, include_flr_terms, &
+            include_like_species_collisions, include_unlike_species_collisions, &
+            scale_nu_ii, scale_nu_ie, scale_nu_ee, scale_nu_ei, scale_flr_terms
+
+         ! Variables in the old <collisions_fokker_planck> namelist: the options of Nov 2026, and the old names
          namelist /collisions_fokker_planck/ include_field_particle_part, include_flr_terms, &
             include_like_species_collisions, include_unlike_species_collisions, &
             scale_nu_ii, scale_nu_ie, scale_nu_ee, scale_nu_ei, scale_flr_terms, &
@@ -527,12 +591,31 @@ contains
          !----------------------------------------------------------------------
 
          ! Overwrite the default input parameters by those specified in the input file
-         in_file = input_unit_exist('collisions_fokker_planck', dexist)
-         if (dexist) read (unit=in_file, nml=collisions_fokker_planck)
+         in_file = input_unit_exist('collisions_fokker_planck', old_namelist_exists)
+         if (old_namelist_exists) then
+            read (unit=in_file, nml=collisions_fokker_planck)
+            call note_renamed_namelist('collisions_fokker_planck', 'collisions_landau')
+         end if
+         in_file = input_unit_exist('collisions_landau', dexist)
+         if (dexist) then
+            if (old_namelist_exists) call stop_renamed_namelist_set_twice('collisions_fokker_planck', 'collisions_landau')
+            read (unit=in_file, nml=collisions_landau)
+         end if
 
-      end subroutine read_input_file_collisions_fokker_planck
+         ! The field-particle part was off by default before Nov 2026, so an old input file that did not set
+         ! fieldpart now runs with it; a namelist cannot tell fieldpart = .true. from fieldpart left out, so the
+         ! warning is also printed when the old input file sets fieldpart = .true.
+         if ((old_collision_model_name .or. old_namelist_exists) .and. .not. dexist .and. default_field_particle_part &
+             .and. fieldpart .and. include_field_particle_part) then
+            write (*, '(A)') "Warning: the field-particle part of the Landau operator is on by default since Nov 2026 "// &
+               "(field_part_model = 'hirshman-sigmar'), and was off before unless fieldpart = .true. was set: to run an "// &
+               "older input file that did not set fieldpart = .true. as before, set field_part_model = 'none' in "// &
+               "&collisions_landau."
+         end if
 
-      subroutine read_input_file_collisions_fokker_planck_developers
+      end subroutine read_input_file_collisions_landau
+
+      subroutine read_input_file_collisions_landau_developers
 
          use file_utils, only: input_unit_exist
 
@@ -541,7 +624,18 @@ contains
          ! This spitzer_problem and exact_conservation are those of the developer namelist; the host's
          ! spitzer_problem and exact_conservation are the old ones of <collisions_fokker_planck>
          logical :: spitzer_problem, exact_conservation
+         logical :: old_namelist_exists
 
+         namelist /collisions_landau_developers/ include_mixed_derivative_terms, exact_conservation, &
+            use_explicit_algorithm, include_test_particle_part, field_particle_lmax, field_particle_jmax, &
+            include_pitch_angle_scattering, spitzer_scale_pitch_angle_scattering_ei, spitzer_scale_energy_diffusion_ei, &
+            include_vpa_derivatives, include_mu_derivatives, include_j1_l1_term, include_j1_l2_term, &
+            include_j0_l2_term, mass_ratio_approximation_ei, conservative_test_particle_density, &
+            exact_field_particle_density, field_particle_density_from_test_particle, spitzer_problem, &
+            spitzer_scale_epar, spitzer_scale_grad_t, scale_mixed_derivative_terms, &
+            exact_conservation_algorithm
+
+         ! The name of <collisions_landau_developers> before it was renamed in Nov 2026
          namelist /collisions_fokker_planck_developers/ include_mixed_derivative_terms, exact_conservation, &
             use_explicit_algorithm, include_test_particle_part, field_particle_lmax, field_particle_jmax, &
             include_pitch_angle_scattering, spitzer_scale_pitch_angle_scattering_ei, spitzer_scale_energy_diffusion_ei, &
@@ -555,12 +649,21 @@ contains
 
          spitzer_problem = spitzer_problem_developers
          exact_conservation = exact_conservation_developers
-         in_file = input_unit_exist('collisions_fokker_planck_developers', dexist)
-         if (dexist) read (unit=in_file, nml=collisions_fokker_planck_developers)
+         in_file = input_unit_exist('collisions_fokker_planck_developers', old_namelist_exists)
+         if (old_namelist_exists) then
+            read (unit=in_file, nml=collisions_fokker_planck_developers)
+            call note_renamed_namelist('collisions_fokker_planck_developers', 'collisions_landau_developers')
+         end if
+         in_file = input_unit_exist('collisions_landau_developers', dexist)
+         if (dexist) then
+            if (old_namelist_exists) call stop_renamed_namelist_set_twice('collisions_fokker_planck_developers', &
+               'collisions_landau_developers')
+            read (unit=in_file, nml=collisions_landau_developers)
+         end if
          spitzer_problem_developers = spitzer_problem
          exact_conservation_developers = exact_conservation
 
-      end subroutine read_input_file_collisions_fokker_planck_developers
+      end subroutine read_input_file_collisions_landau_developers
 
       !--------------------- Combine the old and new names ---------------------
       ! On return, the internal (old) names hold the values to use
@@ -568,12 +671,14 @@ contains
 
          implicit none
 
-         character(len=*), parameter :: user = 'collisions_fokker_planck'
-         character(len=*), parameter :: developers = 'collisions_fokker_planck_developers'
+         character(len=*), parameter :: user = 'collisions_landau'
+         character(len=*), parameter :: developers = 'collisions_landau_developers'
+         character(len=30) :: old_name
+         character(len=50) :: new_name
 
          !----------------------------------------------------------------------
 
-         ! Options of <collisions_fokker_planck>
+         ! Options of <collisions_landau>
          call combine_logical('intraspec', intraspec, 'include_like_species_collisions', &
             include_like_species_collisions, .true., user)
          call combine_logical('interspec', interspec, 'include_unlike_species_collisions', &
@@ -583,12 +688,30 @@ contains
          call combine_real('eeknob', eeknob, 'scale_nu_ee', scale_nu_ee, 1., user)
          call combine_real('eiknob', eiknob, 'scale_nu_ei', scale_nu_ei, 1., user)
 
-         call combine_logical('fieldpart', fieldpart, 'include_field_particle_part', include_field_particle_part, &
+         ! fieldpart (before Nov 2026), and then include_field_particle_part, became field_part_model
+         call normalise_text_option(field_part_model)
+         if (.not. any(field_part_model == [character(len=30) :: 'hirshman-sigmar', 'none'])) then
+            call mp_abort('field_part_model in &collisions_landau must be "hirshman-sigmar" or "none". Aborting.')
+         end if
+         if (include_field_particle_part .neqv. default_field_particle_part) then
+            if (fieldpart .neqv. default_field_particle_part) call stop_both_set('fieldpart', 'include_field_particle_part')
+            fieldpart = include_field_particle_part
+            old_name = 'include_field_particle_part'
+         else
+            old_name = 'fieldpart'
+         end if
+         if (fieldpart) then
+            new_name = "field_part_model = 'hirshman-sigmar'"
+         else
+            new_name = "field_part_model = 'none'"
+         end if
+         call combine_logical(trim(old_name), fieldpart, trim(new_name), field_part_model == 'hirshman-sigmar', &
             default_field_particle_part, user)
+
          call combine_switch_and_scale('cfac', cfac, 'include_flr_terms', include_flr_terms, user, &
             'scale_flr_terms', scale_flr_terms, user)
 
-         ! Options of <collisions_fokker_planck_developers>
+         ! Options of <collisions_landau_developers>
          call combine_switch_and_scale('nuxfac', nuxfac, 'include_mixed_derivative_terms', &
             include_mixed_derivative_terms, developers, 'scale_mixed_derivative_terms', &
             scale_mixed_derivative_terms, developers)
@@ -649,13 +772,13 @@ contains
          end if
          if (.not. advfield_coll) then
             call mp_abort('advfield_coll = .false. (the field-particle part without the electrostatic potential '// &
-               'terms) has been removed from the Fokker-Planck operator. Aborting.')
+               'terms) has been removed from the Landau operator. Aborting.')
          end if
 
       end subroutine combine_old_and_new_options
 
       !------------------------------ Check inputs -----------------------------
-      subroutine check_inputs_collisions_fokker_planck
+      subroutine check_inputs_collisions_landau
 
          implicit none
 
@@ -665,34 +788,34 @@ contains
 
          if (.not. any(exact_conservation_algorithm == [character(len=30) :: 'automatic', 'block_products', &
             'test_particle_matrix'])) then
-            call mp_abort('exact_conservation_algorithm in &collisions_fokker_planck_developers must be "automatic", '// &
+            call mp_abort('exact_conservation_algorithm in &collisions_landau_developers must be "automatic", '// &
                '"block_products" or "test_particle_matrix". Aborting.')
          end if
 
          if (exact_conservation_algorithm /= 'automatic' .and. .not. exact_conservation) then
-            write (*, '(A)') 'Warning: exact_conservation_algorithm in &collisions_fokker_planck_developers is '// &
+            write (*, '(A)') 'Warning: exact_conservation_algorithm in &collisions_landau_developers is '// &
                'ignored, since it is only used with exact_conservation = .true.'
          end if
 
-         ! The explicit algorithm is a developer option, chosen in <collisions_fokker_planck_developers>
+         ! The explicit algorithm is a developer option, chosen in <collisions_landau_developers>
          if (.not. collisions_implicit .and. .not. use_explicit_algorithm) then
-            call mp_abort('The explicit Fokker-Planck algorithm (collisions_implicit = .false.) is a developer '// &
+            call mp_abort('The explicit algorithm of the Landau operator (collisions_implicit = .false.) is a developer '// &
                'option: it has only the test-particle part and only like-species collisions. Use the implicit '// &
-               'algorithm, or set use_explicit_algorithm = .true. in &collisions_fokker_planck_developers. Aborting.')
+               'algorithm, or set use_explicit_algorithm = .true. in &collisions_landau_developers. Aborting.')
          end if
          if (explicit_algorithm) then
-            write (*, '(A)') 'Warning: the explicit Fokker-Planck algorithm has only the test-particle part and '// &
+            write (*, '(A)') 'Warning: the explicit algorithm of the Landau operator has only the test-particle part and '// &
                'only like-species collisions, so it does not conserve momentum and energy.'
          end if
 
          ! The field-particle part switched off with the implicit algorithm
          if (.not. explicit_algorithm .and. .not. fieldpart) then
-            write (*, '(A)') 'Warning: the field-particle part of the Fokker-Planck operator is switched off '// &
-               '(include_field_particle_part = .false.), so the collisions do not conserve momentum and energy; '// &
+            write (*, '(A)') 'Warning: the field-particle part of the Landau operator is switched off '// &
+               "(field_part_model = 'none'), so the collisions do not conserve momentum and energy; "// &
                'zonal flows then decay too fast (about 3 times faster at nu_ii = 0.01).'
          end if
          if (cfac == 0.) then
-            write (*, '(A)') 'Warning: the finite-Larmor-radius terms of the Fokker-Planck operator are switched off '// &
+            write (*, '(A)') 'Warning: the finite-Larmor-radius terms of the Landau operator are switched off '// &
                '(include_flr_terms = .false.): this is the drift-kinetic operator.'
          end if
 
@@ -725,11 +848,11 @@ contains
             changed = trim(changed)//' exact_conservation_algorithm = '//trim(value)//','
          end if
          if (len_trim(changed) > 0) then
-            write (*, '(A)') 'Warning: developer options of the Fokker-Planck operator changed:'// &
+            write (*, '(A)') 'Warning: developer options of the Landau operator changed:'// &
                changed(1:len_trim(changed) - 1)//'. These change the operator and are meant for tests.'
          end if
 
-      end subroutine check_inputs_collisions_fokker_planck
+      end subroutine check_inputs_collisions_landau
 
       !------------------------- Write input parameters ------------------------
       subroutine write_parameters_to_input_file
@@ -740,8 +863,12 @@ contains
 
          !-------------------------------------------------------------------------
 
-         write (unit, '(A)') '&collisions_fokker_planck'
-         write (unit, '(A, L1)') '  include_field_particle_part = ', fieldpart
+         write (unit, '(A)') '&collisions_landau'
+         if (fieldpart) then
+            write (unit, '(A)') "  field_part_model = 'hirshman-sigmar'"
+         else
+            write (unit, '(A)') "  field_part_model = 'none'"
+         end if
          write (unit, '(A, L1)') '  include_flr_terms = ', cfac /= 0.
          write (unit, '(A, L1)') '  include_like_species_collisions = ', intraspec
          write (unit, '(A, L1)') '  include_unlike_species_collisions = ', interspec
@@ -752,7 +879,7 @@ contains
          write (unit, '(A, ES12.4)') '  scale_flr_terms = ', merge(cfac, 1., cfac /= 0.)
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
-         write (unit, '(A)') '&collisions_fokker_planck_developers'
+         write (unit, '(A)') '&collisions_landau_developers'
          write (unit, '(A, L1)') '  include_mixed_derivative_terms = ', nuxfac /= 0.
          write (unit, '(A, L1)') '  exact_conservation = ', exact_conservation
          write (unit, '(A, L1)') '  use_explicit_algorithm = ', explicit_algorithm
@@ -880,7 +1007,7 @@ contains
          character(len=*), intent(in) :: old_name, new_name
 
          call mp_abort('Both the deprecated option '//old_name//' and its new name '//new_name//' of the '// &
-            'Fokker-Planck operator are set in the input file: set only '//new_name//'. Aborting.')
+            'Landau operator are set in the input file: set only '//new_name//'. Aborting.')
 
       end subroutine stop_both_set
 
@@ -925,7 +1052,7 @@ contains
 
       end subroutine add_changed_integer
 
-   end subroutine read_namelist_collisions_fokker_planck
+   end subroutine read_namelist_collisions_landau
 
    !****************************************************************************
    !                              HYPER DISSIPATION                            !
@@ -1093,5 +1220,47 @@ contains
          namelist_name//': use only '//new_name//'. Aborting.')
 
    end subroutine stop_renamed_option_set_twice
+
+   subroutine note_renamed_namelist(old_name, new_name)
+
+      implicit none
+
+      character(len=*), intent(in) :: old_name, new_name
+
+      write (*, '(A)') 'Note: the namelist &'//old_name//' has been renamed &'//new_name// &
+         '; please use the new name.'
+
+   end subroutine note_renamed_namelist
+
+   subroutine stop_renamed_namelist_set_twice(old_name, new_name)
+
+      use mp, only: mp_abort
+
+      implicit none
+
+      character(len=*), intent(in) :: old_name, new_name
+
+      call mp_abort('Both the old namelist &'//old_name//' and its new name &'//new_name//' are in the '// &
+         'input file: use only &'//new_name//'. Aborting.')
+
+   end subroutine stop_renamed_namelist_set_twice
+
+   !****************************************************************************
+   !                              Text options                                 !
+   !****************************************************************************
+   ! Text options are accepted in any case and with '_' instead of '-', e.g. 'Fokker_Planck' for 'fokker-planck'
+   subroutine normalise_text_option(text)
+
+      implicit none
+
+      character(len=*), intent(in out) :: text
+      integer :: i
+
+      do i = 1, len_trim(text)
+         if (text(i:i) >= 'A' .and. text(i:i) <= 'Z') text(i:i) = achar(iachar(text(i:i)) + 32)
+         if (text(i:i) == '_') text(i:i) = '-'
+      end do
+
+   end subroutine normalise_text_option
 
 end module namelist_dissipation

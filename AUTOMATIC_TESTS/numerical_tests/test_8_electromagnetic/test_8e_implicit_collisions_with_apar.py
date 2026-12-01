@@ -14,8 +14,8 @@
 #     - Dougherty collisions without momentum conservation (the electron current is
 #       damped), nvgrid = 8, nmu = 4: the two agree to 0.7% (first order in delt),
 #       while without the inductive response they differed by 20% in phi.
-#     - Fokker-Planck test-particle collisions between like species only (the explicit
-#       Fokker-Planck operator has no inter-species collisions and no field-particle
+#     - Landau test-particle collisions between like species only (the explicit
+#       Landau operator has no inter-species collisions and no field-particle
 #       part), nvgrid = 16, nmu = 8: the two discretisations agree to 3.6% (0.7% with
 #       nvgrid = 32, nmu = 16), while without the inductive response they differed by 21% in phi.
 # The relevant parameters are:
@@ -46,11 +46,11 @@ input_file = 'EM_implicit_collisions.in'
 # Collision operator, replacements in the input file, and the tolerance on max|implicit - explicit|/max
 collision_operators = {
     'dougherty': ([], 0.02),
-    'fokker-planck': ([("collision_model = 'dougherty'", "collision_model = 'fokker-planck'"),
+    'landau': ([("collision_model = 'dougherty'", "collision_model = 'landau'"),
                        ("&collisions_dougherty\n  momentum_conservation = .false.\n/",
-                        "&collisions_fokker_planck\n  include_field_particle_part = .false.\n"
+                        "&collisions_landau\n  field_part_model = 'none'\n"
                         "  include_unlike_species_collisions = .false.\n/\n"
-                        "&collisions_fokker_planck_developers\n/"),
+                        "&collisions_landau_developers\n/"),
                        ('nmu = 4', 'nmu = 8'), ('nvgrid = 8', 'nvgrid = 16')], 0.1),
 }
 
@@ -71,10 +71,10 @@ def write_input_file(folder, replacements, implicit):
     for old, new in replacements:
         assert old in text, f'Expected "{old}" in {input_file}.'
         text = text.replace(old, new)
-    # The explicit Fokker-Planck algorithm is a developer option
-    if not implicit and '&collisions_fokker_planck_developers\n' in text:
-        text = text.replace('&collisions_fokker_planck_developers\n',
-            '&collisions_fokker_planck_developers\n  use_explicit_algorithm = .true.\n')
+    # The explicit Landau algorithm is a developer option
+    if not implicit and '&collisions_landau_developers\n' in text:
+        text = text.replace('&collisions_landau_developers\n',
+            '&collisions_landau_developers\n  use_explicit_algorithm = .true.\n')
     open(path_input_file, 'w').write(text)
     return path_input_file
 

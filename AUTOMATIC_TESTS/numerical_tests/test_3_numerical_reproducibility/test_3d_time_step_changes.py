@@ -3,7 +3,7 @@
 ################################################################################
 # Several parts of stella store matrices which contain the time step code_dt,
 # e.g. the response matrix of the implicit parallel streaming, the implicit
-# mirror and drift terms, and the implicit Dougherty and Fokker-Planck collision
+# mirror and drift terms, and the implicit Dougherty and Landau collision
 # operators. When the CFL condition changes code_dt, reset_dt has to rebuild all
 # of them; a matrix which is not rebuilt keeps advancing its term with the old
 # time step (e.g. the implicit collision frequency was effectively multiplied by
@@ -46,7 +46,7 @@ with open(module_path, 'r') as file: exec(file.read())
 # The runs (A) and (B) differ in their time step by a relative 1e-12 (see below), so the
 # results agree to about 1e-8; a term which keeps the old time step gives differences of order 1.
 # The difference must be this small since some inputs amplify a change of the time step: with
-# the Fokker-Planck field-particle part a relative change of 1e-9 changes the results by 1.5e-5
+# the Landau field-particle part a relative change of 1e-9 changes the results by 1.5e-5
 rtol_time_step = 1e-5
 
 # Quantities which are compared on the full grid

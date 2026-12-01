@@ -1,11 +1,14 @@
 !###############################################################################
-!                   Linearised Fokker-Planck Collision Model                    
+!                    Linearised Landau Collision Model
 !###############################################################################
 ! 
-! This module adds collisions to the gyrokinetic equation, based on gyrokinetic, 
-! linearised Fokker–Planck collision model
+! This module adds collisions to the gyrokinetic equation, based on the gyrokinetic,
+! linearised Landau collision operator (collision_model = 'landau', called the Fokker-Planck operator in
+! stella before Nov 2026; the module keeps its name collisions_fokkerplanck)
 ! 
 ! See [2024 - Von Boetticher - Linearised Fokker–Planck collision model for gyrokinetic simulations]
+! The options of the operator, and the equations of the paper behind the conservation options, are
+! described in namelist_dissipation.f90.
 ! 
 ! The basic Spitzer collision frequency nu^ab is given by equation (12) in [2024 - Von Boetticher]:
 !     nu^ab = n_b * e_a^2 * e_b^2 * ln Lambda / (4 * pi * varepsilon_0^2 * m_a^2 * v_{th,a}^3)
@@ -17,9 +20,10 @@
 !     Laguerre polynomials (j <= jmax) of the field-particle operator of Hirshman and Sigmar, with the
 !     functions Delta_j^l(v) (deltaj) and the moments psi^{ab,jlm} of h_b, which restore the momentum and
 !     energy exchange; with lmax = jmax = 1 it holds the density, momentum and energy terms.
-! The options are read in namelist_dissipation.f90 (<collisions_fokker_planck> for users and
-! <collisions_fokker_planck_developers> for tests of the operator); the variables of this module have the
-! names of these options, except that the scale_* factors also hold the include_* switches (0 = off).
+! The options are read in namelist_dissipation.f90 (<collisions_landau> for users and
+! <collisions_landau_developers> for tests of the operator); the variables of this module have the
+! names of these options, except that the scale_* factors also hold the include_* switches (0 = off), and
+! include_field_particle_part is .true. with field_part_model = 'hirshman-sigmar'.
 !
 ! Implicit algorithm (advance_collisions_fp_implicit, the default), backward Euler in time:
 !   init_collisions_fp builds, on every (ky, kx, z, tube) point of kxkyzt_lo, the block-tridiagonal matrix
@@ -65,7 +69,7 @@
 !        The vpa integrals use the weights that set_vpa_weights set last: the conservative weights
 !        (dvpa/sqrt(pi)) or the weights of the velocity grid (Simpson's rule by default). The collision
 !        step of dissipation_and_collisions sets the conservative weights before it calls
-!        advance_collisions_fp_implicit, and the Fokker-Planck routines switch them several times. As a
+!        advance_collisions_fp_implicit, and the Landau routines switch them several times. As a
 !        result, with the field-particle part, the inhomogeneous potential phi_inh of the response-matrix
 !        solve and the first density correction use the conservative weights, while the response matrix
 !        (fp_response, built in the initialisation) and the rest of the step use the weights of the grid.
@@ -214,7 +218,7 @@ contains
    subroutine read_parameters_fp(collisions_implicit)
 
       use mp, only: broadcast
-      use namelist_dissipation, only: read_namelist_collisions_fokker_planck
+      use namelist_dissipation, only: read_namelist_collisions_landau
 
       implicit none
 
@@ -226,9 +230,9 @@ contains
 
       !----------------------------------------------------------------------
 
-      ! Read the namelists <collisions_fokker_planck> and <collisions_fokker_planck_developers>; the options are
-      ! returned under the internal names of this module, see read_namelist_collisions_fokker_planck
-      call read_namelist_collisions_fokker_planck(collisions_implicit, include_test_particle_part, &
+      ! Read the namelists <collisions_landau> and <collisions_landau_developers>; the options are
+      ! returned under the internal names of this module, see read_namelist_collisions_landau
+      call read_namelist_collisions_landau(collisions_implicit, include_test_particle_part, &
                include_field_particle_part, lmax, jmax, include_unlike_species_collisions, &
                include_like_species_collisions, scale_nu_ii, scale_nu_ie, scale_nu_ee, scale_nu_ei, &
                spitzer_scale_energy_diffusion_ei, spitzer_scale_pitch_angle_scattering_ei, scale_pitch_angle_scattering, &
@@ -319,22 +323,22 @@ contains
          ! (advance_collisions_fp_explicit) applies the test-particle operator only, so stop instead of
          ! silently running without the field-particle part
          if (include_field_particle_part .and. .not. collisions_implicit) then
-            call abort_on_proc0('The field-particle part of the Fokker-Planck operator (include_field_particle_part = .true.) ' &
+            call abort_on_proc0("The field-particle part of the Landau operator (field_part_model = 'hirshman-sigmar') " &
                //'is only implemented in the implicit algorithm. Aborting.')
          end if
 
          ! The explicit algorithm only has like-species collisions (it uses vnew(is) of the species itself), so stop
          ! instead of silently dropping the collisions between different species
          if (.not. collisions_implicit .and. include_unlike_species_collisions .and. nspec > 1) then
-            call abort_on_proc0('The explicit Fokker-Planck algorithm only has collisions between particles of the same ' &
+            call abort_on_proc0('The explicit algorithm of the Landau operator only has collisions between particles of the same ' &
                //'species: with several species, set include_unlike_species_collisions = .false. in ' &
-               //'&collisions_fokker_planck. Aborting.')
+               //'&collisions_landau. Aborting.')
          end if
 
          ! The explicit algorithm always applies the whole test-particle operator and has no source term of the Spitzer
          ! problem, so stop instead of silently ignoring these developer options
          if (.not. collisions_implicit .and. (.not. include_test_particle_part .or. spitzer_problem)) then
-            call abort_on_proc0('The explicit Fokker-Planck algorithm always has the whole test-particle part and no ' &
+            call abort_on_proc0('The explicit algorithm of the Landau operator always has the whole test-particle part and no ' &
                //'Spitzer problem: include_test_particle_part = .false. and spitzer_problem = .true. need the implicit ' &
                //'algorithm. Aborting.')
          end if
@@ -354,9 +358,9 @@ contains
          ! grids, the density to 1e-11 (equally spaced) and 1e-8 (Gauss-Laguerre).
          if (exact_conservation) then
             if (.not. include_field_particle_part) call abort_on_proc0('exact_conservation needs the field-particle ' &
-               //'part of the Fokker-Planck operator (include_field_particle_part = .true.). Aborting.')
+               //"part of the Landau operator (field_part_model = 'hirshman-sigmar'). Aborting.")
             if (.not. include_test_particle_part) call abort_on_proc0('exact_conservation needs the test-particle ' &
-               //'part of the Fokker-Planck operator (include_test_particle_part = .true.). Aborting.')
+               //'part of the Landau operator (include_test_particle_part = .true.). Aborting.')
             if (lmax /= 1 .or. jmax /= 1) call abort_on_proc0('exact_conservation only works with ' &
                //'field_particle_lmax = field_particle_jmax = 1. Aborting.')
             ! The exact conservation terms assume that the test-particle operator has no mixed (nux) derivative
@@ -364,7 +368,7 @@ contains
             ! worse than without it. Dropping them changes the operator, so it is left to the user.
             if (scale_mixed_derivative_terms /= 0.) call abort_on_proc0('exact_conservation only works without the ' &
                //'mixed-derivative terms of the test-particle part: set include_mixed_derivative_terms = .false. in ' &
-               //'&collisions_fokker_planck_developers. Aborting.')
+               //'&collisions_landau_developers. Aborting.')
             ! Without the conservative vpa weights the energy is only conserved to 1e-5 to 1e-2
             if (.not. conservative_wgts_vpa) call abort_on_proc0('exact_conservation needs the conservative vpa ' &
                //'integration weights: set conservative_wgts_vpa = .true. in &velocity_grids. Aborting.')
@@ -410,7 +414,7 @@ contains
 
          ! include_vpa_derivatives is only used by the explicit algorithm: the implicit matrix always has the vpa terms
          if (.not. include_vpa_derivatives .and. collisions_implicit) then
-            call abort_on_proc0('include_vpa_derivatives = .false. is only implemented in the explicit Fokker-Planck ' &
+            call abort_on_proc0('include_vpa_derivatives = .false. is only implemented in the explicit Landau ' &
                //'algorithm (use_explicit_algorithm = .true.). Aborting.')
          end if
 
@@ -419,7 +423,7 @@ contains
          if ((spitzer_scale_energy_diffusion_ei /= 1. .or. spitzer_scale_pitch_angle_scattering_ei /= 1. .or. mass_ratio_approximation_ei &
               .or. spitzer_problem) .and. nspec > 1) then
             if (spec(1)%type /= ion_species .or. spec(2)%type /= electron_species) then
-               call abort_on_proc0('The electron-ion options of the Fokker-Planck operator (spitzer_scale_energy_diffusion_ei, ' &
+               call abort_on_proc0('The electron-ion options of the Landau operator (spitzer_scale_energy_diffusion_ei, ' &
                   //'spitzer_scale_pitch_angle_scattering_ei, mass_ratio_approximation_ei) and spitzer_problem need the ions ' &
                   //'as species 1 and the electrons as species 2. Aborting.')
             end if
@@ -2054,6 +2058,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   end if
 
                   ! to ensure number conservation to machine precision, \Delta_{j=1} -> \Delta_{j=1} - F0/\int F0 dv * \int \Delta_{j=1} dv
+                  ! (eq. 85 of [2024 - Von Boetticher] with F0 in place of F*_0). The density moment of deltaj was already
+                  ! removed above with modmw, which is F*_0 of eq. 84, so for deltaj this only removes round-off; the
+                  ! results of test 4g change by at most 4e-12 with exact_field_particle_density (Nov 2026)
 
                   ! AVB: to do - need to generalise this to higher-order terms in the field particle operator
 

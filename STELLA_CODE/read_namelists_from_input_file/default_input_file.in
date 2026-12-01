@@ -431,8 +431,8 @@
   include_mu_operator = .true.
 /
 
-&collisions_fokker_planck
-  include_field_particle_part = .true.
+&collisions_landau
+  field_part_model = 'hirshman-sigmar'
   include_flr_terms = .true.
   include_like_species_collisions = .true.
   include_unlike_species_collisions = .true.
@@ -443,7 +443,7 @@
   scale_flr_terms = 1.0
 /
 
-&collisions_fokker_planck_developers
+&collisions_landau_developers
   include_mixed_derivative_terms = .true.
   exact_conservation = .false.
   use_explicit_algorithm = .false.

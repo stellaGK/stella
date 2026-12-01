@@ -1,4 +1,4 @@
-! Test 4e: the Fokker-Planck collision operator with its field-particle part must conserve the density of every
+! Test 4e: the Landau collision operator with its field-particle part must conserve the density of every
 ! species and must not drive the potential. Only collisions are switched on (no streaming, mirror, drifts or drive),
 ! for ions and electrons with the real mass ratio at a large collision frequency (vnew_ref = 0.3, nu_ee ~ 13),
 ! one mode with a small k_perp (aky = 0.01) and without classical diffusion (include_flr_terms = .false.), starting from noise.
@@ -100,12 +100,12 @@
 /
 &dissipation_and_collisions_options
   include_collisions = .true.
-  collision_model = 'fokker-planck'
+  collision_model = 'landau'
   collisions_implicit = .true.
   vnew_ref = 0.3
 /
-&collisions_fokker_planck
-  include_field_particle_part = .true.
+&collisions_landau
+  field_part_model = 'hirshman-sigmar'
   include_flr_terms = .false.
 /
 
