@@ -4,12 +4,14 @@
 ############################################################
 
 cmake_minimum_required(VERSION 3.16)
-# C is enabled as a project language in addition to Fortran: some systems
-# (e.g. Intel oneAPI) provide LAPACK through the MKL library, and finding
-# MKL via find_package(LAPACK) requires a C compiler to be enabled.
+# The project itself is Fortran-only. C is enabled by the blocks that need it:
+# the LAPACK block below (CMake's FindBLAS requires C/CXX to detect Intel MKL)
+# and the NetCDF block (its HDF5 dependency needs a C compiler for the
+# capability test). With the default NetCDF+LAPACK build a C compiler is
+# therefore required at configure time.
 project(stella
   VERSION 0.3
-  LANGUAGES Fortran C)
+  LANGUAGES Fortran)
 
 # Cmake files
 set(CMAKE_MODULE_PATH
@@ -252,7 +254,8 @@ target_compile_definitions(libstella PUBLIC MPI)
 
 if (STELLA_ENABLE_LAPACK)
   if (NOT CMAKE_SYSTEM_NAME STREQUAL "CrayLinuxEnvironment")
-    # Cray wrappers sort this out for us
+    # CMake's FindBLAS requires C/CXX to detect Intel MKL.
+    enable_language(C)
     find_package(LAPACK REQUIRED)
     target_link_libraries(libstella PUBLIC "${LAPACK_LIBRARIES}")
   endif()

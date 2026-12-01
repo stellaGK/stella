@@ -110,8 +110,13 @@
   phiinit = 0.01
 /
 
-&initialise_distribution_maxwellian
-  width0 = 1.0
+&initialise_distribution_fourierblob
+  sigma_x = -1.0
+  sigma_y = -1.0
+  sigma_z = -1.0
+  den0 = 1.0
+  upar0 = 0.0
+  oddparity = .false.
 /
 
 !===============================================================================

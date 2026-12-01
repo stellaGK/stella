@@ -1,0 +1,145 @@
+! Regression test: 'fourierblob' with a single kx = 0 (nakx = 1).
+!
+! Exercises the automatic kx width guard: max|akx| = 0 would give sigma_x = 0
+! and a division by zero. The run must complete and reproduce the stored t=0
+! potential in EXPECTED_OUTPUT.init_fourierblob_singlekx.out.nc.
+
+!===============================================================================
+!                               Magnetic Geometry
+!===============================================================================
+
+&geometry_options
+  geometry_option = 'miller'
+/
+&geometry_miller
+  nzed_local = 128
+  rhoc = 0.5
+  shat = 0.796
+  qinp = 1.4
+  rmaj = 2.77778
+  rgeo = 2.77778
+  shift = 0.0
+  kappa = 1.0
+  kapprim = 0.0
+  tri = 0.0
+  triprim = 0.0
+  betaprim = 0.0
+  d2qdr2 = 0.0
+  d2psidr2 = 0.0
+  betadbprim = 0.0
+/
+
+!===============================================================================
+!                                    Physics
+!===============================================================================
+
+&gyrokinetic_terms
+  include_parallel_streaming = .false.
+  include_mirror = .false.
+  include_xdrift = .false.
+  include_ydrift = .false.
+  include_drive = .false.
+  include_nonlinear = .false.
+/
+
+!===============================================================================
+!                                Kinetic species
+!===============================================================================
+
+&species_options
+  nspec = 2
+/
+&species_parameters_1
+  dens = 1.0
+  fprim = 1.0
+  mass = 1.0
+  temp = 1.0
+  tprim = 3.0
+  type = 'ion'
+  z = 1.0
+/
+&species_parameters_2
+  dens = 1.0
+  fprim = 1.0
+  mass = 0.0005446
+  temp = 1.0
+  tprim = 3.0
+  type = 'electron'
+  z = -1.0
+/
+
+!===============================================================================
+!                       Discretized (kx,ky,z,mu,vpa) grid
+!===============================================================================
+
+&kxky_grid_option
+  grid_option = 'range'
+/
+&kxky_grid_range
+  akx_min = 0.0
+  akx_max = 0.0
+  aky_min = 0.5
+  aky_max = 1.5
+  nakx = 1
+  naky = 5
+/
+&z_grid
+  nzed = 12
+/
+&z_boundary_condition
+  boundary_option = 'linked'
+/
+&velocity_grids
+  nmu = 2
+  nvgrid = 3
+/
+
+!===============================================================================
+!                                  Diagnostics
+!===============================================================================
+
+&diagnostics
+  nsave = 100
+  nwrite = 10
+/
+
+!===============================================================================
+!                              initialise potential
+!===============================================================================
+
+&initialise_distribution
+  initialise_distribution_option = 'fourierblob'
+  phiinit = 0.01
+/
+
+&initialise_distribution_fourierblob
+  sigma_x = -1.0
+  sigma_y = -1.0
+  sigma_z = -1.0
+  den0 = 1.0
+  upar0 = 0.0
+  oddparity = .false.
+/
+
+!===============================================================================
+!                                    Numerics
+!===============================================================================
+
+&time_trace_options
+  nstep = 5
+/
+
+&time_step
+  delt = 0.001
+/
+
+&numerical_algorithms
+  explicit_algorithm = 'rk4'
+  stream_implicit = .false.
+  mirror_implicit = .false.
+  drifts_implicit = .false.
+/
+
+&debug_flags
+  print_extra_info_to_terminal = .false.
+/

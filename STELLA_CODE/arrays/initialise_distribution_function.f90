@@ -21,6 +21,7 @@
 !     - kpar ...
 !     - rh ...
 !     - rmap ...
+!     - Fourier blob (a Gaussian in kx, ky and zed)
 ! 
 ! Once the electrostatic potential is initialised it is used to initialise 
 ! <gvmu> = g(mu,vpa,ikxkys) in the init_distribution_function_vs_muvpa() routine.
@@ -1010,37 +1011,39 @@ contains
       use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac
       use arrays_distribution_function, only: gvmu
       use parallelisation_layouts, only: kxkyz_lo, iky_idx, ikx_idx, iz_idx, is_idx
-      use namelist_initialise_distribution_function, only: read_namelist_initialise_distribution_maxwellian
+      use namelist_initialise_distribution_function, only: read_namelist_initialise_distribution_fourierblob
 
       implicit none
 
       complex, dimension(naky, nakx, -nzgrid:nzgrid) :: phi
       real :: sigma_y, sigma_x, sigma_z
-      real :: width0, den0, upar0, tpar0, tperp0
-      real :: den1, upar1, tpar1, tperp1
-      real :: den2, upar2, tpar2, tperp2
-      logical :: left, chop_side, oddparity, set_theta0_to_zero
-      logical :: right
+      real :: den0, upar0
+      logical :: oddparity
       integer :: ikxkyz
       integer :: iz, iky, ikx, is, ia
 
       !-------------------------------------------------------------------------
 
-      ! Read <initialise_distribution> noise-style namelist for width0/den0/upar0/left/chop_side
-      if (proc0) call read_namelist_initialise_distribution_maxwellian(&
-         width0, den0, upar0, oddparity, left, chop_side, set_theta0_to_zero)
+      ! Read the <initialise_distribution_fourierblob> namelist. The widths are
+      ! absolute: sigma_x/sigma_y in units of akx/aky and sigma_z in zed. A
+      ! non-positive width selects the automatic value below.
+      if (proc0) call read_namelist_initialise_distribution_fourierblob(&
+         sigma_x, sigma_y, sigma_z, den0, upar0, oddparity)
 
       ! Broadcast to all processors
-      call broadcast(width0)
+      call broadcast(sigma_x)
+      call broadcast(sigma_y)
+      call broadcast(sigma_z)
       call broadcast(den0)
       call broadcast(upar0)
-      call broadcast(left)
-      call broadcast(chop_side)
+      call broadcast(oddparity)
 
-      ! Widths of the blob in (kx, ky, z)
-      sigma_x = maxval(akx) / 4.
-      sigma_y = maxval(aky) / 4.
-      sigma_z = pi / 4.0
+      ! Automatic widths: a quarter of the largest wavenumber, and pi/4 in zed.
+      ! The epsilon guard avoids a zero width when there is a single kx = 0
+      ! (nakx = 1) or a zonal-only run (aky = 0).
+      if (sigma_x <= 0.0) sigma_x = max(maxval(abs(akx)), epsilon(0.0)) / 4.0
+      if (sigma_y <= 0.0) sigma_y = max(maxval(abs(aky)), epsilon(0.0)) / 4.0
+      if (sigma_z <= 0.0) sigma_z = pi / 4.0
 
       ! Build the (kx, ky, z) blob
       do iz = -nzgrid, nzgrid
@@ -1053,11 +1056,8 @@ contains
          end do
       end do
 
-      if (chop_side) then
-         right = .not. left
-         if (left) phi(:, :, :-1) = 0.0
-         if (right) phi(:, :, 1:) = 0.0
-      end if
+      ! Odd parity in zed about zed = 0 (the blob vanishes at the midplane).
+      if (oddparity) phi = phi * spread(spread(zed, 1, naky), 2, nakx)
 
       if (reality) then
          do ikx = nakx / 2 + 2, nakx

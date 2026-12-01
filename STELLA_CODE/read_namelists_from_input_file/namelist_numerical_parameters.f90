@@ -49,10 +49,14 @@
 !    - Manual: {set_by_hand}
 ! 
 ! Text options for <explicit_algorithm>:
+!    - Euler: {euler}
 !    - Runge-Kutta 2: {rk2}
 !    - Runge-Kutta 3: {rk3, default}
 !    - Runge-Kutta 4: {rk4}
-!    - Euler: {euler}
+!    - Strong stability preserving: {ssp32, ssp42, ssp52, ssp43, ssp93}
+!      = SSP(3,2), SSP(4,2), SSP(5,2), SSP(4,3), SSP(9,3)
+!    - Six-stage, fourth-order Runge-Kutta: {rk64} (RK4M / RK6-4,
+!      arXiv:1403.7402)
 ! 
 ! For each namelists two (or three) routines exist:
 !    - set_default_parameters_<namelist>
