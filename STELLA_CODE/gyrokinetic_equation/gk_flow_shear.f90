@@ -50,12 +50,14 @@ module gk_flow_shear
    public :: read_parameters_flow_shear
    public :: prl_shear, prl_shear_p, prp_shear
    public :: advance_parallel_flow_shear, advance_perp_flow_shear
+   public :: perp_shift_mask
    public :: v_edge, v_shift
    public :: shift_times
 
    ! Input parameters
    public :: prp_shear_enabled               ! Enables perpendicular flow shear
    public :: hammett_flow_shear
+   public :: remap_gbar
    public :: g_exb, g_exbfac, omprimfac 
 
    private
@@ -68,6 +70,10 @@ module gk_flow_shear
    ! Input parameters
    logical :: prp_shear_enabled
    logical :: hammett_flow_shear 
+   ! remap_gbar: in an electromagnetic run, move gbar = g + 2 (Z_s/T_s) J_0 vpa A_par F_s in the
+   ! Hammett remap instead of g, so that A_par stays continuous across the remap.  See
+   ! remap_flow_shear in gyrokinetic_equation_implicit.f90 and DOCUMENTATION/flow_shear_gbar_remap.md.
+   logical :: remap_gbar
    real :: g_exb, g_exbfac, omprimfac
    
    ! Parallel flow shear
@@ -95,7 +101,8 @@ contains
       !-------------------------------------------------------------------------
       
       ! Read the "flow_shear" namelist in the input file
-      call read_namelist_flow_shear(prp_shear_enabled, hammett_flow_shear, g_exb, g_exbfac, omprimfac)
+      call read_namelist_flow_shear(prp_shear_enabled, hammett_flow_shear, g_exb, g_exbfac, omprimfac, &
+         remap_gbar)
       
       ! Broadcast the input parameters
       call broadcast(prp_shear_enabled)
@@ -103,6 +110,7 @@ contains
       call broadcast(g_exb)
       call broadcast(g_exbfac)
       call broadcast(omprimfac)
+      call broadcast(remap_gbar)
 
    end subroutine read_parameters_flow_shear
 
@@ -134,6 +142,7 @@ contains
       ! Calculations and flags
       use constants, only: zi, pi
       use parameters_physics, only: radial_variation
+      use parameters_numerical, only: fully_explicit
       
       ! Flow shear arrays
       use arrays, only: shift_state
@@ -151,6 +160,13 @@ contains
       initialised_flow_shear = .true.
 
       if (abs(g_exb * g_exbfac) > epsilon(0.)) prp_shear_enabled = .true.
+
+      ! The perpendicular flow-shear remap is applied in the implicit part of the time step, which is
+      ! skipped when fully_explicit = .true. (set in read_parameters_numerical, when the mirror term, the
+      ! parallel streaming and the drifts are all explicit).  Without this, a run with every other term
+      ! explicit silently never remapped, so the flow shear had no effect at all.
+      if (prp_shear_enabled) fully_explicit = .false.
+
       if (runtype_option_switch == runtype_multibox .and. job == 1) then
          hammett_flow_shear = .false.
       end if
@@ -346,6 +362,47 @@ contains
    end subroutine advance_parallel_flow_shear
 
    !****************************************************************************
+   !              Which k_y are due to be shifted on the next remap             
+   !****************************************************************************
+   ! The flow shear drifts each non-zonal k_y along k_x at the rate g_exb*g_exbfac*k_y, and
+   ! <shift_times> is the time it takes to drift a full k_x cell.  A mode is due once its clock
+   ! <shift_state> has passed half a cell for the Hammett remap, which jumps the mode to the
+   ! neighbouring cell, and a full cell for the upwind remap, which zeroes the incoming cell.  The
+   ! zonal mode (k_y = 0) never drifts and is never shifted.
+   !
+   ! This is the single definition of "due": advance_perp_flow_shear applies it to the distribution
+   ! function and to the clock, and remap_flow_shear (gyrokinetic_equation_implicit.f90) uses it to
+   ! know which k_y go through the gbar round trip.  Both must agree, so neither repeats the test.
+   ! Call it before advance_perp_flow_shear advances the clock.
+   !****************************************************************************
+   subroutine perp_shift_mask(mask)
+
+      use grids_kxky, only: naky, zonal_mode
+      use arrays, only: shift_state
+
+      implicit none
+
+      logical, dimension(:), intent(out) :: mask
+
+      real :: shift_fac
+      integer :: iky
+
+      !-------------------------------------------------------------------------
+
+      mask = .false.
+      if (.not. prp_shear_enabled) return
+
+      shift_fac = 1.0
+      if (hammett_flow_shear) shift_fac = 0.5
+
+      do iky = 1, naky
+         if (zonal_mode(iky)) cycle
+         mask(iky) = shift_state(iky) > shift_fac * shift_times(iky)
+      end do
+
+   end subroutine perp_shift_mask
+
+   !****************************************************************************
    !                      Advance perpendicular flow shear                      
    !****************************************************************************
    subroutine advance_perp_flow_shear(g)
@@ -376,7 +433,7 @@ contains
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: g
       
       complex, dimension(:, :), allocatable :: g0k, g0x
-      real :: shift_fac
+      logical, dimension(:), allocatable :: due
       integer :: ivmu, iz, it, iky
 
       !-------------------------------------------------------------------------
@@ -388,6 +445,11 @@ contains
       allocate (g0k(naky, nakx))
       allocate (g0x(naky, nakx))
 
+      ! Which k_y are due to be shifted on this call.  Taken before the clock is advanced below,
+      ! and used for the shift, for the zeroing of the incoming cell and for the clock itself.
+      allocate (due(naky))
+      call perp_shift_mask(due)
+
       ! TODO (DSO) - This assumes the timestep is small enough so that a shift is never more than a single cell
       if (hammett_flow_shear) then
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
@@ -395,9 +457,7 @@ contains
                do iz = -nzgrid, nzgrid
                   do iky = 1, naky
                   
-                     if (zonal_mode(iky)) cycle
-                     
-                     if (shift_state(iky) > 0.5 * shift_times(iky)) then
+                     if (due(iky)) then
                         
                         ! Shift everything left by one
                         if (shift_sign < 0) then
@@ -433,10 +493,7 @@ contains
                   call transform_x2kx_unpadded(g0x, g0k)
 
                   do iky = 1, naky
-                     if (zonal_mode(iky)) cycle
-                     if (shift_state(iky) > shift_times(iky)) then
-                        g0k(iky, shift_start) = 0.0
-                     end if
+                     if (due(iky)) g0k(iky, shift_start) = 0.0
                   end do
 
                   g(:, :, iz, it, ivmu) = g0k
@@ -446,14 +503,8 @@ contains
          end do
       end if
 
-      shift_fac = 1.0
-      if (hammett_flow_shear) shift_fac = 0.5
-
       do iky = 1, naky
-         if (zonal_mode(iky)) cycle
-         if (shift_state(iky) > shift_fac * shift_times(iky)) then
-            shift_state(iky) = shift_state(iky) - shift_times(iky)
-         end if
+         if (due(iky)) shift_state(iky) = shift_state(iky) - shift_times(iky)
       end do
 
       shift_state = shift_state + code_dt
@@ -469,7 +520,7 @@ contains
          end do
       end if
 
-      deallocate (g0k, g0x)
+      deallocate (g0k, g0x, due)
 
    end subroutine advance_perp_flow_shear
 

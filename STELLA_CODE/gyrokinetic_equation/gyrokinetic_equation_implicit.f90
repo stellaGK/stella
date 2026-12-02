@@ -67,7 +67,6 @@ contains
       use dissipation_hyper, only: advance_hyper_dissipation
       use gk_implicit_terms, only: advance_implicit_terms
       use gk_mirror, only: advance_mirror_implicit
-      use gk_flow_shear, only: advance_perp_flow_shear
 
       implicit none
 
@@ -110,7 +109,7 @@ contains
       if (mod(istep, 2) == 1 .or. .not. flip_flop) then
 
          if (prp_shear_enabled) then
-            call advance_perp_flow_shear(g)
+            call remap_flow_shear(g, phi, apar, bpar)
             fields_updated = .false.
          end if
 
@@ -190,7 +189,7 @@ contains
          end if
 
          if (prp_shear_enabled) then
-            call advance_perp_flow_shear(g)
+            call remap_flow_shear(g, phi, apar, bpar)
             fields_updated = .false.
          end if
 
@@ -219,8 +218,6 @@ contains
 
       use parallelisation_layouts, only: vmu_lo
       use grids_z, only: nzgrid
-      use field_equations, only: advance_fields
-      use field_equations, only: fields_updated
       use calculations_tofrom_ghf, only: gbar_to_g
       use dissipation_and_collisions, only: advance_collisions_implicit
 
@@ -243,13 +240,155 @@ contains
       call gbar_to_g(g, apar_old, -1.0)
 
       ! A_par^{n+1} (and phi, B_par) from gbar^{n+1}, then back to g^{n+1}
+      call solve_fields_from_gbar_and_convert_to_g(g, phi, apar, bpar)
+
+      deallocate (apar_old)
+
+   end subroutine add_collisional_induction
+
+   !****************************************************************************
+   !        Solve the fields from gbar and convert the distribution back to g
+   !****************************************************************************
+   ! The incoming <g> holds gbar.  Ampere's law written for gbar,
+   !     (k_perp^2 + S) A_par = j(gbar),      S = sum_s (2 beta Z_s^2 n_s/m_s) int vpa^2 J_0^2 F_s,
+   ! gives the A_par that includes the inductive response to whatever last changed gbar, and phi and
+   ! B_par follow with it.  <g> is then converted back, because the rest of the time step works with g.
+   !
+   ! <fields_updated> is cleared on both sides: advance_fields returns at once while the flag is set, so
+   ! it has to be cleared before the solve, and <g> changes afterwards, so it has to be cleared again.
+   ! Getting that discipline wrong silently reuses stale fields, which is why both callers share this.
+   !****************************************************************************
+   subroutine solve_fields_from_gbar_and_convert_to_g(g, phi, apar, bpar)
+
+      use parallelisation_layouts, only: vmu_lo
+      use grids_z, only: nzgrid
+      use field_equations, only: advance_fields
+      use field_equations, only: fields_updated
+      use calculations_tofrom_ghf, only: gbar_to_g
+
+      implicit none
+
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: g
+      complex, dimension(:, :, -nzgrid:, :), intent(in out) :: phi, apar, bpar
+
+      !-------------------------------------------------------------------------
+
       fields_updated = .false.
       call advance_fields(g, phi, apar, bpar, dist='gbar')
       call gbar_to_g(g, apar, 1.0)
       fields_updated = .false.
 
-      deallocate (apar_old)
+   end subroutine solve_fields_from_gbar_and_convert_to_g
 
-   end subroutine add_collisional_induction
+   !****************************************************************************
+   !            THE PERPENDICULAR FLOW-SHEAR REMAP (remap_gbar)
+   !****************************************************************************
+   ! The Hammett remap moves each k_y to the neighbouring k_x cell once its drifted k_x has passed half
+   ! a cell.  The mode's true wavenumber does not change, only its grid label, but k_perp^2, J_0 and S
+   ! are taken at the new label, so the coefficients of Ampere's law jump.  g, gbar and A_par cannot all
+   ! stay unchanged, and the remap has to choose which one it keeps:
+   !
+   !   remap_gbar = F (original): keep g.  A_par is then solved from g on the new cell,
+   !     A_par = j(g)/k_perp^2, so it jumps by k_perp,old^2/k_perp,new^2.  That is an impulsive parallel
+   !     electric field applied to every remapped mode at every remap.
+   !   remap_gbar = T: keep gbar, built on the old cell.  Integrating the gyrokinetic equation across
+   !     the remap gives Delta gbar = 0 whether it is written in g or in gbar, so this is the jump
+   !     condition the equation itself asks for.  A_par comes from Ampere's law for gbar and stays
+   !     nearly continuous, since S >> k_perp^2 at the scales where flow shear matters.
+   !
+   ! See DOCUMENTATION/flow_shear_gbar_remap.md for the derivation and the numerical evidence.
+   !
+   ! Only the k_y that move on this call go through g -> gbar -> g; every other k_y is restored from a
+   ! copy afterwards.  The field solve is local in (k_y, k_x), so for an unmoved k_y the round trip is
+   ! exact wherever k_perp /= 0 and the restore only removes round-off.  At k_x = k_y = 0 it is not
+   ! exact: get_apar sets A_par = 0 there when solving from g, because k_perp^2 = 0, but solving from
+   ! gbar divides by k_perp^2 + S /= 0 and gives A_par = j/S instead.  The restore covers that.
+   !
+   ! An electrostatic run has gbar = g, and the full-flux-surface field solve takes no <dist> argument
+   ! and so cannot solve from gbar; both take the plain remap.  The upwind remap
+   ! (hammett_flow_shear = F) is excluded as well: it advects every k_y by a phase factor on every call
+   ! rather than jumping one cell, so there is no "unmoved k_y" to restore.  check_inputs_flow_shear
+   ! rejects that combination rather than letting it pass silently.
+   !****************************************************************************
+   subroutine remap_flow_shear(g, phi, apar, bpar)
+
+      ! Parallelisation
+      use parallelisation_layouts, only: vmu_lo
+
+      ! Grids
+      use grids_z, only: nzgrid
+      use grids_kxky, only: naky
+
+      ! Physics flags
+      use parameters_physics, only: include_apar
+      use parameters_physics, only: full_flux_surface
+
+      ! Fields
+      use field_equations, only: advance_fields
+      use field_equations, only: fields_updated
+
+      ! Calculations
+      use calculations_tofrom_ghf, only: gbar_to_g
+
+      ! Flow shear
+      use gk_flow_shear, only: advance_perp_flow_shear
+      use gk_flow_shear, only: perp_shift_mask
+      use gk_flow_shear, only: hammett_flow_shear
+      use gk_flow_shear, only: remap_gbar
+
+      implicit none
+
+      ! Arguments
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: g
+      complex, dimension(:, :, -nzgrid:, :), intent(in out) :: phi, apar, bpar
+
+      ! Local variables
+      complex, dimension(:, :, :, :, :), allocatable :: gkeep
+      logical, dimension(naky) :: moved
+      integer :: iky
+
+      !-------------------------------------------------------------------------
+
+      if (debug) write (*, *) 'gyrokinetic_equation_implicit::remap_flow_shear'
+
+      ! Whole classes of run take the plain remap (see above).  These are all settings that are fixed
+      ! for the run, so test them before doing any per-step work.
+      if (.not. remap_gbar .or. .not. hammett_flow_shear .or. .not. include_apar &
+          .or. full_flux_surface) then
+         call advance_perp_flow_shear(g)
+         return
+      end if
+
+      ! Which k_y the remap is about to move.  Ask before advance_perp_flow_shear advances the clock,
+      ! and only once the gbar path is live: an electrostatic run would just discard the answer.
+      call perp_shift_mask(moved)
+      if (.not. any(moved)) then
+         call advance_perp_flow_shear(g)
+         return
+      end if
+
+      ! Keep the whole distribution function, to restore the k_y that do not move
+      allocate (gkeep, source=g)
+
+      ! Build gbar on the old cells, from the A_par that is consistent with the incoming g
+      fields_updated = .false.
+      call advance_fields(g, phi, apar, bpar, dist='g')
+      call gbar_to_g(g, apar, -1.0)
+
+      ! Move gbar (this also advances <shift_state>)
+      call advance_perp_flow_shear(g)
+
+      ! A_par on the new cells from gbar, then back to g
+      call solve_fields_from_gbar_and_convert_to_g(g, phi, apar, bpar)
+
+      ! Restore the k_y the remap left alone
+      do iky = 1, naky
+         if (.not. moved(iky)) g(iky, :, :, :, :) = gkeep(iky, :, :, :, :)
+      end do
+
+      deallocate (gkeep)
+      fields_updated = .false.
+
+   end subroutine remap_flow_shear
 
 end module gyrokinetic_equation_implicit
