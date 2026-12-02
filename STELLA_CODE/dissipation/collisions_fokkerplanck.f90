@@ -1670,14 +1670,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! sum_allreduce or temporary global is needed because there is no
       ! overlapping ownership across ranks.
       do is = 1, nspec
-         do iv = 1, nmu * nvpa
-            do imu = 1, nmu * nvpa
-               if ((max(1, iv - (nmu + 1)) <= imu) .and. (imu <= min(nvpa * nmu, iv + (nmu + 1)))) then
-                  if (iv == imu) then
-                     cdiffmat_band(nmu + 1 + nmu + 1 + 1 + imu - iv, iv, :, is) = cdiffmat_band(nmu + 1 + nmu + 1 + 1 + imu - iv, iv, :, is) + 1.
-                  end if
-               end if
-            end do
+         do ivv = 1, nmu * nvpa
+            cdiffmat_band(nmu + 1 + nmu + 1 + 1, ivv, :, is) = cdiffmat_band(nmu + 1 + nmu + 1 + 1, ivv, :, is) + 1.
          end do
       end do
 
