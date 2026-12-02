@@ -86,7 +86,8 @@ stops = {
         None, 'field_part_model in &collisions_landau must be'),
     'exact_conservation_in_both_namelists': (input_exact,
         [("&collisions_landau\n  field_part_model = 'hirshman-sigmar'\n", old_namelist + '  exact_conservation = .true.\n')],
-        None, 'Both the deprecated option exact_conservation'),
+        None, 'Both the deprecated option exact_conservation in &collisions_fokker_planck and its new name '
+        'exact_conservation in &collisions_landau_developers'),
     'removed_advfield_coll': (input_conservation,
         [(namelist_conservation, old_namelist + '  advfield_coll = .false.\n/')],
         None, 'has been removed'),
