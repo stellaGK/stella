@@ -22,7 +22,7 @@ module_path = str(pathlib.Path(__file__).parent.parent.parent / 'run_local_stell
 with open(module_path, 'r') as file: exec(file.read())
 
 # Global variables
-input_filename = 'collisions_fokker_planck_exact_conservation.in'
+input_filename = 'collisions_landau_exact_conservation.in'
 
 # Replacements in the input file for each case, the number of processors (the test-particle-matrix algorithm with
 # several species only runs on one processor), the tolerance on the density (on the Gauss-Laguerre grid the

@@ -24,7 +24,7 @@ with open(module_path, 'r') as file: exec(file.read())
 
 # Input files: collisions only, with the field-particle part (test 4e), and with exact_conservation (test 4g)
 input_conservation = 'collisions_fokker_planck_conservation.in'
-input_exact = 'collisions_fokker_planck_exact_conservation.in'
+input_exact = 'collisions_landau_exact_conservation.in'
 
 # The <collisions_landau> namelist of <input_conservation>, and the start of the old namelist
 namelist_conservation = "&collisions_landau\n  field_part_model = 'hirshman-sigmar'\n  include_flr_terms = .false.\n/"
@@ -193,7 +193,7 @@ def test_whether_the_old_option_names_give_the_same_simulation(option, tmp_path,
 #                  Combinations that must stop stella at the start             #
 #-------------------------------------------------------------------------------
 @pytest.mark.parametrize('case', stops.keys())
-def test_whether_stella_stops_on_wrong_fokker_planck_options(case, tmp_path, stella_version):
+def test_whether_stella_stops_on_wrong_landau_options(case, tmp_path, stella_version):
     if stella_version!='master': pytest.skip('Older stella versions do not check these options.')
 
     input_filename, replacements, nproc, message = stops[case]
