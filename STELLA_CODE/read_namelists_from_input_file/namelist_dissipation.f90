@@ -789,6 +789,8 @@ contains
 
          !----------------------------------------------------------------------
 
+         ! Accept the algorithm in any case and with '-' instead of '_', e.g. 'Block-Products'
+         call normalise_text_option(exact_conservation_algorithm, separator='_')
          if (.not. any(exact_conservation_algorithm == [character(len=30) :: 'automatic', 'block_products', &
             'test_particle_matrix'])) then
             call mp_abort('exact_conservation_algorithm in &collisions_landau_developers must be "automatic", '// &
@@ -1249,17 +1251,24 @@ contains
    !****************************************************************************
    !                              Text options                                 !
    !****************************************************************************
-   ! Text options are accepted in any case and with '_' instead of '-', e.g. 'Fokker_Planck' for 'fokker-planck'
-   subroutine normalise_text_option(text)
+   ! Text options are accepted in any case and with '_' instead of '-', e.g. 'Fokker_Planck' for 'fokker-planck';
+   ! the options whose words are separated by '_' (e.g. 'block_products') pass separator = '_', and are then
+   ! accepted with '-' instead of '_'
+   subroutine normalise_text_option(text, separator)
 
       implicit none
 
       character(len=*), intent(in out) :: text
+      character(len=1), intent(in), optional :: separator
+      character(len=1) :: sep, other
       integer :: i
 
+      sep = '-'
+      if (present(separator)) sep = separator
+      other = merge('_', '-', sep == '-')
       do i = 1, len_trim(text)
          if (text(i:i) >= 'A' .and. text(i:i) <= 'Z') text(i:i) = achar(iachar(text(i:i)) + 32)
-         if (text(i:i) == '_') text(i:i) = '-'
+         if (text(i:i) == other) text(i:i) = sep
       end do
 
    end subroutine normalise_text_option

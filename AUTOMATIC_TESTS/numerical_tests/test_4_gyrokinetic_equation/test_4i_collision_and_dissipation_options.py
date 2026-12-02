@@ -89,6 +89,9 @@ warnings = {
     'exact_conservation_algorithm_without_exact_conservation': ([(namelist_landau, namelist_landau
         + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'block_products'\n/")],
         'exact_conservation_algorithm in &collisions_landau_developers is ignored'),
+    'exact_conservation_algorithm_in_any_case': ([(namelist_landau, namelist_landau
+        + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'Block-Products'\n/")],
+        'exact_conservation_algorithm in &collisions_landau_developers is ignored'),
     'factors_on_ion_collisions_with_an_impurity': ([('nspec = 2', 'nspec = 3'), ("  type = 'electron'\n  z = -1.0\n/", impurity),
         (namelist_landau, namelist_landau.replace('/', '  scale_nu_ii = 0.5\n/'))],
         'scale_nu_ii, scale_nu_ie and scale_nu_ei act on every ion species, also on impurities'),
