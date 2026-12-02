@@ -24,10 +24,6 @@ module gk_mirror
    public :: add_mirror_radial_variation
    public :: mirror_sign
 
-   ! For HO simulations.
-   public :: neo_mirror
-   public :: neo_mirror_sign
-
    private
 
    integer, dimension(:, :), allocatable :: mirror_sign
@@ -38,10 +34,6 @@ module gk_mirror
    real, dimension(:, :, :, :), allocatable :: mirror_interp_loc
    integer, dimension(:, :, :, :), allocatable :: mirror_interp_idx_shift
    complex, dimension(:, :, :, :), allocatable :: response_apar_denom
-   
-   ! For HO simulations.
-   integer, dimension(:, :), allocatable :: neo_mirror_sign
-   real, dimension(:, :, :, :), allocatable :: neo_mirror
 
    ! Only initialise once
    logical :: initialised_mirror = .false.
@@ -61,22 +53,14 @@ contains
       use grids_kxky, only: nalpha
       use geometry, only: dbdzed, b_dot_gradz, gfac
       use geometry, only: d2Bdrdth, d_bdotgradz_drho
-      use neoclassical_terms, only: include_neoclassical_terms
-      use neoclassical_terms, only: dphineo_dzed
       use parameters_numerical, only: mirror_implicit, mirror_semi_lagrange
       use parameters_physics, only: include_apar
       use parameters_physics, only: include_mirror, radial_variation
       use parameters_physics, only: mirrorknob
 
-      ! For HO simulations.
-      use neoclassical_terms_neo, only: neoclassical_is_enabled
-      use neoclassical_terms_neo, only: dneo_phi_dz
-      use parameters_physics, only: neomirrorknob
-
       implicit none
 
       integer :: iz, ia, imu
-      real, dimension(:, :), allocatable :: neoclassical_term
 
       !-------------------------------------------------------------------------
 
@@ -88,17 +72,6 @@ contains
       if (.not. allocated(mirror)) allocate (mirror(nalpha, -nzgrid:nzgrid, nmu, nspec)); mirror = 0.
       if (.not. allocated(mirror_sign)) allocate (mirror_sign(nalpha, -nzgrid:nzgrid)); mirror_sign = 0
 
-      ! For HO simulations.
-      if (.not. allocated(neo_mirror)) allocate (neo_mirror(nalpha, -nzgrid:nzgrid, nmu, nspec)); neo_mirror = 0.
-      if (.not. allocated(neo_mirror_sign)) allocate (neo_mirror_sign(nalpha, -nzgrid:nzgrid)); neo_mirror_sign = 0
-
-      allocate (neoclassical_term(-nzgrid:nzgrid, nspec))
-      if (include_neoclassical_terms) then
-         neoclassical_term = spread(dphineo_dzed(1, :), 2, nspec) * spread(spec%zt_psi0, 1, nztot) * 0.5
-      else
-         neoclassical_term = 0.
-      end if
-
       ! Mirror has sign consistent with being on RHS of GKE;
       ! it is the factor multiplying dg/dvpa in the mirror term
       if (include_mirror) then
@@ -106,26 +79,12 @@ contains
             do ia = 1, nalpha
                do iz = -nzgrid, nzgrid
                   mirror(ia, iz, imu, :) = mirrorknob * code_dt * spec%stm_psi0 * b_dot_gradz(ia, iz) &
-                       * (mu(imu) * dbdzed(ia, iz) + neoclassical_term(iz, :))
+                       * mu(imu) * dbdzed(ia, iz)
                end do
             end do
          end do
       else
          mirror = 0.
-      end if
-
-      deallocate (neoclassical_term)
-
-      ! For HO simulations, the mirror term acquires a correction associated with phi^1_0. 
-      if (neoclassical_is_enabled()) then
-          ! The mirror correction has a sign consistent with being on RHS of GKE; it is the factor multiplying dg/dvpa in the mirror term.
-          do imu = 1, nmu
-              do ia = 1, nalpha
-                  do iz = -nzgrid, nzgrid
-                      neo_mirror(ia, iz, imu, :) = 0.5 * neomirrorknob * code_dt * spec%z * spec%stm_psi0 * b_dot_gradz(ia, iz) * dneo_phi_dz(iz) 
-                  end do
-              end do
-          end do
       end if
 
       if (radial_variation) then
@@ -152,15 +111,6 @@ contains
             mirror_sign(ia, iz) = int(sign(1.0, mirror(ia, iz, 1, 1)))
          end do
       end do
-
-      ! For HO simulations.
-      if (neoclassical_is_enabled()) then
-          do ia = 1, nalpha
-              do iz = -nzgrid, nzgrid
-                  neo_mirror_sign(ia, iz) = int(sign(1.0, neo_mirror(ia, iz, 1, 1)))
-              end do
-          end do
-      end if
 
       if (mirror_implicit) then
          if (mirror_semi_lagrange) then
@@ -234,10 +184,8 @@ contains
       use grids_species, only: spec
       use grids_kxky, only: nalpha
 
-      ! Geometry + Neoclassical
+      ! Geometry.
       use geometry, only: dbdzed
-      use neoclassical_terms, only: include_neoclassical_terms
-      use neoclassical_terms, only: dphineo_dzed
 
       implicit none
 
@@ -251,31 +199,6 @@ contains
       !-------------------------------------------------------------------------
 
       zero = 100.*epsilon(0.)
-
-      ! mirror_int_fac = exp(vpa^2 * (mu*dB/dz)/(mu*dB/dz + Z*e*dpihnc/dz))
-      ! is the integrating factor needed to turn the dg/dvpa part of the GKE advance
-      ! into an advection equation
-      if (.not. allocated(mirror_int_fac)) then
-         if (include_neoclassical_terms) then
-            allocate (mirror_int_fac(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-            do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-               iv = iv_idx(vmu_lo, ivmu)
-               imu = imu_idx(vmu_lo, ivmu)
-               is = is_idx(vmu_lo, ivmu)
-               do iy = 1, nalpha
-                  where (abs(mu(imu) * dbdzed(iy, :)) > zero)
-                     mirror_int_fac(iy, :, ivmu) = exp(vpa(iv)**2 * mu(imu) * dbdzed(iy, :) &
-                                                       / (mu(imu) * dbdzed(iy, :) + spec(is)%zt_psi0 * dphineo_dzed(1, :) * 0.5))
-                  elsewhere
-                     mirror_int_fac(iy, :, ivmu) = 1.0
-                  end where
-               end do
-            end do
-         else
-            ! mirror_int_fac should never be used in this case
-            allocate (mirror_int_fac(1, 1, 1)); mirror_int_fac = 0.
-         end if
-      end if
 
       ! a, b and c contain the sub-, main- and super-diagonal terms, respectively
       allocate (a(nvpa, -1:1)); a = 0.
@@ -372,7 +295,7 @@ contains
       use grids_kxky, only: naky, nakx
       use field_equations_electromagnetic, only: advance_apar
    
-      ! For HO simulations.
+      ! For neoclassical simulations.
       use neoclassical_terms_neo, only: neoclassical_is_enabled
       use field_equations_fluxtube_neoclassical, only: advance_apar_neo
 
@@ -445,6 +368,9 @@ contains
       
       ! Parameters
       use parameters_physics, only: full_flux_surface
+      
+      ! Numerical parameters. 
+      use parameters_numerical, only: mirror_implicit
 
       ! Grids + Arrays
       use grids_z, only: nzgrid, ntubes
@@ -455,13 +381,6 @@ contains
       ! Calculations
       use calculations_transforms, only: transform_ky2y
       use calculations_kxky, only: swap_kxky      
-
-      ! HO simulations.
-      use neoclassical_terms_neo, only: neoclassical_is_enabled
-      use parameters_numerical, only: mirror_implicit
-      use calculations_tofrom_ghf, only: g_to_h
-      use parameters_physics, only: fphi
-      use arrays_fields, only: phi, apar, bpar
 
       implicit none
 
@@ -542,37 +461,6 @@ contains
              if (proc0) call time_message(.false., time_mirror(:, 2), ' mirror_redist')
              ! Get mirror term and add to source
              call add_mirror_term(g0x, gout)
-         else
-             if (neoclassical_is_enabled()) then
-                 allocate (g0v(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
-                 allocate (g0x(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-
-                 ! Correction acts on h, but the incoming distribution is g.
-                 call g_to_h(g, phi, apar, bpar, fphi)
-
-                 if (.not. fields_kxkyz) then
-                     if (proc0) call time_message(.false., time_mirror(:, 2), ' mirror_redist')
-                     call scatter(kxkyz2vmu, g, gvmu)
-                     if (proc0) call time_message(.false., time_mirror(:, 2), ' mirror_redist')
-                 end if
-
-                 ! Incoming gvmu is g = <f>
-                 ! Get dg/dvpa and store in g0v
-                 g0v = gvmu
-
-                 call get_dhdvpa_explicit(g0v)
-
-                 ! Swap layouts so that (z,kx,ky) are local
-                 if (proc0) call time_message(.false., time_mirror(:, 2), ' mirror_redist')
-                 call gather(kxkyz2vmu, g0v, g0x)
-                 if (proc0) call time_message(.false., time_mirror(:, 2), ' mirror_redist')
-         
-                 ! Get mirror term and add to source
-                 call add_neo_mirror_term(g0x, gout)
-                  
-                 ! Now transform back to g.
-                 call g_to_h(g, phi, apar, bpar, -fphi)
-             end if
          end if
       end if
       
@@ -655,48 +543,6 @@ contains
    end subroutine get_dgdvpa_explicit
 
 
-! =================================================================================================================================================================================== !
-! ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- !
-! =================================================================================================================================================================================== !
-
-    subroutine get_dhdvpa_explicit(h)
-      ! Parallelisation.
-      use parallelisation_layouts, only: kxkyz_lo, iz_idx, is_idx
-      
-      ! Calculations.
-      use calculations_finite_differences, only: third_order_upwind
-
-      ! Grids. 
-      use grids_velocity, only: nvpa, nmu, dvpa
-
-      implicit none
-
-      complex, dimension(:, :, kxkyz_lo%llim_proc:), intent(in out) :: h
-
-      integer :: ikxkyz, imu, iz, is
-      complex, dimension(:), allocatable :: tmp
-
-      ! =========================================================================== !
-
-      ! Allocate temporary array.
-      allocate (tmp(nvpa))
-
-      ! Calculate the vpa derivative.
-      ! Iterate over kxkyz.
-      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-         iz = iz_idx(kxkyz_lo, ikxkyz)
-         is = is_idx(kxkyz_lo, ikxkyz)
-         do imu = 1, nmu
-            call third_order_upwind(1, h(:, imu, ikxkyz), dvpa, neo_mirror_sign(1, iz), tmp)
-            h(:, imu, ikxkyz) = tmp
-         end do
-      end do
-
-      ! Deallocate temporary arrays. 
-      deallocate (tmp)
-
-   end subroutine get_dhdvpa_explicit
-
    !****************************************************************************
    !                            Add Mirror Term
    !****************************************************************************
@@ -731,43 +577,6 @@ contains
       end do
 
    end subroutine add_mirror_term
-
-
-! ================================================================================================================================================================================== !
-! ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- !
-! ================================================================================================================================================================================== !
-
-   subroutine add_neo_mirror_term(g, src)
-
-      use parallelisation_layouts, only: vmu_lo
-      use parallelisation_layouts, only: imu_idx, is_idx
-      use grids_z, only: nzgrid, ntubes
-      use grids_kxky, only: nakx
-
-      implicit none
-
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: src
-
-      integer :: imu, is, ivmu
-      integer :: it, iz, ikx
-
-      ! =========================================================================================================================== !
-
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         imu = imu_idx(vmu_lo, ivmu)
-         is = is_idx(vmu_lo, ivmu)
-         do it = 1, ntubes
-            do iz = -nzgrid, nzgrid
-               do ikx = 1, nakx
-                  src(:, ikx, iz, it, ivmu) = src(:, ikx, iz, it, ivmu) + neo_mirror(1, iz, imu, is) * g(:, ikx, iz, it, ivmu)
-               end do
-            end do
-         end do
-      end do
-
-   end subroutine add_neo_mirror_term
-
 
    !****************************************************************************
    !                       Add Mirror Term - Full Flux Surface
@@ -826,7 +635,7 @@ contains
       use grids_kxky, only: ny, nakx
       use grids_velocity, only: nvpa, nmu
       use grids_kxky, only: naky_all, ikx_max
-      use grids_velocity, only: dvpa
+      use grids_velocity, only: dvpa, nvgrid
       use arrays_distribution_function, only: gvmu
 
       ! Parameters
@@ -842,12 +651,11 @@ contains
       use calculations_finite_differences, only: fd_variable_upwinding_vpa
       use calculations_transforms, only: transform_ky2y, transform_y2ky
 
-      ! Fields + Neoclassical
+      ! Fields.
       use field_equations, only: fields_updated
       use field_equations_electromagnetic, only: advance_apar
-      use neoclassical_terms, only: include_neoclassical_terms
       
-      ! For HO simulations.
+      ! For neoclassical corrections.
       use neoclassical_terms_neo, only: neoclassical_is_enabled
       use field_equations_fluxtube_neoclassical, only: advance_apar_neo
 
@@ -859,10 +667,11 @@ contains
 
       integer :: ikxyz, ikxkyz, ivmu
       integer :: iky, ikx, iz, it, is
-      integer :: imu
+      integer :: iv, imu
       character(5) :: dist
       real :: tupwnd
       complex, dimension(:), allocatable :: rhs
+      complex :: apar_ikxkyz
       complex, dimension(:, :, :), allocatable :: g0v
       complex, dimension(:, :, :, :, :), allocatable :: g0x
 
@@ -932,7 +741,18 @@ contains
                do imu = 1, nmu
                   ! calculate the contribution to the mirror advance due to source terms
                   ! involving the particle distribution function
-                  call get_mirror_rhs_g_contribution(gvmu(:, imu, ikxkyz), apar(iky, ikx, iz, it), imu, ikxkyz, rhs)
+                  ! In electrostatic simulations, <apar> is only allocated as apar(1,1,1,1)
+                  apar_ikxkyz = 0.
+                  if (include_apar) apar_ikxkyz = apar(iky, ikx, iz, it)
+                  call get_mirror_rhs_g_contribution(gvmu(:, imu, ikxkyz), apar_ikxkyz, imu, ikxkyz, rhs)
+
+                  ! If including neoclassical corrections, we must account for the apar contribution
+                  ! to the inhomogenous equation, before the invert mirror operator is applied to rhs.
+                  if (neoclassical_is_enabled() .and. include_apar) then
+                      do iv = 1, nvpa
+                          call get_mirror_rhs_neo_inh_apar_contribution(apar_ikxkyz, iv, imu, ikxkyz, rhs(iv))
+                      end do
+                  end if
 
                   ! invert_mirror_operator takes rhs of equation and
                   ! returns g^{n+1}
@@ -1005,21 +825,6 @@ contains
             end do
          end do
 
-         ! Convert g to g*(integrating factor), as this is what is being advected
-         ! integrating factor = exp(m*vpa^2/2T * (mu*dB/dz) / (mu*dB/dz + Z*e*dphinc/dz))
-         ! if dphinc/dz=0, simplifies to exp(m*vpa^2/2T)
-         if (include_neoclassical_terms) then
-            do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-               do it = 1, ntubes
-                  do iz = -nzgrid, nzgrid
-                     do ikx = 1, nakx
-                        g0x(:, ikx, iz, it, ivmu) = g0x(:, ikx, iz, it, ivmu) * mirror_int_fac(:, iz, ivmu)
-                     end do
-                  end do
-               end do
-            end do
-         end if
-
          ! Second, remap g so velocities are local
          if (proc0) call time_message(.false., time_mirror(:, 2), ' mirror_redist')
          call scatter(kxyz2vmu, g0x, g0v)
@@ -1044,21 +849,6 @@ contains
          ! Then take the results and remap again so y,kx,z local.
          call gather(kxyz2vmu, g0v, g0x)
 
-         ! Convert back from g*(integrating factor) to g
-         ! integrating factor = exp(m*vpa^2/2T * (mu*dB/dz) / (mu*dB/dz + Z*e*dphinc/dz))
-         ! if dphinc/dz=0, simplifies to exp(m*vpa^2/2T)
-         if (include_neoclassical_terms) then
-            do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-               do it = 1, ntubes
-                  do iz = -nzgrid, nzgrid
-                     do ikx = 1, nakx
-                        g0x(:, ikx, iz, it, ivmu) = g0x(:, ikx, iz, it, ivmu) / mirror_int_fac(:, iz, ivmu)
-                     end do
-                  end do
-               end do
-            end do
-         end if
-
          ! Finally transform back from y to ky space
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             do it = 1, ntubes
@@ -1073,7 +863,7 @@ contains
 
       deallocate (g0x, g0v)
 
-      if (proc0) call time_message(.false., time_mirror, ' Mirror advance')
+      if (proc0) call time_message(.false., time_mirror(:, 1), ' Mirror advance')
 
    end subroutine advance_mirror_implicit
 
@@ -1136,15 +926,31 @@ contains
    !                        ADD MIRROR CONTRBUTION FROM APAR
    !****************************************************************************
    subroutine get_mirror_rhs_apar_contribution(rhs, apar, imu, ikxkyz)
-
-      use grids_species, only: spec
-      use grids_velocity, only: nvpa
-      use grids_velocity, only: maxwell_vpa, maxwell_mu, vpa
+      ! Parallelisation.
       use parallelisation_layouts, only: kxkyz_lo, is_idx, iz_idx
+      
+      ! Grids.
+      use grids_time, only: code_dt
+      use grids_species, only: spec
+      use grids_velocity, only: vpa, nvpa, mu, nmu
+      use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac
+
+      ! Calculations.       
       use calculations_gyro_averages, only: gyro_average
 
+      ! Arrays.
+      use arrays_gyro_averages, only: aj0v
+
       ! Geometry.
-      use geometry, only: bmag
+      use geometry, only: b_dot_gradz, dbdzed
+      
+      ! Numerical parameters.  
+      use parameters_numerical, only: time_upwind_plus
+      use parameters_physics, only: neomirrorknob
+
+      ! Neoclassical data.
+      use neoclassical_terms_neo, only: neoclassical_is_enabled 
+      use neoclassical_terms_neo, only: neo_vpa_fac_global
 
       implicit none
 
@@ -1154,18 +960,20 @@ contains
       integer, intent(in) :: imu, ikxkyz
 
       ! Local variables
-      integer :: ia, iz, is
+      integer :: ia, iz, is, iv
       real :: pre_factor
       complex, dimension(:), allocatable :: vpa_scratch
-
+      
       ! ========================================================================================================= !
 
-      allocate (vpa_scratch(nvpa))
-
+      ! Allocate temporary arrays.
+      allocate(vpa_scratch(nvpa))
+      
       is = is_idx(kxkyz_lo, ikxkyz)
       iz = iz_idx(kxkyz_lo, ikxkyz)
 
       ia = 1
+
       pre_factor = -2.0 * spec(is)%zt * spec(is)%stm_psi0
       call gyro_average(pre_factor * vpa * apar, imu, ikxkyz, vpa_scratch)
 
@@ -1173,9 +981,84 @@ contains
 
       rhs = vpa_scratch
 
-      deallocate (vpa_scratch)
+      ! If including neoclassical corrections, the homogenous equation acquires a second apar term. 
+      if (neoclassical_is_enabled()) then      
+         do iv = 1, nvpa
+            rhs(iv) = rhs(iv) + neomirrorknob * code_dt * spec(is)%z * mu(imu) &
+            * b_dot_gradz(ia, iz) * dbdzed(ia, iz) * aj0v(imu, ikxkyz) * apar * time_upwind_plus &
+            *  maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is)  * maxwell_fac(is) &
+            * neo_vpa_fac_global(ia, iz, iv, imu, is) / ( spec(is)%mass * vpa(iv) )
+         end do
+      end if 
+
+      ! Deallocate temporary arrays.
+      deallocate(vpa_scratch)
 
    end subroutine get_mirror_rhs_apar_contribution
+
+
+! ====================================================================================================== !
+! Adds the apar correction to the inhomogenous mirror equation when including neoclassical corrections.  !  
+! ====================================================================================================== !
+
+    subroutine get_mirror_rhs_neo_inh_apar_contribution(apar_ikxkyz, iv, imu, ikxkyz, rhs)
+        ! Parallelisation.
+        use parallelisation_layouts, only: kxkyz_lo, iz_idx, is_idx
+
+        ! Grids.
+        use grids_time, only: code_dt
+        use grids_species, only: spec
+        use grids_velocity, only: vpa, mu
+        use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac
+
+        ! Use geometry. 
+        use geometry, only: b_dot_gradz, dbdzed
+
+        ! Arrays.
+        use arrays_gyro_averages, only: aj0v
+
+        ! Numerical parameters.  
+        use parameters_numerical, only: time_upwind_minus
+        use parameters_physics, only: neomirrorknob
+     
+        ! NEO data.
+        use neoclassical_terms_neo, only: neo_vpa_fac_global
+
+        implicit none
+
+        ! Arguments
+        complex, intent(in) :: apar_ikxkyz
+        integer, intent(in) :: iv, imu, ikxkyz
+        complex, intent(in out) :: rhs
+
+        ! Local variables.
+        integer :: iz, is, ia
+        complex, dimension(:), allocatable :: vpa_scratch
+
+        ! ==================================================================== !
+
+        ! Assume only one field line.
+        ia = 1
+
+
+        iz = iz_idx(kxkyz_lo, ikxkyz)
+        is = is_idx(kxkyz_lo, ikxkyz)
+
+        ! Incoming rhs is the conventional g = <f> contributions to the inhomogenous mirror equation.
+        ! Here we add the higher order neoclassical apar term before we apply the inverted mirror 
+        ! operator to get g_{inh}.
+
+        rhs = rhs + neomirrorknob * code_dt * spec(is)%z * mu(imu) * b_dot_gradz(ia, iz) &
+        * dbdzed(ia, iz) * aj0v(imu, ikxkyz) * apar_ikxkyz * time_upwind_minus &
+        *  maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is)  * maxwell_fac(is) &
+        * neo_vpa_fac_global(ia, iz, iv, imu, is) / ( spec(is)%mass * vpa(iv) )
+
+    end subroutine get_mirror_rhs_neo_inh_apar_contribution
+
+
+! ====================================================================================================== !
+! ------------------------------------------------------------------------------------------------------ !  
+! ====================================================================================================== !
 
    !****************************************************************************
    !                       ADD MIRROR TERM FOR RADIAL VARIATION

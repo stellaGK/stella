@@ -29,14 +29,21 @@ module gk_neo_mms_source_term
    !   mms_test = 1 : magnetic-drift correction (F1 = vpa^2,                 mms_f1_profile = 1), as used for the wdrift tests
    !   mms_test = 2 : y-drive correction wstar1y (F1 = vpa^2 rho^2 cos^4(z/2), mms_f1_profile = 2)
    !   mms_test = 3 : x-drive correction wstar1x (F1 = vpa^2 rho^2 cos^4(z/2), mms_f1_profile = 2)
-   integer, parameter :: mms_test = 3
+   !   mms_test = 4 : E_par mirror correction on h (H1 = vpa^2, Phi^1_0 = mms_phi0 sin(z), mms_f1_profile = 3)
+   integer, parameter :: mms_test = 4
+
+   ! Amplitude of Phi^1_0 = mms_phi0 sin(z) for mms_test = 4. MUST match mms_phi0 in neoclassical_terms_neo::mms_overwrite.
+   real, parameter :: mms_phi0 = 0.1
 
    ! Time-independent (z, velocity) factors of the source. The time dependence is applied in
    ! advance_neo_mms_source_term_explicit, at the stage time, every time the RHS is built:
-   !   S(t) = [ -i sin(2 pi t / tau) * neo_mms_source_term + cos(2 pi t / tau) * mms_source_dgdt ] * code_dt
-   ! neo_mms_source_term holds the (real) part that cancels the neo wdrifty correction (the factor -i
-   ! is applied in the advance routine), mms_source_dgdt the part from dg_MS/dt.
+   !   S(t) = [ -i sin(2 pi t / tau) * neo_mms_source_term + sin(2 pi t / tau) * mms_source_sin
+   !            + cos(2 pi t / tau) * mms_source_dgdt ] * code_dt
+   ! neo_mms_source_term holds the (real) factor of the part cancelling a correction proportional to i k (drifts,
+   ! drives; the factor -i is applied in the advance routine), mms_source_sin the part cancelling a REAL correction
+   ! (the E_par mirror term, mms_test = 4), and mms_source_dgdt the part from dg_MS/dt.
    real, dimension(:, :, :), allocatable :: mms_source_dgdt
+   real, dimension(:, :, :), allocatable :: mms_source_sin
 
 contains
 
@@ -61,7 +68,7 @@ contains
         use geometry, only: bmag
         use geometry, only: B_times_kappa_dot_gradx, B_times_gradB_dot_gradx
         use geometry, only: dydalpha, drhodpsi, clebsch_factor, gds23, B_times_gradB_dot_grady, geo_surf
-        use geometry, only: dxdpsi, gds24, dbdzed
+        use geometry, only: dxdpsi, gds24, dbdzed, b_dot_gradz
 
         ! Neoclassical.
         use neoclassical_terms_neo, only: neo_vpa_fac
@@ -86,6 +93,8 @@ contains
         ! x-drive test (mms_test = 3).
         real, dimension(nalpha) :: zed_fac
         real    :: vpa_fac
+        ! E_par mirror test (mms_test = 4).
+        real    :: P, dPdz, dhdvpa_fac
 
         ! Only intialise once.
         if (initialised_neo_mms_source_term) return
@@ -98,6 +107,10 @@ contains
 
         if (.not. allocated(mms_source_dgdt)) then
             allocate (mms_source_dgdt(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); mms_source_dgdt = 0.0
+        end if
+
+        if (.not. allocated(mms_source_sin)) then
+            allocate (mms_source_sin(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); mms_source_sin = 0.0
         end if
 
         select case (mms_test)
@@ -269,6 +282,53 @@ contains
             end do
         end do
 
+        ! ====================================================================================================================== !
+        ! mms_test = 4: E_par mirror correction acting on h (Chapter 3).
+        ! ====================================================================================================================== !
+        case (4)
+
+        ! Manufactured solution (J0 = 0.5, one kinetic ion species with Z = T = n = 1, adiabatic electrons n_e/T_e = 1):
+        !   H1    = vpa^2,   Phi^1_0 = P(z) = mms_phi0 sin(z),   so F1 = vpa^2 - P(z)          (set by mms_overwrite, profile 3)
+        !   g_MS  = S(t, z) F0,      S = sin(2 pi t / tau) kx ky f(z),   f(z) = cos^4(z/2) [1 + sin(z)]
+        ! Quasineutrality, with the ion factor (1 - 0.5 neo_mu_fac / B) = 1 + vpa^2 - P:
+        !   D = (3/4) (3/2 - P) + 1 = (17 - 6 P) / 8,     Phi'_MS = 4 S / (17 - 6 P)
+        ! h from g (calculations_tofrom_ghf, same factor):
+        !   h_MS = g_MS + (Z/T) J0 Phi'_MS F0 (1 + vpa^2 - P) = S F0 [ 1 + 2 (1 + vpa^2 - P) / (17 - 6 P) ]
+        !   dh_MS/dvpa |_mu = -2 vpa S F0 (17 - 8 P + 2 vpa^2) / (17 - 6 P)
+        ! The mirror correction added by add_neo_mirror_term is  neo_mirror * dh/dvpa  with (gk_mirror.f90)
+        !   neo_mirror / code_dt = 0.5 Z stm b_dot_gradz dP/dz,
+        ! i.e. Eq. 3.1, (Z/2) vth b.grad(Phi^1_0) dh/dvpa. It is real, so the source S = dg_MS/dt - correction is
+        !   S = cos(2 pi t / tau) * mms_source_dgdt + sin(2 pi t / tau) * mms_source_sin,
+        !   mms_source_sin = - 0.5 Z stm b_dot_gradz dP/dz * [dh_MS/dvpa / sin(2 pi t / tau)].
+        if (any(abs(spec%z - 1.0) > 1e-12) .or. any(abs(spec%temp - 1.0) > 1e-12) .or. any(abs(spec%dens - 1.0) > 1e-12)) &
+            call mp_abort('init_neo_mms_source_term: mms_test = 4 assumes Z = T = n = 1 for the kinetic ions')
+
+        do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+            is = is_idx(vmu_lo, ivmu)
+            imu = imu_idx(vmu_lo, ivmu)
+            iv = iv_idx(vmu_lo, ivmu)
+
+            do iz = -nzgrid, nzgrid
+                ! Profiles.
+                f = cos(0.5 * zed(iz))**4 * (1.0 + sin(zed(iz)))
+                P = mms_phi0 * sin(zed(iz))
+                dPdz = mms_phi0 * cos(zed(iz))
+
+                ! dh_MS/dvpa |_mu / [sin(2 pi t / tau) kx ky f(z) F0].
+                dhdvpa_fac = - 2.0 * vpa(iv) * ( 17.0 - 8.0 * P + 2.0 * vpa(iv)**2 ) / ( 17.0 - 6.0 * P )
+
+                ! Part cancelling the (real) mirror correction (multiplies sin(2 pi t / tau)).
+                mms_source_sin(:, iz, ivmu) = - 0.5 * spec(is)%z * spec(is)%stm_psi0 * b_dot_gradz(:, iz) * dPdz &
+                    * dhdvpa_fac * aky(1) * akx(1) * f &
+                    * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
+
+                ! Part from dg_MS/dt (multiplies cos(2 pi t / tau)): (2 pi / tau) kx ky f(z) F0.
+                mms_source_dgdt(:, iz, ivmu) = 2.0 * pi / mms_tau &
+                    * aky(1) * akx(1) * f &
+                    * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
+            end do
+        end do
+
         case default
             call mp_abort('init_neo_mms_source_term: unknown mms_test')
         end select
@@ -323,9 +383,14 @@ contains
         g0 = 1.0
         call add_explicit_term(g0, source_now, gout)
 
-        ! Part cancelling the tested neo correction (drift or y-drive): prefactor -i.
+        ! Part cancelling a tested neo correction proportional to i k (drifts, drives): prefactor -i.
         source_now = sin(2.0 * pi * mms_stage_time / mms_tau) * neo_mms_source_term(1, :, :) * code_dt
         g0 = -zi
+        call add_explicit_term(g0, source_now, gout)
+
+        ! Part cancelling a REAL tested neo correction (E_par mirror, mms_test = 4): prefactor 1.
+        source_now = sin(2.0 * pi * mms_stage_time / mms_tau) * mms_source_sin(1, :, :) * code_dt
+        g0 = 1.0
         call add_explicit_term(g0, source_now, gout)
 
         ! Deallocate temporary arrays.
@@ -347,6 +412,7 @@ contains
 
         if (allocated(neo_mms_source_term)) deallocate (neo_mms_source_term)
         if (allocated(mms_source_dgdt)) deallocate (mms_source_dgdt)
+        if (allocated(mms_source_sin)) deallocate (mms_source_sin)
         initialised_neo_mms_source_term = .false.
 
     end subroutine finish_neo_mms_source_term

@@ -66,7 +66,7 @@ contains
       
       ! For neoclassical corrections.
       use neoclassical_terms_neo, only: neoclassical_is_enabled
-      use gk_mirror, only: neo_mirror
+      use gk_neo_mirror, only: neo_mirror
       use arrays, only: neo_mirror_apar
       use arrays, only: neo_stream
       use arrays, only: wstar1y, wstar1x
@@ -356,7 +356,7 @@ contains
 
       ! For HO corrections. 
       use neoclassical_terms_neo, only: neoclassical_is_enabled
-      use gk_neo_mirror, only: init_neo_mirror, initialised_neo_mirror
+      use gk_neo_mirror, only: init_neo_mirror ! , initialised_neo_mirror
       use gk_neo_stream, only: init_neo_stream, initialised_neo_stream
       use gk_neo_drive, only: init_wstar1y, init_wstar1x
       use arrays, only: initialised_wstar1y, initialised_wstar1x
@@ -378,7 +378,7 @@ contains
 
       ! For neoclassical corrections. 
       initialised_neo_stream = .false.
-      initialised_neo_mirror = .false.
+      ! initialised_neo_mirror = .false.
       initialised_neo_wdrifty = .false.
       initialised_neo_wdriftx = .false.
       initialised_wstar1y = .false.
