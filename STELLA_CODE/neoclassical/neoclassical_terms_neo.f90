@@ -343,7 +343,7 @@ contains
         ! end if
         
         ! OR MMS TESTING.
-        call mms_overwrite(neo_h, neo_vpa_fac, neo_mu_fac, neo_vpa_fac_global, neo_mu_fac_global, neo_phi, neo_grid)
+        call mms_overwrite(neo_h, neo_vpa_fac, neo_mu_fac, neo_vpa_fac_global, neo_mu_fac_global, neo_phi, dneo_h_dpsi, dneo_h_dz, dneo_h_dvpa,neo_grid)
 
         ! Deallocate all temporary arrays.
         call deallocate_temp_arrays
@@ -1187,24 +1187,20 @@ contains
 ! ----------------------------------------------------- Overwrite neo_h, neo_vpa_fac, neo_mu_fac, neo_mu_fac_global and neo_phi for MMS testing. ---------------------------------- !
 ! ================================================================================================================================================================================= !
 
-    subroutine mms_overwrite(neo_h, neo_vpa_fac, neo_mu_fac, neo_vpa_fac_global, neo_mu_fac_global, neo_phi, neo_grid)
+    subroutine mms_overwrite(neo_h, neo_vpa_fac, neo_mu_fac, neo_vpa_fac_global, neo_mu_fac_global, neo_phi, dneo_h_dpsi, dneo_h_dz, dneo_h_dvpa, neo_grid)
         ! Parallelisation.
         use parallelisation_layouts, only: vmu_lo
         use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
- 
-        ! Grids.
-        use grids_z, only: nzgrid
-        use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac, nvpa, vpa, nmu, mu
-        use grids_species, only: spec
 
-        ! Geometry. 
-        use geometry, only: bmag
+        ! Grids.
+        use grids_z, only: nzgrid, zed
+        use grids_velocity, only: nvpa, vpa, nmu, mu
+
+        ! Geometry.
+        use geometry, only: bmag, dbdzed, geo_surf
 
         ! NEO data.
-        use NEO_interface, only: neo_grid_data 
-
-        ! Constants.
-        use constants, only: pi
+        use NEO_interface, only: neo_grid_data
 
         implicit none
 
@@ -1214,50 +1210,82 @@ contains
         real, intent(in out)                :: neo_mu_fac_global(-nzgrid:, :, :, :, :)
         real, intent(in out)                :: neo_vpa_fac_global(-nzgrid:, :, :, :, :)
         real, intent(in out)                :: neo_phi(-nzgrid:)
+        real, intent(in out)                :: dneo_h_dpsi(-nzgrid:, vmu_lo%llim_proc:, :)
+        real, intent(in out)                :: dneo_h_dz(-nzgrid:, vmu_lo%llim_proc:, :)
+        real, intent(in out)                :: dneo_h_dvpa(-nzgrid:, vmu_lo%llim_proc:, :)
         type(neo_grid_data), intent(in)     :: neo_grid
 
+        ! Which manufactured F_1 (see header).
+        integer, parameter :: mms_f1_profile = 2
+
         ! Local variables.
-        integer           :: is, imu, iv, iz, ia, ivmu
-        real, allocatable :: tmp(:, :, :, :)
+        integer :: is, imu, iv, iz, ia, ivmu
+        real    :: rho0, R, dRdrho
+        real    :: A(-nzgrid:nzgrid), dAdz(-nzgrid:nzgrid)
+        real    :: F, dFdrho, dFdz, dFdvpa
 
         ! Assume one field line.
         ia = 1
 
-        ! Overwrite phi as zero everywhre. 
-        do iz = -nzgrid, nzgrid
-            neo_phi(iz) = 0.0
-        end do
+        ! Radial and parallel shape functions of F_1 = vpa^2 R(rho) A(z), on the simulated surface rho = rhoc.
+        rho0 = geo_surf%rhoc
+        if (mms_f1_profile == 1) then
+            R = 1.0 ; dRdrho = 0.0
+            A = 1.0 ; dAdz = 0.0
+        else
+            R = rho0 * rho0 ; dRdrho = 2.0 * rho0
+            do iz = -nzgrid, nzgrid
+                A(iz)    = cos(0.5 * zed(iz))**4
+                dAdz(iz) = - 2.0 * sin(0.5 * zed(iz)) * cos(0.5 * zed(iz))**3
+            end do
+        end if
 
-        ! Overwrite arrays that are distributed over velocity space. 
-        ! Namely neo_h, neo_vpa_fac and neo_mu_fac. 
+        ! Overwrite phi and its derivatives as zero everywhere.
+        neo_phi = 0.0
+        dneo_phi_dpsi = 0.0
+        dneo_phi_dz = 0.0
+
+        ! Overwrite arrays that are distributed over velocity space.
         do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             iv = iv_idx(vmu_lo, ivmu)
             imu = imu_idx(vmu_lo, ivmu)
             is = is_idx(vmu_lo, ivmu)
-         
+
             do iz = -nzgrid, nzgrid
-                ! neo_h. 
-                neo_h(iz, ivmu, 1) = vpa(iv) * vpa(iv) 
+                F      = vpa(iv) * vpa(iv) * R * A(iz)
+                dFdrho = vpa(iv) * vpa(iv) * dRdrho * A(iz)
+                dFdz   = vpa(iv) * vpa(iv) * R * dAdz(iz)
+                dFdvpa = 2.0 * vpa(iv) * R * A(iz)
 
-                ! neo_vpa_fac. 
-                neo_vpa_fac(iz, ivmu, 1) = 2 * vpa(iv) - 2 * vpa(iv) * vpa(iv) * vpa(iv) 
+                ! H_1 and its derivatives.
+                neo_h(iz, ivmu, 1)       = F
+                dneo_h_dpsi(iz, ivmu, 1) = dFdrho
+                dneo_h_dz(iz, ivmu, 1)   = dFdz
+                dneo_h_dvpa(iz, ivmu, 1) = dFdvpa
+                dneo_h_dmu(iz, ivmu, 1)  = 0.0
 
-                ! neo_mu_fac. 
-                neo_mu_fac(iz, ivmu, 1) = - 2 * bmag(ia, iz) * vpa(iv) * vpa(iv)
-            end do 
+                ! Composite factors (as in get_velocity_factors and get_zed_factor, with phi = 0).
+                neo_vpa_fac(iz, ivmu, 1) = dFdvpa - 2.0 * vpa(iv) * F
+                neo_mu_fac(iz, ivmu, 1)  = - 2.0 * bmag(ia, iz) * F
+                neo_zed_fac(iz, ivmu, 1) = dFdz - 2.0 * mu(imu) * dbdzed(ia, iz) * F
+            end do
         end do
 
-        ! Overwrite arrays that are not distributed over velocity space. 
-        ! Namely neo_mu_fac_global and neo_vpa_fac_global.
+        ! Overwrite arrays that are not distributed over velocity space.
         do is = 1, neo_grid%n_species
             do iz = -nzgrid, nzgrid
                 do iv = 1, nvpa
                     do imu = 1, nmu
-                        neo_vpa_fac_global(iz, iv, imu, is, 1) = &
-                        2 * vpa(iv) - 2 * vpa(iv) * vpa(iv) * vpa(iv)
+                        F      = vpa(iv) * vpa(iv) * R * A(iz)
+                        dFdz   = vpa(iv) * vpa(iv) * R * dAdz(iz)
+                        dFdvpa = 2.0 * vpa(iv) * R * A(iz)
 
-                        neo_mu_fac_global(iz, iv, imu, is, 1) = &
-                        - 2 * bmag(ia, iz) * vpa(iv) * vpa(iv)
+                        dneo_h_dvpa_global(iz, iv, imu, is, 1) = dFdvpa
+                        dneo_h_dmu_global(iz, iv, imu, is, 1)  = 0.0
+
+                        neo_vpa_fac_global(iz, iv, imu, is, 1) = dFdvpa - 2.0 * vpa(iv) * F
+                        neo_mu_fac_global(iz, iv, imu, is, 1)  = - 2.0 * bmag(ia, iz) * F
+                        neo_zed_fac_global(iz, iv, imu, is, 1) = dFdz - 2.0 * mu(imu) * dbdzed(ia, iz) * F
                     end do
                 end do
             end do

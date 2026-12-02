@@ -25,6 +25,11 @@ module gk_neo_mms_source_term
    ! error of g_MS (~ (delt/tau)^2) well below the spatial error of the term being tested.
    real, parameter :: mms_tau = 20.0
 
+   ! Which higher-order term the source is built for. MUST match mms_f1_profile in neoclassical_terms_neo::mms_overwrite:
+   !   mms_test = 1 : magnetic-drift correction (F1 = vpa^2,                 mms_f1_profile = 1), as used for the wdrift tests
+   !   mms_test = 2 : y-drive correction wstar1y (F1 = vpa^2 rho^2 cos^4(z/2), mms_f1_profile = 2)
+   integer, parameter :: mms_test = 2
+
    ! Time-independent (z, velocity) factors of the source. The time dependence is applied in
    ! advance_neo_mms_source_term_explicit, at the stage time, every time the RHS is built:
    !   S(t) = [ -i sin(2 pi t / tau) * neo_mms_source_term + cos(2 pi t / tau) * mms_source_dgdt ] * code_dt
@@ -54,6 +59,7 @@ contains
         ! Geometry.
         use geometry, only: bmag
         use geometry, only: B_times_kappa_dot_gradx, B_times_gradB_dot_gradx
+        use geometry, only: dydalpha, drhodpsi, clebsch_factor, gds23, B_times_gradB_dot_grady, geo_surf
 
         ! Neoclassical.
         use neoclassical_terms_neo, only: neo_vpa_fac
@@ -71,6 +77,10 @@ contains
         integer :: iz, iv, is, imu, ivmu
         real    :: pi = acos(-1.0)
         real    :: f
+        ! y-drive test (mms_test = 2).
+        real    :: rho0, c, s, A, dAdz, phi_fac
+        real    :: F1, dF1drho, dF1dz, dF1dvpa
+        real, dimension(nalpha) :: energy, w_rho, w_z, w_vpa
 
         ! Only intialise once.
         if (initialised_neo_mms_source_term) return
@@ -85,16 +95,21 @@ contains
             allocate (mms_source_dgdt(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); mms_source_dgdt = 0.0
         end if
 
-        ! Manufactured solution for the neo_wdrifty test (F1 = vpa^2, J0 = 0.5, adiabatic electrons, n = T = Z_i = 1):
+        select case (mms_test)
+
+        ! ====================================================================================================================== !
+        ! mms_test = 1: magnetic-drift correction (unchanged from the passed wdrift tests).
+        ! ====================================================================================================================== !
+        case (1)
+
+        ! Manufactured solution for the neo drift test (F1 = vpa^2, J0 = 0.5, adiabatic electrons, n = T = Z_i = 1):
         !   g_MS  = sin(2 pi t / tau) kx ky f(z) F0,
         !   Phi'  = (4/17) sin(2 pi t / tau) kx ky f(z),
         !   f(z)  = cos^4(z/2) [1 + sin(z)].
         ! (A global phase e^{i pi/4} on g_MS and Phi' changes nothing for a single ky > 0 mode, so it is omitted.)
-        ! The neo wdrifty correction of g_MS is
-        !   i ky (1/B) [b x (vpa^2 kappa + mu grad B)].grad(y) J0 Phi' F0 (1 - vpa^2)
-        ! = i sin(2 pi t / tau) * (2/17) ky (1 - vpa^2) [vpa^2 B_times_kappa_dot_grady + mu B B_times_gradB_dot_grady] F0 kx ky f(z),
-        ! using (1 - vpa^2) = d_vpa F1 shorthand for F1 = vpa^2, and stella's normalisations
-        ! B_times_kappa_dot_grady = (b x kappa).grad(y)/B and B_times_gradB_dot_grady = (b x grad B).grad(y)/B^2.
+        ! The neo drift correction of g_MS is (here with the x-drift arrays, as in the wdriftx test)
+        !   i k (1/B) [b x (vpa^2 kappa + mu grad B)].grad(x) J0 Phi' F0 (1 - vpa^2)
+        ! using (1 - vpa^2) = d_vpa F1 shorthand for F1 = vpa^2.
         ! The source S = dg_MS/dt - (correction) is split as
         !   S = -i sin(2 pi t / tau) * neo_mms_source_term + cos(2 pi t / tau) * mms_source_dgdt,
         ! with the time factors and the -i applied in advance_neo_mms_source_term_explicit.
@@ -107,7 +122,7 @@ contains
                 ! Profile.
                 f = cos(0.5 * zed(iz))**4 * (1.0 + sin(zed(iz)))
 
-                ! Real factor of the part cancelling the neo wdrifty correction (multiplies -i sin(2 pi t / tau)).
+                ! Real factor of the part cancelling the neo drift correction (multiplies -i sin(2 pi t / tau)).
                 neo_mms_source_term(:, iz, ivmu) = 2.0 / 17.0 * akx(1) &
                     * ( 1.0 - vpa(iv) * vpa(iv) ) &
                     * ( vpa(iv) * vpa(iv) * B_times_kappa_dot_gradx(:, iz) &
@@ -121,6 +136,72 @@ contains
                     * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
             end do
         end do
+
+        ! ====================================================================================================================== !
+        ! mms_test = 2: y-drive correction (wstar1y), Eqs. 6.7-6.8.
+        ! ====================================================================================================================== !
+        case (2)
+
+        ! Manufactured solution (J0 = 0.5, adiabatic electrons, n = T = Z_i = 1, one kinetic ion species):
+        !   F1    = vpa^2 rho^2 A(z),   A(z) = cos^4(z/2),   rho = geo_surf%rhoc            (set by mms_overwrite, profile 2)
+        !   g_MS  = sin(2 pi t / tau) kx ky f(z) F0,        f(z) = cos^4(z/2) [1 + sin(z)]
+        !   Phi'  = 4 / (14 + 3 rho^2 A(z)) * sin(2 pi t / tau) kx ky f(z)
+        ! The denominator follows from quasineutrality with the neoclassical factor (1 + F1 - dH1/dmu 0.5/B):
+        !   D = (3/4) [1 + (1/2) rho^2 A(z)] + 1 = (14 + 3 rho^2 A(z)) / 8.
+        !
+        ! The y-drive correction added by advance_wstar1y_explicit is  i ky J0 Phi' * W * F0,  with
+        !   W = 0.5 (dydalpha drhodpsi / C) [ dF1/drho - (fprim + tprim (E - 3/2)) F1 ]          (rho term; E = vpa^2 + 2 mu B)
+        !     + 0.5 C dydalpha drhodpsi gds23 dF1/dz                                               (z term)
+        !     - 0.5 mu B (B x grad B).grad(y)/B^3 dF1/dvpa / vpa                                   (vpa term)
+        ! i.e. Eq. 6.7 written with stella's geometric arrays, C = clebsch_factor. The source S = dg_MS/dt - correction is
+        !   S = -i sin(2 pi t / tau) * neo_mms_source_term + cos(2 pi t / tau) * mms_source_dgdt,
+        !   neo_mms_source_term = ky * J0 * 4 / (14 + 3 rho^2 A) * kx ky f(z) * W * F0.
+        rho0 = geo_surf%rhoc
+
+        do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+            is = is_idx(vmu_lo, ivmu)
+            imu = imu_idx(vmu_lo, ivmu)
+            iv = iv_idx(vmu_lo, ivmu)
+
+            do iz = -nzgrid, nzgrid
+                ! Profiles.
+                c = cos(0.5 * zed(iz))
+                s = sin(0.5 * zed(iz))
+                A = c**4
+                dAdz = -2.0 * s * c**3
+                f = A * (1.0 + sin(zed(iz)))
+
+                ! Analytic F1 and its derivatives.
+                F1      = vpa(iv)**2 * rho0**2 * A
+                dF1drho = vpa(iv)**2 * 2.0 * rho0 * A
+                dF1dz   = vpa(iv)**2 * rho0**2 * dAdz
+                dF1dvpa = 2.0 * vpa(iv) * rho0**2 * A
+
+                ! Self-consistent Phi' / [sin(2 pi t / tau) kx ky f(z)], times J0 = 0.5.
+                phi_fac = 0.5 * 4.0 / (14.0 + 3.0 * rho0**2 * A)
+
+                ! The three parts of W (for each alpha).
+                energy = ( vpa(iv)**2 + vperp2(:, iz, imu) ) * ( spec(is)%temp_psi0 / spec(is)%temp )
+                w_rho = 0.5 * dydalpha * drhodpsi / clebsch_factor &
+                    * ( dF1drho - ( spec(is)%fprim + spec(is)%tprim * ( energy - 1.5 ) ) * F1 )
+                w_z   = 0.5 * clebsch_factor * dydalpha * drhodpsi * gds23(:, iz) * dF1dz
+                w_vpa = - 0.5 * mu(imu) * bmag(:, iz) * B_times_gradB_dot_grady(:, iz) * dF1dvpa / vpa(iv)
+
+                ! Real factor of the part cancelling the y-drive correction (multiplies -i sin(2 pi t / tau)).
+                neo_mms_source_term(:, iz, ivmu) = aky(1) * phi_fac * aky(1) * akx(1) * f &
+                    * ( w_rho + w_z + w_vpa ) &
+                    * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
+
+                ! Part from dg_MS/dt (multiplies cos(2 pi t / tau)): (2 pi / tau) kx ky f(z) F0.
+                mms_source_dgdt(:, iz, ivmu) = 2.0 * pi / mms_tau &
+                    * aky(1) * akx(1) * f &
+                    * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
+            end do
+        end do
+
+        case default
+            call mp_abort('init_neo_mms_source_term: unknown mms_test')
+        end select
 
     end subroutine init_neo_mms_source_term
 
@@ -172,7 +253,7 @@ contains
         g0 = 1.0
         call add_explicit_term(g0, source_now, gout)
 
-        ! Part cancelling the neo wdrifty correction: prefactor -i.
+        ! Part cancelling the tested neo correction (drift or y-drive): prefactor -i.
         source_now = sin(2.0 * pi * mms_stage_time / mms_tau) * neo_mms_source_term(1, :, :) * code_dt
         g0 = -zi
         call add_explicit_term(g0, source_now, gout)
