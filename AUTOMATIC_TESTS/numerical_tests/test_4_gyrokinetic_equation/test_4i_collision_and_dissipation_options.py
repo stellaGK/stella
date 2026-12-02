@@ -91,6 +91,8 @@ warnings = {
     'exact_conservation_algorithm_without_exact_conservation': ([(namelist_landau, namelist_landau
         + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'block_products'\n/")],
         'exact_conservation_algorithm in &collisions_landau_developers is ignored'),
+    'scale_flr_terms_without_flr_terms': ([(namelist_landau, namelist_landau.replace('/', '  scale_flr_terms = 0.5\n/'))],
+        'scale_flr_terms in &collisions_landau is ignored, since include_flr_terms = .false.'),
     'exact_conservation_algorithm_in_any_case': ([(namelist_landau, namelist_landau
         + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'Block-Products'\n/")],
         'exact_conservation_algorithm in &collisions_landau_developers is ignored'),

@@ -1016,6 +1016,8 @@ contains
          else if (switch) then
             factor = scale
          else
+            if (is_set(scale_name, scale_namelist)) write (*, '(A)') 'Warning: '//scale_name//' in &'// &
+               scale_namelist//' is ignored, since '//switch_name//' = .false.'
             factor = 0.
          end if
 
