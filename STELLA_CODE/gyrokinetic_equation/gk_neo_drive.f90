@@ -10,11 +10,11 @@
 ! component and a ∂F₁/∂θ component. When using a miller geometry, this is equivalent to ∂F₁/∂z. In this routine we define two coeffecients, wstar1 and wpol. wstar1 is the 
 ! higher-order counterpart to wstar. The dimensionless expression is  
 ! 
-! wstar1 = wstar1psi + wstar1z
+! wstar1 = wstar1rho + wstar1z
 !
 ! where 
 !
-! wstar1psi =
+! wstar1rho =
 !
 ! and 
 !
@@ -33,21 +33,16 @@ module gk_neo_drive
     implicit none
 
     ! Make routines available to other modules. 
-    public :: initialised_wstar1y
     public :: init_wstar1y
     public :: finish_wstar1y
     public :: advance_wstar1y_explicit
 
-    public :: initialised_wstar1x
     public :: init_wstar1x
     public :: finish_wstar1x 
     public :: advance_wstar1x_explicit 
 
     private
    
-    ! Only initialise once.
-    logical :: initialised_wstar1y = .false.
-    logical :: initialised_wstar1x = .false.
 
 contains
 
@@ -71,13 +66,13 @@ contains
         ! Geometry. 
         use geometry, only: dydalpha, drhodpsi, clebsch_factor, dxdpsi 
         use geometry, only: bmag, gradx_dot_grady, B_times_gradB_dot_grady
-        use geometry, only: geo_surf, Rmajor
+        use geometry, only: geo_surf, gds23
 
         ! NEO data.
         use neoclassical_terms_neo, only: dneo_h_dvpa
         use neoclassical_terms_neo, only: neo_h, neo_phi
         use neoclassical_terms_neo, only: dneo_h_dpsi, dneo_phi_dpsi   
-        use neoclassical_terms_neo, only: neo_zed_fac
+        use neoclassical_terms_neo, only: dneo_h_dz, dneo_phi_dz
 
         ! Arrays. 
         use arrays, only: wstar1y, initialised_wstar1y
@@ -89,11 +84,11 @@ contains
 
         ! Local variables.
         integer :: is, imu, iv, ivmu, iz
-        ! wstar1y has a component which is proportional to ∂F_1/∂ψ; we will call this wstar1ypsi. 
+        ! wstar1y has a component which is proportional to ∂F_1/∂rho; we will call this wstar1yrho. 
         ! Similarly the component proportional to ∂F_1/∂z will be called wstar1yz. 
         ! The component proportional to the parallel velocity derivative is called wstar1yvpa. 
         ! Splitting up the calculation this way should make the maths easier to follow.
-        real, dimension(:, :, :), allocatable :: wstar1ypsi, wstar1yz, wstar1yvpa         
+        real, dimension(:, :, :), allocatable :: wstar1yrho, wstar1yz, wstar1yvpa         
         ! To make the calculations easier to follow, we also calculate <energy> = v_parallel² + 2 mu B for each velocity point
         real, dimension(:, :), allocatable :: energy
 
@@ -107,7 +102,7 @@ contains
         end if
 
         ! Allocate the temporary arrays. 
-        allocate(wstar1ypsi(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); wstar1ypsi = 0.0      
+        allocate(wstar1yrho(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); wstar1yrho = 0.0      
         allocate(wstar1yz(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); wstar1yz = 0.0
         allocate(wstar1yvpa(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); wstar1yvpa = 0.0
         allocate(energy(nalpha, -nzgrid:nzgrid)); energy = 0.0
@@ -123,8 +118,11 @@ contains
                ! Calculate <energy>[ialpha,iz] = v_parallel² + 2 mu B = vpa(iv)**2 + vperp2(ialpha, iz, imu)
                 energy(:, iz) = ( vpa(iv)**2 + vperp2(:, iz, imu) ) * ( spec(is)%temp_psi0 / spec(is)%temp )
 
-                wstar1ypsi(:, iz, ivmu) = 0.5 * wstar1yknob * dydalpha * drhodpsi * ( dneo_h_dpsi(iz, ivmu, 1) - spec(is)%z * dneo_phi_dpsi(iz)  &
-                - ( spec(is)%fprim + spec(is)%tprim * ( energy(:, iz) - 1.5 ) ) * ( neo_h(iz, ivmu, 1) - spec(is)%z * neo_phi(iz) ) ) / clebsch_factor
+                wstar1yrho(:, iz, ivmu) = 0.5 * wstar1yknob * dydalpha * drhodpsi &
+                * ( dneo_h_dpsi(iz, ivmu, 1) - spec(is)%zt * &
+                ( dneo_phi_dpsi(iz) + spec(is)%tprim * neo_phi(iz) ) &
+                - ( spec(is)%fprim + spec(is)%tprim * ( energy(:, iz) - 1.5 ) ) &
+                * ( neo_h(iz, ivmu, 1) - spec(is)%zt * neo_phi(iz) ) ) / clebsch_factor
             end do
         end do
 
@@ -136,11 +134,8 @@ contains
             iv = iv_idx(vmu_lo, ivmu)
 
             do iz = -nzgrid, nzgrid 
-                wstar1yz(:, iz, ivmu) = wstar1yknob * dydalpha * drhodpsi * geo_surf%shat * zed(iz) / ( geo_surf%rhoc * clebsch_factor ) &
-                + wstar1yknob * clebsch_factor * gradx_dot_grady(:, iz) / ( Rmajor(iz) * Rmajor(iz) * bmag(:, iz) * bmag(:, iz) * geo_surf%qinp * dxdpsi )
-               
-                ! Multiply by the F_1 factor.
-                wstar1yz(:, iz, ivmu) = - 0.5 * wstar1yz(:, iz, ivmu) * neo_zed_fac(iz, ivmu, 1)
+                wstar1yz(:, iz, ivmu) = wstar1yknob * 0.5 * clebsch_factor * dydalpha * drhodpsi &
+                * gds23(:, iz) * ( dneo_h_dz(iz, ivmu, 1) - spec(is)%zt * dneo_phi_dz(iz) )
             end do
         end do
 
@@ -152,27 +147,26 @@ contains
             iv = iv_idx(vmu_lo, ivmu)
 
             do iz = -nzgrid, nzgrid
-                wstar1yvpa(:, iz, ivmu) = - 0.5 * mu(imu) * wstar1yknob * B_times_gradB_dot_grady(:, iz)  / ( vpa(iv) * bmag(:, iz) * bmag(:, iz) ) 
- 
-                ! Multiply by the F_1 factor.
-                wstar1yvpa(:, iz, ivmu) = wstar1yvpa(:, iz, ivmu) * dneo_h_dvpa(iz, ivmu, 1)
+                wstar1yvpa(:, iz, ivmu) = - 0.5 * mu(imu) * wstar1yknob * bmag(:, iz) * B_times_gradB_dot_grady(:, iz) &
+                * dneo_h_dvpa(iz, ivmu, 1) / vpa(iv) 
             end do
         end do
 
-        ! Finally, calculate wstar1y = wstar1ypsi + wstar1yz + wstar1yvpa, including the common factor.
+        ! Finally, calculate wstar1y = wstar1yrho + wstar1yz + wstar1yvpa, including the common factor.
         do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             is = is_idx(vmu_lo, ivmu)
             imu = imu_idx(vmu_lo, ivmu)
             iv = iv_idx(vmu_lo, ivmu)
           
             do iz = -nzgrid, nzgrid
-                wstar1y(:, iz, ivmu) = wstar1yknob * code_dt * ( wstar1ypsi(:, iz, ivmu) + wstar1yz(:, iz, ivmu) + wstar1yvpa(:, iz, ivmu) ) &
+                wstar1y(:, iz, ivmu) = wstar1yknob * code_dt &
+                * ( wstar1yrho(:, iz, ivmu) + wstar1yz(:, iz, ivmu) + wstar1yvpa(:, iz, ivmu) ) &
                 * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
             end do
         end do
 
         ! Deallocate temporary arrays. 
-        deallocate(wstar1ypsi)
+        deallocate(wstar1yrho)
         deallocate(wstar1yz)
         deallocate(wstar1yvpa)
         deallocate(energy)
@@ -200,7 +194,7 @@ contains
         ! Geometry.
         use geometry, only: dydalpha, dxdpsi, drhodpsi, clebsch_factor
         use geometry, only: bmag, b_dot_gradz, gradx_dot_gradx, B_times_gradB_dot_gradx
-        use geometry, only: geo_surf, Rmajor
+        use geometry, only: geo_surf, gds24
    
         ! NEO data.
         use neoclassical_terms_neo, only: neo_vpa_fac
@@ -241,12 +235,8 @@ contains
             iv = iv_idx(vmu_lo, ivmu)
 
             do iz = -nzgrid, nzgrid
-                wstar1xz(:, iz, ivmu) = 0.5 * ( ( dxdpsi / clebsch_factor ) &
-                - clebsch_factor * gradx_dot_gradx(:, iz) / ( Rmajor(iz) * Rmajor(iz) * bmag(:, iz) * bmag(:, iz) * dxdpsi ) ) &
-                / geo_surf%qinp
-
-                ! Multiply by the F_1 factor.
-                wstar1xz(:, iz, ivmu) = wstar1xz(:, iz, ivmu) * neo_zed_fac(iz, ivmu, 1) 
+                wstar1xz(:, iz, ivmu) = 0.5 * clebsch_factor * dxdpsi * geo_surf%rhoc * gds24(:, iz) &
+                * neo_zed_fac(iz, ivmu, 1) / geo_surf%qinp
             end do  
         end do
 
@@ -258,7 +248,8 @@ contains
             iv = iv_idx(vmu_lo, ivmu)
 
             do iz = -nzgrid, nzgrid
-                wstar1xvpa(:, iz, ivmu) = - 0.5 * mu(imu) * B_times_gradB_dot_gradx(:, iz) * neo_vpa_fac(iz, ivmu, 1) / ( vpa(iv) * bmag(:, iz) * bmag(:, iz) )
+                wstar1xvpa(:, iz, ivmu) = - 0.5 * mu(imu) * bmag(:, iz) * B_times_gradB_dot_gradx(:, iz) &
+                * neo_vpa_fac(iz, ivmu, 1) / vpa(iv) 
             end do
         end do
 
@@ -269,7 +260,8 @@ contains
             iv = iv_idx(vmu_lo, ivmu)
 
             do iz = -nzgrid, nzgrid
-                wstar1x(:, iz, ivmu) = wstar1xknob * code_dt * ( wstar1xz(:, iz, ivmu) + wstar1xvpa(:, iz, ivmu) ) &
+                wstar1x(:, iz, ivmu) = wstar1xknob * code_dt &
+                * ( wstar1xz(:, iz, ivmu) + wstar1xvpa(:, iz, ivmu) ) &
                 * maxwell_vpa(iv, is) * maxwell_mu(:, iz, imu, is) * maxwell_fac(is)
             end do
         end do
@@ -424,7 +416,7 @@ contains
 ! ================================================================================================================================================================================= !
 
     subroutine finish_wstar1y
-        use arrays, only: wstar1y
+        use arrays, only: wstar1y, initialised_wstar1y 
 
         implicit none
 
@@ -439,7 +431,7 @@ contains
 ! ================================================================================================================================================================================= !
 
     subroutine finish_wstar1x   
-        use arrays, only: wstar1x       
+        use arrays, only: wstar1x, initialised_wstar1x       
 
         implicit none
 

@@ -358,7 +358,8 @@ contains
       use neoclassical_terms_neo, only: neoclassical_is_enabled
       use gk_neo_mirror, only: init_neo_mirror, initialised_neo_mirror
       use gk_neo_stream, only: init_neo_stream, initialised_neo_stream
-      use gk_neo_drive, only: init_wstar1y, init_wstar1x, initialised_wstar1y, initialised_wstar1x
+      use gk_neo_drive, only: init_wstar1y, init_wstar1x
+      use arrays, only: initialised_wstar1y, initialised_wstar1x
       use gk_neo_drifts, only: init_neo_wdrifty, init_neo_wdriftx, initialised_neo_wdrifty, initialised_neo_wdriftx
 
       implicit none
