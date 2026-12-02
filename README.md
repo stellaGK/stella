@@ -290,6 +290,7 @@ It is the responsibility of the respective authors to list their contributions t
 - Automatically stop linear simulations if `(gamma, omega)` has saturated. This is controlled by the `autostop` and `navg` input variables (H. Thienpondt, September 2024).
 - Extended the `CMake` setup to make sure stella builds on newer compilers, since `ifort` has been deprecated (V. Seitz, October 2025).
 - With implicit drifts (`drifts_implicit = .true.`), the CFL time steps of the magnetic drifts and the drive are still printed, marked "(implicit)", and stella warns when `code_dt` is more than ten times the smallest of them: the implicit drifts are stable for any time step, but the drifts of the fastest particles are then no longer resolved in time and the growth rates can be inaccurate at large $k_y$. The warning that `drifts_implicit = .true.` with `rhostar > 0` is unstable was removed, since that instability was the phase-factor bug fixed above (H. Thienpondt, November 2026).
+- Six explicit time integrators have been added to `explicit_algorithm`: the strong-stability-preserving Shu–Osher schemes SSP(3,2) (`ssp32`), SSP(4,2) (`ssp42`), SSP(5,2) (`ssp52`), SSP(4,3) (`ssp43`), SSP(9,3) (`ssp93`), and the six-stage, fourth-order RK6-4 (`rk64`) of H. Doerk and F. Jenko, “Towards optimal explicit time-stepping schemes for the gyrokinetic equations”, Computer Physics Communications 185(7) (2014) 1938–1946, [doi:10.1016/j.cpc.2014.03.024](https://doi.org/10.1016/j.cpc.2014.03.024) (S. Stroteich, 2026).
 
 ### Bug fixes
 

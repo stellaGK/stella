@@ -395,7 +395,7 @@ contains
       implicit none
 
       ! Namelists which stella reads from the input file, besides &species_parameters_<i>
-      character(len=*), dimension(53), parameter :: known_namelists = [character(len=35) :: &
+      character(len=*), dimension(54), parameter :: known_namelists = [character(len=35) :: &
          'adiabatic_electron_response', 'adiabatic_ion_response', 'collisions_dougherty', &
          'collisions_fokker_planck', 'collisions_fokker_planck_developers', 'collisions_landau', &
          'collisions_landau_developers', 'debug_flags', 'diagnostics', &
@@ -404,9 +404,10 @@ contains
          'diagnostics_stresses', 'dissipation_and_collisions_options', 'electromagnetic', &
          'euterpe_parameters', 'flow_shear', 'flux_annulus', 'geometry_from_txt', 'geometry_gvec', &
          'geometry_miller', 'geometry_options', 'geometry_slab', 'geometry_vmec', 'geometry_zpinch', 'gyrokinetic_terms', &
-         'hyper_dissipation', 'initialise_distribution', 'initialise_distribution_kpar', &
-         'initialise_distribution_maxwellian', 'initialise_distribution_noise', &
-         'initialise_distribution_rh', 'kxky_grid_box', 'kxky_grid_option', 'kxky_grid_range', &
+         'hyper_dissipation', 'initialise_distribution', 'initialise_distribution_fourierblob', &
+         'initialise_distribution_kpar', 'initialise_distribution_maxwellian', &
+         'initialise_distribution_noise', 'initialise_distribution_rh', &
+         'kxky_grid_box', 'kxky_grid_option', 'kxky_grid_range', &
          'multibox_parameters', 'neoclassical_input', 'numerical_algorithms', &
          'numerical_upwinding_for_derivatives', 'parallelisation', 'physics_inputs', 'restart_options', &
          'scale_gyrokinetic_terms', 'sfincs_input', 'sources', 'species_options', 'time_step', &

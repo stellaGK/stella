@@ -16,7 +16,18 @@ module gyrokinetic_equation_explicit
    use debug_flags, only: debug => time_advance_debug
 
    implicit none
-   
+
+   ! RK6-4 tableau weights (six stages; b5 = 0). The final weight is adjusted
+   ! to 1 - (b1+b2+b3+b4+b5) so that the weights sum to one; see
+   ! advance_explicit_rk64. They are named parameters so that the consistency
+   ! condition is explicit and can be unit-tested.
+   real, parameter :: rk64_b1 = -0.15108371
+   real, parameter :: rk64_b2 = 0.7538468
+   real, parameter :: rk64_b3 = -0.3601660
+   real, parameter :: rk64_b4 = 0.5269677
+   real, parameter :: rk64_b5 = 0.0
+   real, parameter :: rk64_b6 = 0.23043521
+
    ! Make routines available to stella.f90
    public :: advance_distribution_function_using_explicit_gyrokinetic_terms
    public :: enforce_parallel_boundary_conditions
@@ -92,8 +103,11 @@ contains
 
       ! Use a numerical time advance scheme to advance the distribution function
       ! in time, based on the explicit terms in the gyrokinetic equation. 
-      ! Choose between Forward Euler, or 2nd, 3rd or 4rd order Runge-Kutta schemes
-      ! The 3rd order Runge-Kutta scheme is the default option.
+      ! Choose between Forward Euler, the classical Runge-Kutta schemes
+      ! (RK2/RK3/RK4), the strong-stability-preserving Shu-Osher SSP schemes
+      ! (SSP(3,2), SSP(4,2), SSP(5,2), SSP(4,3), SSP(9,3)) and the six-stage,
+      ! fourth-order RK6-4 scheme. The 3rd-order Runge-Kutta scheme is the
+      ! default option.
       select case (explicit_algorithm_switch)
       case (explicit_algorithm_euler)
          call advance_explicit_euler(g, restart_time_step, istep)
@@ -937,6 +951,9 @@ contains
 
       !-------------------------------------------------------------------------
 
+      ! if CFL condition is violated by nonlinear term then must modify time step
+      restart_time_step = .false.
+
       ! rk_step is false unless in multibox mode
       if (rk_step) call mb_communicate(g)
 
@@ -1185,6 +1202,12 @@ contains
       ! Count the iterations
       counter = 1
 
+      ! Stage-array map for the nine stages below:
+      !   g0 = g(t_n) (never overwritten)
+      !   g3 = k1 (case 1)
+      !   g1 = the current stage value
+      !   g2 = the RHS output of the current stage (k2..k9)
+      !   g4 = the stage after k2 (used again in case 7)
       ! SSP RK9(3) algorithm to advance explicit part of code
       ! if GK equation written as dg/dt = rhs - vpar . grad h,
       ! add_explicit_gyrokinetic_terms returns rhs*dt
@@ -1240,8 +1263,16 @@ contains
    !****************************************************************************
    !                       RK6-4 RUNGE-KUTTA SCHEME                             !
    !****************************************************************************
-   ! 6th order 6-stage Runge-Kutta scheme to advance the explicit part of the
-   ! gyrokinetic equation in time (see https://doi.org/10.48550/arXiv.1403.7402).
+   ! Six-stage, fourth-order (RK4M / RK6-4) Runge-Kutta scheme to advance the
+   ! explicit part of the gyrokinetic equation in time. See H. Doerk and
+   ! F. Jenko, Comput. Phys. Commun. 185 (2014) 1938-1946,
+   ! https://doi.org/10.1016/j.cpc.2014.03.024.
+   !
+   ! The tableau coefficients are the paper's values, given to 7-8 digits. The
+   ! final weight is adjusted to 1 - (b1+b2+b3+b4+b5) = 0.23043521 so that the
+   ! weights sum to one; with the paper's rounded value the weights summed to
+   ! 0.99999989 and each step advanced by (1 - 1.1e-7) dt, which is not
+   ! consistent. The scheme remains fourth order despite having six stages.
    !****************************************************************************
    subroutine advance_explicit_rk64(g, restart_time_step, istep)
 
@@ -1268,6 +1299,9 @@ contains
 
       !-------------------------------------------------------------------------
 
+      ! if CFL condition is violated by nonlinear term then must modify time step
+      restart_time_step = .false.
+
       ! rk_step is false unless in multibox mode
       if (rk_step) call mb_communicate(g)
 
@@ -1278,7 +1312,7 @@ contains
       counter = 1
 
       ! RK64 algorithm to advance explicit part of code
-      ! see https://doi.org/10.48550/arXiv.1403.7402
+      ! see https://doi.org/10.1016/j.cpc.2014.03.024
       ! if GK equation written as dg/dt = rhs - vpar . grad h,
       ! add_explicit_gyrokinetic_terms returns rhs*dt
       do while (counter <= 6)
@@ -1290,19 +1324,19 @@ contains
             g2 = g0 + 0.16791847 * g1
             if (rk_step) call mb_communicate(g2)
             call add_explicit_gyrokinetic_terms(g2, g3, restart_time_step, istep)
-            g1 = -0.15108371 * g1 + 0.7538468 * g3
+            g1 = rk64_b1 * g1 + rk64_b2 * g3
          case (3)
             ! g3 is h*k2
             g2 = g0 + 0.4829844 * g3
             if (rk_step) call mb_communicate(g2)
             call add_explicit_gyrokinetic_terms(g2, g3, restart_time_step, istep)
-            g1 = g1 - 0.3601660 * g3
+            g1 = g1 + rk64_b3 * g3
          case (4)
             ! g3 is h*k3
             g2 = g0 + 0.7054607 * g3
             if (rk_step) call mb_communicate(g2)
             call add_explicit_gyrokinetic_terms(g2, g3, restart_time_step, istep)
-            g1 = g1 + 0.5269677 * g3
+            g1 = g1 + rk64_b4 * g3
          case (5)
             ! g3 is h*k4
             g2 = g0 + 0.0929587 * g3
@@ -1313,7 +1347,7 @@ contains
             g2 = g0 + 0.7621008 * g3
             if (rk_step) call mb_communicate(g2)
             call add_explicit_gyrokinetic_terms(g2, g3, restart_time_step, istep)
-            g1 = g1 + 0.2304351 * g3
+            g1 = g1 + rk64_b6 * g3
          end select
 
          ! If the code_dt is reset, we need to quit this loop and restart the timestep again

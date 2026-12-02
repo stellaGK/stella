@@ -71,6 +71,7 @@ DIAGNOSTICS
 INITIALIZE FIELDS
   initialise_distribution
   initialise_distribution_maxwellian
+  initialise_distribution_fourierblob
   initialise_distribution_noise
   initialise_distribution_kpar
   initialise_distribution_rh
