@@ -75,6 +75,13 @@ stops = {
     'old_and_new_name': (input_conservation,
         [(namelist_conservation, old_namelist + '  include_flr_terms = .false.\n  cfac = 0.0\n/')],
         None, 'Both the deprecated option cfac'),
+    'old_name_at_its_default_and_new_name': (input_conservation,
+        [(namelist_conservation, old_namelist + '  include_flr_terms = .false.\n  iiknob = 1.0\n  scale_nu_ii = 0.5\n/')],
+        None, 'Both the deprecated option iiknob'),
+    'old_name_and_new_name_at_its_default': (input_conservation,
+        [(namelist_conservation, old_namelist + '  include_flr_terms = .false.\n  vpa_operator = .false.\n/\n' + developers
+          + '  include_vpa_derivatives = .true.\n/')],
+        None, 'Both the deprecated option vpa_operator'),
     'old_and_new_name_of_the_field_particle_part': (input_conservation,
         [(namelist_conservation, old_namelist + '  include_field_particle_part = .false.\n  fieldpart = .false.\n/')],
         None, 'Both the deprecated option fieldpart'),

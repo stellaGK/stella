@@ -287,9 +287,9 @@ contains
          in_file = input_unit_exist('collisions_dougherty', dexist)
          if (dexist) read (unit=in_file, nml=collisions_dougherty)
          call combine_renamed_logical('vpa_operator', vpa_operator, 'include_vpa_operator', include_vpa_operator, &
-            .true., 'collisions_dougherty')
+            'collisions_dougherty')
          call combine_renamed_logical('mu_operator', mu_operator, 'include_mu_operator', include_mu_operator, &
-            .true., 'collisions_dougherty')
+            'collisions_dougherty')
 
       end subroutine read_input_file_collisions_dougherty
       
@@ -357,9 +357,8 @@ contains
    ! namelists <collisions_fokker_planck> and <collisions_fokker_planck_developers> are still read instead of
    ! <collisions_landau> and <collisions_landau_developers>, and the old names, and exact_conservation, are
    ! still accepted in <collisions_fokker_planck>, with a note that tells which new option to use; setting
-   ! both the old and the new name of an option stops stella.
-   ! Fortran namelists cannot tell an option that was left out from an option that was set to its default,
-   ! so an old name counts as set when its value differs from the default of the new option.
+   ! both the old and the new name of an option stops stella. A namelist read cannot tell an option that was left
+   ! out from one set to its default, so whether an option is set is read from the text of the input file.
    !
    ! The values are returned under the internal names of the module collisions_fokkerplanck, which are the old
    ! names; cfac, nuxfac and deflknob combine the include_* switch with the scale_* factor of the same terms,
@@ -566,7 +565,7 @@ contains
       !---------------------------- Read input file ----------------------------
       subroutine read_input_file_collisions_landau
 
-         use file_utils, only: input_unit_exist
+         use file_utils, only: input_unit_exist, input_option_is_set
 
          implicit none
 
@@ -602,10 +601,10 @@ contains
          end if
 
          ! The field-particle part was off by default before Nov 2026, so an old input file that did not set
-         ! fieldpart now runs with it; a namelist cannot tell fieldpart = .true. from fieldpart left out, so the
-         ! warning is also printed when the old input file sets fieldpart = .true.
+         ! fieldpart now runs with it
          if ((old_collision_model_name .or. old_namelist_exists) .and. .not. dexist .and. default_field_particle_part &
-             .and. fieldpart .and. include_field_particle_part) then
+             .and. .not. input_option_is_set('collisions_fokker_planck', 'fieldpart') &
+             .and. .not. input_option_is_set('collisions_fokker_planck', 'include_field_particle_part')) then
             write (*, '(A)') "Warning: the field-particle part of the Landau operator is on by default since Nov 2026 "// &
                "(field_part_model = 'hirshman-sigmar'), and was off before unless fieldpart = .true. was set: to run an "// &
                "older input file that did not set fieldpart = .true. as before, set field_part_model = 'none' in "// &
@@ -680,21 +679,21 @@ contains
 
          ! Options of <collisions_landau>
          call combine_logical('intraspec', intraspec, old, 'include_like_species_collisions', &
-            include_like_species_collisions, .true., user)
+            include_like_species_collisions, user)
          call combine_logical('interspec', interspec, old, 'include_unlike_species_collisions', &
-            include_unlike_species_collisions, .true., user)
-         call combine_real('iiknob', iiknob, old, 'scale_nu_ii', scale_nu_ii, 1., user)
-         call combine_real('ieknob', ieknob, old, 'scale_nu_ie', scale_nu_ie, 1., user)
-         call combine_real('eeknob', eeknob, old, 'scale_nu_ee', scale_nu_ee, 1., user)
-         call combine_real('eiknob', eiknob, old, 'scale_nu_ei', scale_nu_ei, 1., user)
+            include_unlike_species_collisions, user)
+         call combine_real('iiknob', iiknob, old, 'scale_nu_ii', scale_nu_ii, user)
+         call combine_real('ieknob', ieknob, old, 'scale_nu_ie', scale_nu_ie, user)
+         call combine_real('eeknob', eeknob, old, 'scale_nu_ee', scale_nu_ee, user)
+         call combine_real('eiknob', eiknob, old, 'scale_nu_ei', scale_nu_ei, user)
 
          ! fieldpart (before Nov 2026), and then include_field_particle_part, became field_part_model
          call normalise_text_option(field_part_model)
          if (.not. any(field_part_model == [character(len=30) :: 'hirshman-sigmar', 'none'])) then
             call mp_abort('field_part_model in &collisions_landau must be "hirshman-sigmar" or "none". Aborting.')
          end if
-         if (include_field_particle_part .neqv. default_field_particle_part) then
-            if (fieldpart .neqv. default_field_particle_part) call stop_both_set('fieldpart', old, &
+         if (is_set('include_field_particle_part', old)) then
+            if (is_set('fieldpart', old)) call stop_both_set('fieldpart', old, &
                'include_field_particle_part', old)
             fieldpart = include_field_particle_part
             old_name = 'include_field_particle_part'
@@ -707,7 +706,7 @@ contains
             new_name = "field_part_model = 'none'"
          end if
          call combine_logical(trim(old_name), fieldpart, old, trim(new_name), field_part_model == 'hirshman-sigmar', &
-            default_field_particle_part, user)
+            user)
 
          call combine_switch_and_scale('cfac', cfac, old, 'include_flr_terms', include_flr_terms, user, &
             'scale_flr_terms', scale_flr_terms, user)
@@ -718,52 +717,58 @@ contains
             scale_mixed_derivative_terms, developers)
          ! exact_conservation keeps its name, but moves to the developer namelist
          call combine_logical('exact_conservation', exact_conservation, old, 'exact_conservation', &
-            exact_conservation_developers, .false., developers)
-         if (exact_conservation_tp) then
-            if (exact_conservation) call stop_both_set('exact_conservation_tp', old, 'exact_conservation', developers)
+            exact_conservation_developers, developers)
+         if (is_set('exact_conservation_tp', old)) then
+            if (is_set('exact_conservation', old) .or. is_set('exact_conservation', developers)) &
+               call stop_both_set('exact_conservation_tp', old, 'exact_conservation', developers)
             call note_deprecated('exact_conservation_tp', old, 'exact_conservation (stella chooses the algorithm '// &
                'from the mu grid)', developers)
-            exact_conservation = .true.
+            exact_conservation = exact_conservation_tp
          end if
          call combine_logical('testpart', testpart, old, 'include_test_particle_part', include_test_particle_part, &
-            .true., developers)
-         call combine_integer('lmax', lmax, old, 'field_particle_lmax', field_particle_lmax, 1, developers)
-         call combine_integer('jmax', jmax, old, 'field_particle_jmax', field_particle_jmax, 1, developers)
+            developers)
+         call combine_integer('lmax', lmax, old, 'field_particle_lmax', field_particle_lmax, developers)
+         call combine_integer('jmax', jmax, old, 'field_particle_jmax', field_particle_jmax, developers)
          call combine_real('eideflknob', eideflknob, old, 'spitzer_scale_pitch_angle_scattering_ei', &
-            spitzer_scale_pitch_angle_scattering_ei, 1., developers)
+            spitzer_scale_pitch_angle_scattering_ei, developers)
          call combine_real('eiediffknob', eiediffknob, old, 'spitzer_scale_energy_diffusion_ei', &
-            spitzer_scale_energy_diffusion_ei, 1., developers)
+            spitzer_scale_energy_diffusion_ei, developers)
          ! deflknob is a factor on nu_D that is only meaningful as 0 or 1
-         if (deflknob /= 1.) then
-            if (.not. include_pitch_angle_scattering) call stop_both_set('deflknob', old, &
+         if (is_set('deflknob', old)) then
+            if (is_set('include_pitch_angle_scattering', developers)) call stop_both_set('deflknob', old, &
                'include_pitch_angle_scattering', developers)
-            if (deflknob /= 0.) call mp_abort('deflknob must be 0 or 1 in &collisions_fokker_planck. Aborting.')
-            call note_deprecated('deflknob = 0', old, 'include_pitch_angle_scattering = .false.', developers)
+            if (deflknob /= 0. .and. deflknob /= 1.) call mp_abort('deflknob must be 0 or 1 in '// &
+               '&collisions_fokker_planck. Aborting.')
+            if (deflknob == 0.) then
+               call note_deprecated('deflknob = 0', old, 'include_pitch_angle_scattering = .false.', developers)
+            else
+               call note_deprecated('deflknob = 1', old, 'include_pitch_angle_scattering = .true.', developers)
+            end if
          else if (.not. include_pitch_angle_scattering) then
             deflknob = 0.
          end if
          call combine_logical('vpa_operator', vpa_operator, old, 'include_vpa_derivatives', include_vpa_derivatives, &
-            .true., developers)
+            developers)
          call combine_logical('mu_operator', mu_operator, old, 'include_mu_derivatives', include_mu_derivatives, &
-            .true., developers)
+            developers)
          ! no_j1l1, no_j1l2 and no_j0l2 switch the terms off, the new options switch them on
          call combine_logical('no_j1l1', no_j1l1, old, 'include_j1_l1_term (the opposite of no_j1l1)', &
-            .not. include_j1_l1_term, .false., developers)
+            .not. include_j1_l1_term, developers)
          call combine_logical('no_j1l2', no_j1l2, old, 'include_j1_l2_term (the opposite of no_j1l2)', &
-            .not. include_j1_l2_term, .false., developers)
+            .not. include_j1_l2_term, developers)
          call combine_logical('no_j0l2', no_j0l2, old, 'include_j0_l2_term (the opposite of no_j0l2)', &
-            .not. include_j0_l2_term, .false., developers)
+            .not. include_j0_l2_term, developers)
          call combine_logical('eimassr_approx', eimassr_approx, old, 'mass_ratio_approximation_ei', &
-            mass_ratio_approximation_ei, .false., developers)
+            mass_ratio_approximation_ei, developers)
          call combine_logical('density_conservation', density_conservation, old, 'conservative_test_particle_density', &
-            conservative_test_particle_density, .false., developers)
+            conservative_test_particle_density, developers)
          call combine_logical('density_conservation_tp', density_conservation_tp, old, &
-            'field_particle_density_from_test_particle', field_particle_density_from_test_particle, .false., developers)
+            'field_particle_density_from_test_particle', field_particle_density_from_test_particle, developers)
          ! spitzer_problem keeps its name, but moves to the developer namelist
          call combine_logical('spitzer_problem', spitzer_problem, old, 'spitzer_problem', spitzer_problem_developers, &
-            .false., developers)
-         call combine_real('i1fac', i1fac, old, 'spitzer_scale_epar', spitzer_scale_epar, 1., developers)
-         call combine_real('i2fac', i2fac, old, 'spitzer_scale_grad_t', spitzer_scale_grad_t, 0., developers)
+            developers)
+         call combine_real('i1fac', i1fac, old, 'spitzer_scale_epar', spitzer_scale_epar, developers)
+         call combine_real('i2fac', i2fac, old, 'spitzer_scale_grad_t', spitzer_scale_grad_t, developers)
 
          ! Removed options; nvel_local = 512, its old default, is in every input file written with the defaults
          if (density_conservation_field .or. exact_field_particle_density) then
@@ -915,18 +920,37 @@ contains
       end subroutine write_parameters_to_input_file
 
       !------------------------------- Helpers ---------------------------------
+      ! Whether the option, the first word of name, is set in the namelist nml (or in the name of nml before
+      ! Nov 2026), also when it is set to its default
+      logical function is_set(name, nml)
+
+         use file_utils, only: input_option_is_set
+
+         implicit none
+
+         character(len=*), intent(in) :: name, nml
+         character(len=len(name)) :: option
+
+         option = name(1:scan(name//' ', ' ') - 1)
+         is_set = input_option_is_set(nml, trim(option))
+         if (nml == 'collisions_landau') is_set = is_set .or. input_option_is_set('collisions_fokker_planck', trim(option))
+         if (nml == 'collisions_landau_developers') is_set = is_set .or. &
+            input_option_is_set('collisions_fokker_planck_developers', trim(option))
+
+      end function is_set
+
       ! Each combine_* routine takes the value of an old name (in old_value) and of its new name, and returns in
       ! old_value the value to use: the new one, or the old one (with a note) if only the old name was set
-      subroutine combine_logical(old_name, old_value, old_namelist, new_name, new_value, default_value, new_namelist)
+      subroutine combine_logical(old_name, old_value, old_namelist, new_name, new_value, new_namelist)
 
          implicit none
 
          character(len=*), intent(in) :: old_name, old_namelist, new_name, new_namelist
          logical, intent(in out) :: old_value
-         logical, intent(in) :: new_value, default_value
+         logical, intent(in) :: new_value
 
-         if (old_value .neqv. default_value) then
-            if (new_value .neqv. default_value) call stop_both_set(old_name, old_namelist, new_name, new_namelist)
+         if (is_set(old_name, old_namelist)) then
+            if (is_set(new_name, new_namelist)) call stop_both_set(old_name, old_namelist, new_name, new_namelist)
             call note_deprecated(old_name, old_namelist, new_name, new_namelist)
          else
             old_value = new_value
@@ -934,16 +958,16 @@ contains
 
       end subroutine combine_logical
 
-      subroutine combine_real(old_name, old_value, old_namelist, new_name, new_value, default_value, new_namelist)
+      subroutine combine_real(old_name, old_value, old_namelist, new_name, new_value, new_namelist)
 
          implicit none
 
          character(len=*), intent(in) :: old_name, old_namelist, new_name, new_namelist
          real, intent(in out) :: old_value
-         real, intent(in) :: new_value, default_value
+         real, intent(in) :: new_value
 
-         if (old_value /= default_value) then
-            if (new_value /= default_value) call stop_both_set(old_name, old_namelist, new_name, new_namelist)
+         if (is_set(old_name, old_namelist)) then
+            if (is_set(new_name, new_namelist)) call stop_both_set(old_name, old_namelist, new_name, new_namelist)
             call note_deprecated(old_name, old_namelist, new_name, new_namelist)
          else
             old_value = new_value
@@ -951,16 +975,16 @@ contains
 
       end subroutine combine_real
 
-      subroutine combine_integer(old_name, old_value, old_namelist, new_name, new_value, default_value, new_namelist)
+      subroutine combine_integer(old_name, old_value, old_namelist, new_name, new_value, new_namelist)
 
          implicit none
 
          character(len=*), intent(in) :: old_name, old_namelist, new_name, new_namelist
          integer, intent(in out) :: old_value
-         integer, intent(in) :: new_value, default_value
+         integer, intent(in) :: new_value
 
-         if (old_value /= default_value) then
-            if (new_value /= default_value) call stop_both_set(old_name, old_namelist, new_name, new_namelist)
+         if (is_set(old_name, old_namelist)) then
+            if (is_set(new_name, new_namelist)) call stop_both_set(old_name, old_namelist, new_name, new_namelist)
             call note_deprecated(old_name, old_namelist, new_name, new_namelist)
          else
             old_value = new_value
@@ -980,8 +1004,9 @@ contains
          logical, intent(in) :: switch
          real, intent(in) :: scale
 
-         if (factor /= 1.) then
-            if (.not. switch .or. scale /= 1.) call stop_both_set(old_name, old_namelist, &
+         if (is_set(old_name, old_namelist)) then
+            if (is_set(switch_name, switch_namelist) .or. is_set(scale_name, scale_namelist)) &
+               call stop_both_set(old_name, old_namelist, &
                switch_name//' or '//scale_name, switch_namelist)
             if (factor == 0.) then
                call note_deprecated(old_name//' = 0', old_namelist, switch_name//' = .false.', switch_namelist)
@@ -1127,7 +1152,7 @@ contains
       !---------------------------- Read input file ----------------------------
       subroutine read_input_file_hyper_dissipation
 
-         use file_utils, only: input_unit_exist
+         use file_utils, only: input_unit_exist, input_option_is_set
 
          implicit none
 
@@ -1144,16 +1169,17 @@ contains
          if (dexist) read (unit=in_file, nml=hyper_dissipation)
 
          ! Combine the old and the new names
-         if (D_hyper /= 0.05) then
-            if (d_perp /= 0.05) call stop_renamed_option_set_twice('d_hyper', 'd_perp', 'hyper_dissipation')
+         if (input_option_is_set('hyper_dissipation', 'd_hyper')) then
+            if (input_option_is_set('hyper_dissipation', 'd_perp')) &
+               call stop_renamed_option_set_twice('d_hyper', 'd_perp', 'hyper_dissipation')
             call note_renamed_option('d_hyper', 'd_perp', 'hyper_dissipation')
          else
             D_hyper = d_perp
          end if
          call combine_renamed_logical('hyp_zed', hyp_zed, 'include_zed_hyper_dissipation', &
-            include_zed_hyper_dissipation, .false., 'hyper_dissipation')
+            include_zed_hyper_dissipation, 'hyper_dissipation')
          call combine_renamed_logical('hyp_vpa', hyp_vpa, 'include_vpa_hyper_dissipation', &
-            include_vpa_hyper_dissipation, .false., 'hyper_dissipation')
+            include_vpa_hyper_dissipation, 'hyper_dissipation')
          hyp_perp = include_perpendicular_hyper_dissipation
 
       end subroutine read_input_file_hyper_dissipation
@@ -1187,18 +1213,21 @@ contains
    !****************************************************************************
    !                       Options that were renamed                           !
    !****************************************************************************
-   ! An old name counts as set when its value differs from the default (Fortran namelists cannot tell an option
+   ! Whether an option is set is read from the text of the input file (Fortran namelists cannot tell an option
    ! that was left out from one set to its default); on return, old_value holds the value to use
-   subroutine combine_renamed_logical(old_name, old_value, new_name, new_value, default_value, namelist_name)
+   subroutine combine_renamed_logical(old_name, old_value, new_name, new_value, namelist_name)
+
+      use file_utils, only: input_option_is_set
 
       implicit none
 
       character(len=*), intent(in) :: old_name, new_name, namelist_name
       logical, intent(in out) :: old_value
-      logical, intent(in) :: new_value, default_value
+      logical, intent(in) :: new_value
 
-      if (old_value .neqv. default_value) then
-         if (new_value .neqv. default_value) call stop_renamed_option_set_twice(old_name, new_name, namelist_name)
+      if (input_option_is_set(namelist_name, old_name)) then
+         if (input_option_is_set(namelist_name, new_name)) call stop_renamed_option_set_twice(old_name, new_name, &
+            namelist_name)
          call note_renamed_option(old_name, new_name, namelist_name)
       else
          old_value = new_value

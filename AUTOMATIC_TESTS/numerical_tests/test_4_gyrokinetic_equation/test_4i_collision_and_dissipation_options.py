@@ -48,6 +48,8 @@ stops = {
         'Unknown collision_model "sugama"'),
     'old_and_new_name_of_d_perp': (hyper('  d_hyper = 0.1\n  d_perp = 0.2\n'),
         'Both the old option d_hyper and its new name d_perp are set'),
+    'old_and_new_name_of_d_perp_at_its_default': (hyper('  D_hyper = 0.1\n  d_perp = 0.05\n'),
+        'Both the old option d_hyper and its new name d_perp are set'),
 }
 
 # Pairs of inputs that must give the same simulation: the new names, and the old names or an equivalent setting;

@@ -46,6 +46,14 @@ module file_utils
    !    and return its unit number, setexist=.true.
    !    If the namelist NML is not found, set exist=.false.
 
+   public :: input_option_is_set
+   ! function input_option_is_set (nml,option)
+   ! character(*), intent (in) :: nml, option
+   ! logical :: input_option_is_set
+   !    Whether OPTION is set in the namelist NML of the input file,
+   !    also when it is set to its default value (which a namelist
+   !    read cannot tell from an option that is left out)
+
    public :: init_error_unit
    public :: init_input_unit
 
@@ -500,6 +508,77 @@ contains
       end if
       exist = .false.
    end function input_unit_exist
+
+   function input_option_is_set(nml, option)
+      implicit none
+      character(*), intent(in) :: nml, option
+      logical :: input_option_is_set
+      logical :: exist, in_string
+      character(500) :: line
+      character :: quote
+      integer :: unit, iostat, i, j, k, n
+      input_option_is_set = .false.
+      unit = input_unit_exist(nml, exist)
+      if (.not. exist) return
+      ! Skip the line &nml, then look for 'option =' or 'option(' outside strings, until the '/' that ends the
+      ! namelist; the comments have already been removed from the input file
+      read (unit=unit, fmt="(a)", iostat=iostat) line
+      in_string = .false.
+      do
+         read (unit=unit, fmt="(a)", iostat=iostat) line
+         if (iostat /= 0) exit
+         if (.not. in_string .and. index(adjustl(line), '&') == 1) exit
+         n = len_trim(line)
+         do i = 1, n
+            if (line(i:i) >= 'A' .and. line(i:i) <= 'Z') line(i:i) = achar(iachar(line(i:i)) + 32)
+         end do
+         i = 1
+         do while (i <= n)
+            if (in_string) then
+               if (line(i:i) == quote) in_string = .false.
+            else if (line(i:i) == "'" .or. line(i:i) == '"') then
+               in_string = .true.
+               quote = line(i:i)
+            else if (line(i:i) == '/') then
+               rewind (unit=unit)
+               return
+            else if (is_letter(line(i:i))) then
+               ! An identifier: the name of an option if '=' or '(' follows it
+               j = i
+               do while (j < n)
+                  if (.not. (is_letter(line(j + 1:j + 1)) .or. is_digit_or_underscore(line(j + 1:j + 1)))) exit
+                  j = j + 1
+               end do
+               k = verify(line(j + 1:n)//'=', ' ') + j
+               if (line(i:j) == option .and. (line(k:k) == '=' .or. line(k:k) == '(')) then
+                  input_option_is_set = .true.
+                  rewind (unit=unit)
+                  return
+               end if
+               i = j
+            else if (is_digit_or_underscore(line(i:i)) .or. line(i:i) == '.') then
+               ! A number such as 1.0e-3 or a logical such as .true.: skip it, so that its letters are not taken for
+               ! the start of a name
+               do while (i < n)
+                  if (.not. (is_letter(line(i + 1:i + 1)) .or. is_digit_or_underscore(line(i + 1:i + 1)) &
+                             .or. line(i + 1:i + 1) == '.')) exit
+                  i = i + 1
+               end do
+            end if
+            i = i + 1
+         end do
+      end do
+      rewind (unit=unit)
+   contains
+      logical function is_letter(c)
+         character, intent(in) :: c
+         is_letter = c >= 'a' .and. c <= 'z'
+      end function is_letter
+      logical function is_digit_or_underscore(c)
+         character, intent(in) :: c
+         is_digit_or_underscore = (c >= '0' .and. c <= '9') .or. c == '_'
+      end function is_digit_or_underscore
+   end function input_option_is_set
 
    function error_unit()
       implicit none
