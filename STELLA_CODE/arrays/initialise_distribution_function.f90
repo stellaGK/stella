@@ -911,7 +911,7 @@ contains
       use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac
       use grids_velocity, only: nvpa, nmu
       use grids_velocity, only: vpa, vperp2
-      use grids_kxky, only: akx
+      use grids_kxky, only: akx, reality
       use namelist_initialise_distribution_function, only: read_namelist_initialise_distribution_rh
 
       implicit none
@@ -922,6 +922,9 @@ contains
       real :: imfac, refac
       real :: kxmax, kxmin
       real :: den0, upar0, temp0
+
+      ! Complex amplitude refac + i*imfac of the seed, conjugated for kx < 0 in box mode
+      complex :: amplitude
 
       ! Velocity-space shape of the seed, and the Maxwellian weight F0
       real, dimension(:, :), allocatable :: gshape
@@ -963,7 +966,9 @@ contains
       ! themselves: delta n : delta upar/vth : delta T/T = den0 : upar0 : temp0.
       ! Unlike the 'maxwellian' and 'fourierblob' seeds, the flow piece carries no
       ! factor of i: the seed is zonal and even in kx, so real coefficients are
-      ! needed for the reality condition g(-kx) = conjg(g(kx)) to hold.
+      ! needed for the reality condition g(-kx) = conjg(g(kx)) to hold. For the same
+      ! reason, in box mode (reality = .true.) the amplitude refac + i*imfac is
+      ! conjugated for kx < 0; in range mode the kx are independent and it is not.
       ! den0 = 1, upar0 = temp0 = 0, refac = 1, imfac = 0 recovers the original
       ! pure-density RH seed.
 
@@ -987,8 +992,11 @@ contains
                      + 2.0 * spread(vpa, 2, nmu) * upar0 &
                      + (spread(vpa**2, 2, nmu) + spread(vperp2(ia, iz, :), 1, nvpa) - 1.5) * temp0
 
+            amplitude = cmplx(refac, imfac)
+            if (reality .and. akx(ikx) < 0.0) amplitude = conjg(amplitude)
+
             gvmu(:, :, ikxkyz) = spec(is)%z * 0.5 * phiinit * kperp2(iky, ikx, ia, iz) &
-                                 * cmplx(refac, imfac) * gshape * maxwellian
+                                 * amplitude * gshape * maxwellian
          end if
       end do
 
