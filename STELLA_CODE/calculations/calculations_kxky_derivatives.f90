@@ -38,7 +38,7 @@ module calculations_kxky_derivatives
    end interface
 
    interface get_dchidy
-      module procedure get_dchidy_4d
+      module procedure get_dchidy_3d
       module procedure get_dchidy_2d
    end interface get_dchidy
 
@@ -218,9 +218,9 @@ contains
 !###############################################################################
    
    !****************************************************************************
-   !            Fourier [ d<phi>_theta/dy ] = i ky J0 phi(ky,kx,z,tube)         
+   !        Fourier [ d<phi>_theta/dy ] = i ky J0 phi(ky,kx,z,tube) at one ivmu
    !****************************************************************************
-   subroutine get_dchidy_4d(phi, apar, bpar, dchidy)
+   subroutine get_dchidy_3d(ivmu, phi, apar, bpar, dchidy)
 
       ! Constants
       use constants, only: zi
@@ -248,11 +248,12 @@ contains
       implicit none
 
       ! Arguments
+      integer, intent(in) :: ivmu
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi, apar, bpar
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(out) :: dchidy
+      complex, dimension(:, :, -nzgrid:, :), intent(out) :: dchidy
 
       ! Local variables
-      integer :: ivmu, iv, is, iky, imu
+      integer :: iv, is, iky, imu
       complex, dimension(:, :, :, :), allocatable :: field, gyro_tmp
       
       !-------------------------------------------------------------------------
@@ -261,43 +262,40 @@ contains
       allocate (field(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (gyro_tmp(naky, nakx, -nzgrid:nzgrid, ntubes))
 
-      ! Iterate over the (mu,vpa,s) points
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         is = is_idx(vmu_lo, ivmu)
-         iv = iv_idx(vmu_lo, ivmu)
-         imu = imu_idx(vmu_lo, ivmu)
-         
-         ! Calculate [i ky phi(ky,kx)]
-         field = fphi * phi
-         if (include_apar) field = field - 2.0 * vpa(iv) * spec(is)%stm_psi0 * apar
+      ! Get the (mu,vpa,s) point
+      is = is_idx(vmu_lo, ivmu)
+      iv = iv_idx(vmu_lo, ivmu)
+      imu = imu_idx(vmu_lo, ivmu)
+      
+      ! Calculate [i ky phi(ky,kx)]
+      field = fphi * phi
+      if (include_apar) field = field - 2.0 * vpa(iv) * spec(is)%stm_psi0 * apar
+      do iky = 1, naky
+         field(iky, :, :, :) = zi * aky(iky) * field(iky, :, :, :)
+      end do
+      
+      ! Take the gyro-average, i.e., add the factor J_0
+      if (full_flux_surface) then
+         call gyro_average(field, dchidy, j0_ffs(:, :, :, ivmu))
+      else
+         call gyro_average(field, ivmu, dchidy)
+      end if
+      
+      ! Add bpar contribution
+      if (include_bpar) then
+         field = 4.0 * mu(imu) * (spec(is)%tz) * bpar
          do iky = 1, naky
             field(iky, :, :, :) = zi * aky(iky) * field(iky, :, :, :)
          end do
-         
-         ! Take the gyro-average, i.e., add the factor J_0
-         if (full_flux_surface) then
-            call gyro_average(field, dchidy(:, :, :, :, ivmu), j0_ffs(:, :, :, ivmu))
-         else
-            call gyro_average(field, ivmu, dchidy(:, :, :, :, ivmu))
-         end if
-         
-         ! Add bpar contribution
-         if (include_bpar) then
-            field = 4.0 * mu(imu) * (spec(is)%tz) * bpar
-            do iky = 1, naky
-               field(iky, :, :, :) = zi * aky(iky) * field(iky, :, :, :)
-            end do
-            call gyro_average_j1(field, ivmu, gyro_tmp)
-            dchidy(:, :, :, :, ivmu) = dchidy(:, :, :, :, ivmu) + gyro_tmp
-         end if
-         
-      end do
+         call gyro_average_j1(field, ivmu, gyro_tmp)
+         dchidy = dchidy + gyro_tmp
+      end if
 
       ! Deallocate temporary arrays
       deallocate (field)
       deallocate (gyro_tmp)
 
-   end subroutine get_dchidy_4d
+   end subroutine get_dchidy_3d
 
    !****************************************************************************
    !                Fourier [ d<phi>_theta/dy ] = i ky J0 phi(ky,kx)            

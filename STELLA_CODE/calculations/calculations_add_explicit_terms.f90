@@ -3,10 +3,12 @@
 !###############################################################################
 ! 
 ! This module is used in the following subroutines, to add factor*field
-! to the right-hand-side of the gyrokinetic equation, looping over ivmu.
-!     - advance_wdriftx_explicit
-!     - advance_wdrifty_explicit
-!     - advance_wstar_explicit
+! to the right-hand-side of the gyrokinetic equation, at one ivmu point
+! (flux tube) or looping over ivmu (full flux surface).
+!     - advance_wdrift_and_wstar_explicit_flux_tube
+!     - advance_wdriftx_explicit (full flux surface)
+!     - advance_wdrifty_explicit (full flux surface)
+!     - advance_wstar_explicit_ffs
 ! 
 !###############################################################################
 module calculations_add_explicit_terms
@@ -24,7 +26,9 @@ contains
    !****************************************************************************
    !                               Add explicit term
    !****************************************************************************
-   subroutine add_explicit_term(g, pre_factor, src)
+   ! Add pre_factor*g to src at a single (vpa,mu,s) point ivmu, where g has the
+   ! size (ky,kx,z,tube) of one ivmu point
+   subroutine add_explicit_term(ivmu, g, pre_factor, src)
 
       use parallelisation_layouts, only: vmu_lo
       use grids_z, only: nzgrid, ntubes
@@ -33,23 +37,21 @@ contains
       implicit none
 
       ! Arguments
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g
+      integer, intent(in) :: ivmu
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: g
       real, dimension(-nzgrid:, vmu_lo%llim_proc:), intent(in) :: pre_factor
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: src
 
       ! Local variables
-      integer :: ivmu
       integer :: iky, ikx, iz, it
       
       !-------------------------------------------------------------------------
 
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         do it = 1, ntubes
-            do iz = -nzgrid, nzgrid
-               do ikx = 1, nakx
-                  do iky = 1, naky
-                     src(iky, ikx, iz, it, ivmu) = src(iky, ikx, iz, it, ivmu) + pre_factor(iz, ivmu) * g(iky, ikx, iz, it, ivmu)
-                  end do
+      do it = 1, ntubes
+         do iz = -nzgrid, nzgrid
+            do ikx = 1, nakx
+               do iky = 1, naky
+                  src(iky, ikx, iz, it, ivmu) = src(iky, ikx, iz, it, ivmu) + pre_factor(iz, ivmu) * g(iky, ikx, iz, it)
                end do
             end do
          end do
