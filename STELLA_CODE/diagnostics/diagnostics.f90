@@ -488,7 +488,7 @@ contains
 
       ! Initialize the free-energy diagnostic (only allocates arrays when <write_energy> = .true.)
       if (write_energy) then
-         call init_energy_diagnostic(write_energy_vmu, write_energy_species, write_energy_xy, restart)
+         call init_energy_diagnostic(write_energy_kxkyz, write_energy_vmu, write_energy_species, write_energy_xy, restart)
 
          ! Open the '.energy' ascii file and create its header
          call open_energy_ascii_file(restart)

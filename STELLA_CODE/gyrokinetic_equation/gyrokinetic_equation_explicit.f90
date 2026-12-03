@@ -418,6 +418,9 @@ contains
    ! with chi = fphi * phi - 2 vpa sqrt(T/m) apar (plus the bpar part).
    ! The whole loop is timed under time_gke(:,4), so for a flux tube the
    ! 'magnetic drift y' timing includes the x-component and the drive term.
+   ! The optional term='both'/'drive'/'drift' and time_it arguments let the
+   ! free-energy diagnostic evaluate the drive and drift projections separately
+   ! without changing the solver path.
    !****************************************************************************
    subroutine advance_wdrift_and_wstar_explicit_flux_tube(g, phi, apar, bpar, gout, term, time_it)
 

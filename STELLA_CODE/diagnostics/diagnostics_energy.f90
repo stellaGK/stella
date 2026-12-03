@@ -70,13 +70,20 @@
 ! velocity-weighted sum returns the scalar times
 ! sum(wgts_vpa)*sum(wgts_mu_bare), which is not 1.
 !
-! Full flux surface: the FFS path is a DIFFERENT representation. There the
-! volume element depends on the field-line label alpha, so the weight is not
-! diagonal in ky and is currently folded into the per-mode arrays (volfac in
-! ffs_real_to_ky); the FFS scalar is then the plain sum of the per-mode array.
-! The FFS scalar normalisation is known to be inconsistent with the flux tube
-! and is deferred (see TODO.md). The representation in use is recorded in the
-! 'energy_kxkyz_convention' NetCDF attribute.
+! Full flux surface: disabled on this branch. The archived FFS branch used a
+! different (alpha-weighted) representation and is not part of this diagnostic.
+! The representation in use is recorded in the 'energy_kxkyz_convention'
+! NetCDF attribute.
+!
+! Implicit terms
+! --------------
+! The diagnostic evaluates the explicit-operator routines even when the time
+! advance treats a term implicitly (streaming, drifts, mirror, collisions).
+! Those projections are taken at the endpoint fields and do not include the
+! field work of the implicit solve, so the closure is not expected to hold
+! exactly for implicit runs. The perpendicular hyper-dissipation is the
+! exception: diss_perp uses the actual advance_hyper_dissipation increment,
+! which changes only g and is therefore field-free.
 !
 ! Output representations
 ! -----------------------
@@ -88,9 +95,9 @@
 !             (never by transforming a per-mode power spectrum).
 ! The first two are written when <write_energy_kxkyz> / <write_energy_vmu>;
 ! the real-space maps are written when <write_energy_xy> and are stored
-! unfolded (the consumer applies dVolume/volume_total and 1/(nx*ny)). All
-! NetCDF energy arrays are stored in double precision unless
-! <energy_precision> = 'single'.
+! unfolded (the consumer applies dVolume/volume_total and 1/(nx*ny)).
+! The NetCDF energy arrays are written as double precision unless
+! <energy_precision> = 'single'; the in-memory arrays are real either way.
 ! The combined (sum-over-species) scalars are written to an ascii file
 ! (<stem>.energy, 18 columns). Per-species files (<stem>.energy_species_<label>)
 ! are written when <write_energy_species> = .true. (default off).
@@ -136,8 +143,8 @@ module diagnostics_energy
       real, dimension(:), allocatable :: factor_spec
 
       !> Work arrays for the velocity/spatial integrals in the projections.
-      complex, dimension(:, :, :, :, :), allocatable :: velocity_integral1
-      complex, dimension(:, :, :), allocatable :: spatial_integral1
+      complex, dimension(:, :, :, :, :), allocatable :: mode_velocity_integral
+      complex, dimension(:, :, :), allocatable :: vmu_spatial_integral
 
       !> Diagnostic-owned work arrays. The diagnostic must not borrow the
       !> time-advance scratch (g0..g4, gvmu0) and must not mutate the simulation
@@ -198,7 +205,7 @@ contains
    !> Initialise the free-energy diagnostic. Allocates all per-species scalar
    !> vectors, the work arrays, and (if requested) the per-mode kxkyz/vmu arrays.
    !> Opens the per-species ascii files when write_energy_species = .true.
-   subroutine init_energy_diagnostic(write_energy_vmu, write_energy_species, write_energy_xy, restart)
+   subroutine init_energy_diagnostic(write_energy_kxkyz, write_energy_vmu, write_energy_species, write_energy_xy, restart)
 
       use mp, only: proc0
       use grids_species, only: nspec, spec, ion_species, electron_species
@@ -216,6 +223,7 @@ contains
 
       implicit none
 
+      logical, intent(in) :: write_energy_kxkyz
       logical, intent(in) :: write_energy_vmu
       logical, intent(in) :: write_energy_species
       logical, intent(in) :: write_energy_xy
@@ -264,13 +272,15 @@ contains
 
       if (.not. allocated(energy_diag%factor_spec)) allocate (energy_diag%factor_spec(nspec)); energy_diag%factor_spec = 0.
 
-      if (.not. allocated(energy_diag%velocity_integral1)) then
-         allocate (energy_diag%velocity_integral1(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
-         energy_diag%velocity_integral1 = 0.
+      if (.not. allocated(energy_diag%mode_velocity_integral)) then
+         allocate (energy_diag%mode_velocity_integral(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
+         energy_diag%mode_velocity_integral = 0.
       end if
-      if (.not. allocated(energy_diag%spatial_integral1)) then
-         allocate (energy_diag%spatial_integral1(nvpa, nmu, nspec))
-         energy_diag%spatial_integral1 = 0.
+      if (write_energy_vmu) then
+         if (.not. allocated(energy_diag%vmu_spatial_integral)) then
+            allocate (energy_diag%vmu_spatial_integral(nvpa, nmu, nspec))
+            energy_diag%vmu_spatial_integral = 0.
+         end if
       end if
 
       ! Diagnostic-owned work copies. These replace the borrowed time-advance
@@ -308,14 +318,16 @@ contains
          allocate (energy_diag%bpar_work(naky, nakx, -nzgrid:nzgrid, ntubes))
          energy_diag%bpar_work = 0.
       end if
-      if (.not. allocated(energy_diag%vmu_work)) then
-         allocate (energy_diag%vmu_work(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
-         energy_diag%vmu_work = 0.
+      if (write_energy_vmu) then
+         if (.not. allocated(energy_diag%vmu_work)) then
+            allocate (energy_diag%vmu_work(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
+            energy_diag%vmu_work = 0.
+         end if
       end if
 
-      ! The kxkyz-representation per-mode arrays are always allocated (the scalar
-      ! energies are obtained by integrating them); writing them to NetCDF is
-      ! controlled by <write_energy_kxkyz> in the diagnostics module.
+      ! The kxkyz-representation per-mode arrays are only needed when
+      ! write_energy_kxkyz is on; the scalar energies are computed independently.
+      if (write_energy_kxkyz) then
       if (.not. allocated(energy_diag%particle_energy_kxkyz)) allocate (energy_diag%particle_energy_kxkyz(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
       if (.not. allocated(energy_diag%dedt_proj_kxkyz)) allocate (energy_diag%dedt_proj_kxkyz(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
       if (.not. allocated(energy_diag%drive_kxkyz)) allocate (energy_diag%drive_kxkyz(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
@@ -328,6 +340,7 @@ contains
       if (.not. allocated(energy_diag%mirror_kxkyz)) allocate (energy_diag%mirror_kxkyz(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
       if (.not. allocated(energy_diag%drifts_kxkyz)) allocate (energy_diag%drifts_kxkyz(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
       if (.not. allocated(energy_diag%field_energy_kxkyz)) allocate (energy_diag%field_energy_kxkyz(naky, nakx, -nzgrid:nzgrid, ntubes, 1))
+      end if
 
       ! The real-space arrays are only needed when write_energy_xy is on.
       if (write_energy_xy) then
@@ -430,13 +443,22 @@ contains
          energy_diag%bpar_work = 0.
          energy_diag%h_work = energy_diag%g_work
          call g_to_h(energy_diag%h_work, energy_diag%phi_work, energy_diag%bpar_work, fphi)
-         call get_one_energy_term_kxkyz(energy_diag%h_work, energy_diag%h_work, energy_diag%factor_spec, energy_diag%energy_spec, &
-                                        energy_diag%particle_energy_sum, energy_diag%particle_energy_kxkyz)
+         if (allocated(energy_diag%particle_energy_kxkyz)) then
+            call project_energy_term(energy_diag%h_work, energy_diag%h_work, energy_diag%factor_spec, energy_diag%energy_spec, &
+                                           energy_diag%particle_energy_sum, energy_diag%particle_energy_kxkyz)
+         else
+            call project_energy_term(energy_diag%h_work, energy_diag%h_work, energy_diag%factor_spec, energy_diag%energy_spec, &
+                                           energy_diag%particle_energy_sum)
+         end if
          energy_diag%particle_energy_sum = 0.5 * energy_diag%particle_energy_sum
          energy_diag%energy_spec = 0.5 * energy_diag%energy_spec
-         energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
-         call get_field_energy(phi, energy_diag%field_energy_sum, energy_diag%field_energy_kxkyz, &
-                               .false., vmu_dummy, .false.)
+         if (allocated(energy_diag%particle_energy_kxkyz)) energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
+         if (allocated(energy_diag%field_energy_kxkyz)) then
+            call get_field_energy(phi, energy_diag%field_energy_sum, .false., vmu_dummy, .false., &
+                                  field_energy_kxkyz=energy_diag%field_energy_kxkyz)
+         else
+            call get_field_energy(phi, energy_diag%field_energy_sum, .false., vmu_dummy, .false.)
+         end if
          call set_vpa_weights(.false.)
          energy_diag%last_particle_energy = energy_diag%particle_energy_sum
          energy_diag%last_field_energy = energy_diag%field_energy_sum
@@ -481,7 +503,7 @@ contains
       real, dimension(nspec), intent(in) :: factor_spec
       real, dimension(nspec), intent(out) :: sum_spec
       real, intent(out) :: sum_total
-      real, dimension(:, :, -nzgrid:, :, :), intent(out) :: term_kxkyz
+      real, dimension(:, :, -nzgrid:, :, :), intent(out), optional :: term_kxkyz
       logical, intent(in), optional :: write_xy
       real, dimension(:, :, -nzgrid:, :, :), intent(out), optional :: term_xy_z
 
@@ -493,8 +515,8 @@ contains
       if (present(write_xy) .and. present(term_xy_z)) do_xy = write_xy
 
       sum_spec = 0.
-      term_kxkyz = 0.
-      energy_diag%velocity_integral1 = 0.
+      if (present(term_kxkyz)) term_kxkyz = 0.
+      energy_diag%mode_velocity_integral = 0.
       sum_total = 0.
       energy_diag%product_work = 0.
       if (do_xy) term_xy_z = 0.
@@ -507,7 +529,7 @@ contains
          do iz = -nzgrid, nzgrid
             energy_diag%product_work(:, :, iz, :, ivmu) = term(:, :, iz, :, ivmu) * conjg(h(:, :, iz, :, ivmu)) &
                                     / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is))
-            energy_diag%velocity_integral1(:, :, iz, :, is) = energy_diag%velocity_integral1(:, :, iz, :, is) + &
+            energy_diag%mode_velocity_integral(:, :, iz, :, is) = energy_diag%mode_velocity_integral(:, :, iz, :, is) + &
                                                           wgts_mu(ia, iz, imu) * wgts_vpa(iv) * energy_diag%product_work(:, :, iz, :, ivmu)
             if (do_xy) then
                do it = 1, ntubes
@@ -522,30 +544,95 @@ contains
          end do
       end do
 
-      call sum_allreduce(energy_diag%velocity_integral1)
-      if (do_xy) call sum_allreduce(term_xy_z)
+      if (present(term_kxkyz)) then
+         call sum_allreduce(energy_diag%mode_velocity_integral)
+         if (do_xy) call sum_allreduce(term_xy_z)
 
-      if (proc0) then
+         if (proc0) then
+            do is = 1, nspec
+               do it = 1, ntubes
+                  do iz = -nzgrid, nzgrid
+                     do ikx = 1, nakx
+                        do iky = 1, naky
+                           ! 0.5*mode_fac(ky): count the +-ky pair once (mode_fac=2
+                           ! for ky!=0 gives 0.5*2=1; mode_fac=1 for ky=0 gives 0.5).
+                           term_kxkyz(iky, ikx, iz, it, is) = 0.5 * mode_fac(iky) * (real(factor_spec(is) * energy_diag%mode_velocity_integral(iky, ikx, iz, it, is)))
+                           sum_spec(is) = sum_spec(is) + term_kxkyz(iky, ikx, iz, it, is) * dVolume(ia, ikx, iz)
+                        end do
+                     end do
+                  end do
+               end do
+               sum_spec(is) = sum_spec(is) / volume_total
+               sum_total = sum_total + sum_spec(is)
+            end do
+         end if
+      else
+         ! No per-mode output requested: sum the local velocity integral into
+         ! the scalar and reduce only the scalar, not the full complex array.
          do is = 1, nspec
             do it = 1, ntubes
                do iz = -nzgrid, nzgrid
                   do ikx = 1, nakx
                      do iky = 1, naky
-                        ! 0.5*mode_fac(ky): count the +-ky pair once (mode_fac=2
-                        ! for ky!=0 gives 0.5*2=1; mode_fac=1 for ky=0 gives 0.5).
-                        term_kxkyz(iky, ikx, iz, it, is) = 0.5 * mode_fac(iky) * (real(factor_spec(is) * energy_diag%velocity_integral1(iky, ikx, iz, it, is)))
-                        sum_spec(is) = sum_spec(is) + term_kxkyz(iky, ikx, iz, it, is) * dVolume(ia, ikx, iz)
+                        sum_spec(is) = sum_spec(is) + 0.5 * mode_fac(iky) * &
+                           real(factor_spec(is) * energy_diag%mode_velocity_integral(iky, ikx, iz, it, is)) * dVolume(ia, ikx, iz)
                      end do
                   end do
                end do
             end do
             sum_spec(is) = sum_spec(is) / volume_total
-            sum_total = sum_total + sum_spec(is)
          end do
+         call sum_allreduce(sum_spec)
+         sum_total = sum(sum_spec)
+         if (do_xy) call sum_allreduce(term_xy_z)
       end if
       energy_diag%product_work = 0.
 
    end subroutine get_one_energy_term_kxkyz
+
+   !> Wrapper around get_one_energy_term_kxkyz that allows the per-mode and
+   !> real-space outputs to be absent. The optional arrays are allocatable so
+   !> callers can pass an unallocated component; the wrapper then selects the
+   !> scalar-only path without the caller needing a branch per term.
+   subroutine project_energy_term(h, term, factor_spec, sum_spec, sum_total, &
+                                  term_kxkyz, write_xy, term_xy_z)
+
+      use parallelisation_layouts, only: vmu_lo
+      use grids_species, only: nspec
+      use grids_z, only: nzgrid
+
+      implicit none
+
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: h, term
+      real, dimension(nspec), intent(in) :: factor_spec
+      real, dimension(nspec), intent(out) :: sum_spec
+      real, intent(out) :: sum_total
+      real, dimension(:, :, :, :, :), allocatable, intent(inout), optional :: term_kxkyz
+      logical, intent(in), optional :: write_xy
+      real, dimension(:, :, :, :, :), allocatable, intent(inout), optional :: term_xy_z
+
+      logical :: do_xy
+
+      do_xy = .false.
+      if (present(write_xy) .and. present(term_xy_z)) then
+         do_xy = write_xy .and. allocated(term_xy_z)
+      end if
+
+      if (allocated(term_kxkyz)) then
+         if (do_xy) then
+            call get_one_energy_term_kxkyz(h, term, factor_spec, sum_spec, sum_total, term_kxkyz, do_xy, term_xy_z)
+         else
+            call get_one_energy_term_kxkyz(h, term, factor_spec, sum_spec, sum_total, term_kxkyz)
+         end if
+      else
+         if (do_xy) then
+            call get_one_energy_term_kxkyz(h, term, factor_spec, sum_spec, sum_total, write_xy=do_xy, term_xy_z=term_xy_z)
+         else
+            call get_one_energy_term_kxkyz(h, term, factor_spec, sum_spec, sum_total)
+         end if
+      end if
+
+   end subroutine project_energy_term
 
    !> Compute one GKE RHS energy term on the (vpa,mu,species) grid.
    !> Same as get_one_energy_term_kxkyz but the spatial integral is done in the
@@ -580,7 +667,7 @@ contains
       integer :: ikxkyz, iz, it, ia, ikx, iky
 
       term_vmu = 0.
-      energy_diag%spatial_integral1 = 0.
+      energy_diag%vmu_spatial_integral = 0.
       energy_diag%product_work = 0.
       energy_diag%vmu_work = 0.
 
@@ -612,20 +699,20 @@ contains
                ! the velocity weight wgts_mu = 2*bmag*wgts_mu_bare. Both give the same
                ! total H_p: 0.5*mode_fac*2*bmag (kxkyz, with the 0.5 from the +-ky
                ! convention) equals mode_fac*bmag (vmu).
-               energy_diag%spatial_integral1(iv, imu, is) = energy_diag%spatial_integral1(iv, imu, is) + mode_fac(iky) * bmag(ia, iz) * &
+               energy_diag%vmu_spatial_integral(iv, imu, is) = energy_diag%vmu_spatial_integral(iv, imu, is) + mode_fac(iky) * bmag(ia, iz) * &
                factor_spec(is) * energy_diag%vmu_work(iv, imu, ikxkyz) * dVolume(ia, ikx, iz) / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is))
             end do
          end do
       end do
 
-      energy_diag%spatial_integral1 = energy_diag%spatial_integral1 / volume_total
-      call sum_allreduce(energy_diag%spatial_integral1)
+      energy_diag%vmu_spatial_integral = energy_diag%vmu_spatial_integral / volume_total
+      call sum_allreduce(energy_diag%vmu_spatial_integral)
 
       if (proc0) then
          do is = 1, nspec
             do imu = 1, nmu
                do iv = 1, nvpa
-                  term_vmu(iv, imu, is) = real(energy_diag%spatial_integral1(iv, imu, is))
+                  term_vmu(iv, imu, is) = real(energy_diag%vmu_spatial_integral(iv, imu, is))
                end do
             end do
          end do
@@ -667,8 +754,8 @@ contains
    !>
    !> field_energy_kxkyz stores the per-mode value WITHOUT the dVolume weight;
    !> the scalar applies dVolume/volume_total (see the module header).
-   subroutine get_field_energy(phi, field_energy_sum, field_energy_kxkyz, write_vmu, field_energy_vmu, &
-                               write_energy_xy, field_energy_xy_z)
+   subroutine get_field_energy(phi, field_energy_sum, write_vmu, field_energy_vmu, &
+                               write_energy_xy, field_energy_xy_z, field_energy_kxkyz)
 
       use mp, only: proc0
       use arrays, only: denominator_fields
@@ -682,11 +769,11 @@ contains
       implicit none
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi
       real, intent(out) :: field_energy_sum
-      real, dimension(:, :, -nzgrid:, :, :), intent(out) :: field_energy_kxkyz
       logical, intent(in) :: write_vmu
       real, dimension(:, :, :), intent(out) :: field_energy_vmu
       logical, intent(in) :: write_energy_xy
       real, dimension(:, :, -nzgrid:, :), intent(out), optional :: field_energy_xy_z
+      real, dimension(:, :, -nzgrid:, :, :), intent(out), optional :: field_energy_kxkyz
 
       integer :: ikx, iky, iz, it, ia
       real :: tmp
@@ -695,7 +782,7 @@ contains
 
       ia = 1
       field_energy_sum = 0.
-      field_energy_kxkyz = 0.
+      if (present(field_energy_kxkyz)) field_energy_kxkyz = 0.
       if (write_vmu) field_energy_vmu = 0.
 
       do ikx = 1, nakx
@@ -707,7 +794,7 @@ contains
                   tmp = 0.5 * mode_fac(iky) &
                         * denominator_fields(iky, ikx, iz) &
                         * (abs(phi(iky, ikx, iz, it))**2)
-                  field_energy_kxkyz(iky, ikx, iz, it, 1) = tmp
+                  if (present(field_energy_kxkyz)) field_energy_kxkyz(iky, ikx, iz, it, 1) = tmp
                   field_energy_sum = field_energy_sum + tmp * dVolume(ia, ikx, iz)
                end do
             end do
@@ -816,17 +903,19 @@ contains
       !--------------------------------------------------------------------
       ! Zero all outputs
       !--------------------------------------------------------------------
-      energy_diag%particle_energy_kxkyz = 0.
-      energy_diag%dedt_proj_kxkyz = 0.
-      energy_diag%drive_kxkyz = 0.
-      energy_diag%coll_kxkyz = 0.
-      energy_diag%diss_vpa_kxkyz = 0.
-      energy_diag%diss_zed_kxkyz = 0.
-      energy_diag%diss_perp_kxkyz = 0.
-      energy_diag%nonlinearity_kxkyz = 0.
-      energy_diag%streaming_kxkyz = 0.
-      energy_diag%mirror_kxkyz = 0.
-      energy_diag%drifts_kxkyz = 0.
+      if (allocated(energy_diag%particle_energy_kxkyz)) then
+         energy_diag%particle_energy_kxkyz = 0.
+         energy_diag%dedt_proj_kxkyz = 0.
+         energy_diag%drive_kxkyz = 0.
+         energy_diag%coll_kxkyz = 0.
+         energy_diag%diss_vpa_kxkyz = 0.
+         energy_diag%diss_zed_kxkyz = 0.
+         energy_diag%diss_perp_kxkyz = 0.
+         energy_diag%nonlinearity_kxkyz = 0.
+         energy_diag%streaming_kxkyz = 0.
+         energy_diag%mirror_kxkyz = 0.
+         energy_diag%drifts_kxkyz = 0.
+      end if
       if (write_energy_xy) then
          energy_diag%field_energy_xy_z = 0.
          energy_diag%particle_energy_xy_z = 0.
@@ -890,10 +979,10 @@ contains
          ! Particle energy H_p(t_n) = 0.5 * <h* | h>
          !--------------------------------------------------------------------
          energy_diag%factor_spec = spec%dens * spec%temp
-         call get_one_energy_term_kxkyz(h, h, energy_diag%factor_spec, energy_diag%energy_spec, particle_energy, energy_diag%particle_energy_kxkyz)
+         call project_energy_term(h, h, energy_diag%factor_spec, energy_diag%energy_spec, particle_energy, energy_diag%particle_energy_kxkyz)
          particle_energy = 0.5 * particle_energy
          energy_diag%energy_spec = 0.5 * energy_diag%energy_spec
-         energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
+         if (allocated(energy_diag%particle_energy_kxkyz)) energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
 
          if (write_energy_vmu) then
             call get_one_energy_term_vmu(h, h, energy_diag%factor_spec, energy_diag%particle_energy_vmu)
@@ -927,12 +1016,20 @@ contains
 
          ! Field energy H_chi (electrostatic) and total energy H = H_p + H_chi
          if (write_energy_xy) then
-            call get_field_energy(phi, energy_diag%field_energy_sum, energy_diag%field_energy_kxkyz, &
-                                  write_energy_vmu, energy_diag%field_energy_vmu, &
-                                  write_energy_xy, energy_diag%field_energy_xy_z)
+            if (allocated(energy_diag%field_energy_kxkyz)) then
+               call get_field_energy(phi, energy_diag%field_energy_sum, write_energy_vmu, energy_diag%field_energy_vmu, &
+                                     write_energy_xy, energy_diag%field_energy_xy_z, energy_diag%field_energy_kxkyz)
+            else
+               call get_field_energy(phi, energy_diag%field_energy_sum, write_energy_vmu, energy_diag%field_energy_vmu, &
+                                     write_energy_xy, energy_diag%field_energy_xy_z)
+            end if
          else
-            call get_field_energy(phi, energy_diag%field_energy_sum, energy_diag%field_energy_kxkyz, &
-                                  write_energy_vmu, energy_diag%field_energy_vmu, .false.)
+            if (allocated(energy_diag%field_energy_kxkyz)) then
+               call get_field_energy(phi, energy_diag%field_energy_sum, write_energy_vmu, energy_diag%field_energy_vmu, &
+                                     .false., field_energy_kxkyz=energy_diag%field_energy_kxkyz)
+            else
+               call get_field_energy(phi, energy_diag%field_energy_sum, write_energy_vmu, energy_diag%field_energy_vmu, .false.)
+            end if
          end if
          total_energy = particle_energy + energy_diag%field_energy_sum
          energy_diag%particle_energy_sum = particle_energy
@@ -948,7 +1045,7 @@ contains
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
                                                              mod_bpar, g1, term='drive', time_it=.false.)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%drive_spec, drive_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%drive_spec, drive_sum, &
                                            energy_diag%drive_kxkyz, write_energy_xy, energy_diag%drive_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%drive_vmu)
          else
@@ -966,7 +1063,7 @@ contains
             g1 = 0.
             call advance_collisions_explicit(g, phi, mod_bpar, g1)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%coll_spec, coll_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%coll_spec, coll_sum, &
                                            energy_diag%coll_kxkyz, write_energy_xy, energy_diag%coll_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%coll_vmu)
          else
@@ -984,7 +1081,7 @@ contains
             g1 = 0.
             call advance_hyper_vpa(g, g1)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%diss_vpa_spec, diss_vpa_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%diss_vpa_spec, diss_vpa_sum, &
                                            energy_diag%diss_vpa_kxkyz, write_energy_xy, energy_diag%diss_vpa_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_vpa_vmu)
          else
@@ -1002,7 +1099,7 @@ contains
             g1 = 0.
             call advance_hyper_zed(g, g1)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%diss_zed_spec, diss_zed_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%diss_zed_spec, diss_zed_sum, &
                                            energy_diag%diss_zed_kxkyz, write_energy_xy, energy_diag%diss_zed_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_zed_vmu)
          else
@@ -1024,7 +1121,7 @@ contains
             call advance_hyper_dissipation(energy_diag%g_increment_work)
             g1 = (energy_diag%g_increment_work - energy_diag%g_work) / code_dt
             energy_diag%factor_spec = spec%dens * spec%temp
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_spec, diss_perp_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_spec, diss_perp_sum, &
                                            energy_diag%diss_perp_kxkyz, write_energy_xy, energy_diag%diss_perp_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_vmu)
          else
@@ -1042,7 +1139,7 @@ contains
             g1 = 0.
             call advance_ExB_nonlinearity(g, g1, restart_time_step, istep, phi, mod_bpar, adjust_time_step=.false.)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
                                            energy_diag%nonlinearity_kxkyz, write_energy_xy, energy_diag%nonlinearity_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%nonlinearity_vmu)
          else
@@ -1060,7 +1157,7 @@ contains
             g1 = 0.
             call advance_parallel_streaming_explicit(g, phi, mod_bpar, g1)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%streaming_spec, streaming_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%streaming_spec, streaming_sum, &
                                            energy_diag%streaming_kxkyz, write_energy_xy, energy_diag%streaming_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%streaming_vmu)
          else
@@ -1078,7 +1175,7 @@ contains
             g1 = 0.
             call advance_mirror_explicit(g, g1)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%mirror_spec, mirror_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%mirror_spec, mirror_sum, &
                                            energy_diag%mirror_kxkyz, write_energy_xy, energy_diag%mirror_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%mirror_vmu)
          else
@@ -1102,7 +1199,7 @@ contains
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
                                                              mod_bpar, g1, term='drift', time_it=.false.)
             g1 = g1 / code_dt
-            call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%drifts_spec, drifts_sum, &
+            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%drifts_spec, drifts_sum, &
                                            energy_diag%drifts_kxkyz, write_energy_xy, energy_diag%drifts_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%drifts_vmu)
          else
@@ -1127,9 +1224,11 @@ contains
                                       energy_diag%streaming_spec + energy_diag%mirror_spec + energy_diag%drifts_spec
 
          ! Per-mode dedt_projected = sum of per-mode term projections
-         energy_diag%dedt_proj_kxkyz = energy_diag%drive_kxkyz + energy_diag%coll_kxkyz + energy_diag%diss_vpa_kxkyz + &
-                                       energy_diag%diss_zed_kxkyz + energy_diag%diss_perp_kxkyz + energy_diag%nonlinearity_kxkyz + &
-                                       energy_diag%streaming_kxkyz + energy_diag%mirror_kxkyz + energy_diag%drifts_kxkyz
+         if (allocated(energy_diag%dedt_proj_kxkyz)) then
+            energy_diag%dedt_proj_kxkyz = energy_diag%drive_kxkyz + energy_diag%coll_kxkyz + energy_diag%diss_vpa_kxkyz + &
+                                          energy_diag%diss_zed_kxkyz + energy_diag%diss_perp_kxkyz + energy_diag%nonlinearity_kxkyz + &
+                                          energy_diag%streaming_kxkyz + energy_diag%mirror_kxkyz + energy_diag%drifts_kxkyz
+         end if
          ! The same identity is linear, so the real-space map of dH/dt is the
          ! sum of the term maps. No extra transforms are needed.
          if (write_energy_xy) then
@@ -1271,8 +1370,8 @@ contains
       if (allocated(energy_diag%field_energy_vmu)) deallocate (energy_diag%field_energy_vmu)
       if (allocated(energy_diag%field_energy_vmu_dummy)) deallocate (energy_diag%field_energy_vmu_dummy)
 
-      if (allocated(energy_diag%velocity_integral1)) deallocate (energy_diag%velocity_integral1)
-      if (allocated(energy_diag%spatial_integral1)) deallocate (energy_diag%spatial_integral1)
+      if (allocated(energy_diag%mode_velocity_integral)) deallocate (energy_diag%mode_velocity_integral)
+      if (allocated(energy_diag%vmu_spatial_integral)) deallocate (energy_diag%vmu_spatial_integral)
 
       if (allocated(energy_diag%energy_species_units)) deallocate (energy_diag%energy_species_units)
       if (allocated(energy_diag%energy_species_labels)) deallocate (energy_diag%energy_species_labels)

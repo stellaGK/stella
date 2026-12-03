@@ -18,7 +18,7 @@
 #   adiabatic_mbt   : linear, adiabatic electrons (field-line average / MBR)
 #   nonlinear       : nonlinear, adiabatic electrons (small box)
 #   xy              : box grid + write_energy_xy (term maps, double NetCDF)
-#   xy_single       : same as xy with energy_precision = 'single'
+#   mode_single_prec       : same as xy with energy_precision = 'single'
 #   per_species     : kinetic + write_energy_species on
 #   default_off     : write_energy off (diagnostic must be fully gated)
 #   exact_zero      : drive/drifts/streaming/mirror/hyper off (columns = 0)
@@ -51,7 +51,7 @@ CASES = [
     ('adiabatic_mbt',   'energy_adiabatic_mbt.in',    10, 1, True),
     ('nonlinear',       'energy_nonlinear.in',         8, 1, True),
     ('xy',              'energy_xy.in',               10, 2, True),
-    ('xy_single',       'energy_single.in',           10, 2, True),
+    ('mode_single_prec',       'energy_single.in',           10, 2, True),
     ('hyper',           'energy_hyper.in',            10, 2, True),
     ('hyper_salpha',    'energy_hyper_salpha.in',     10, 2, True),
 ]
@@ -62,6 +62,7 @@ SPECIAL_FILES = {
     'default_off': 'energy_default_off.in',
     'exact_zero':  'energy_exact_zero.in',
     'ascii_only':  'energy_ascii_only.in',
+    'xy_only':     'energy_xy_only.in',
 }
 
 # Cache of completed runs, shared across all tests
@@ -409,6 +410,24 @@ def test_ascii_only_path(stella_version):
     ds.close()
 
 
+def test_xy_only_without_kxkyz(stella_version):
+    """write_energy_xy on but kxkyz/vmu off -> only the real-space maps exist."""
+    res = run_case(SPECIAL_FILES['xy_only'], 'xy_only', stella_version)
+    assert res['energy'].exists(), '.energy file not produced.'
+    data = np.loadtxt(res['energy'], dtype='float', comments='#')
+    assert data.shape[1] == 18
+    ds = xr.open_dataset(res['nc'])
+    try:
+        xy_vars = [v for v in ds.variables if v.endswith('_xy_z')]
+        assert xy_vars, 'no real-space energy variables produced'
+        for v in xy_vars:
+            assert np.all(np.isfinite(ds[v].values)), f'non-finite values in {v}'
+        assert not any(v.endswith(('_kxkyz', '_vmu')) for v in ds.variables), \
+            'kxkyz/vmu energy variables should be absent when their switches are off'
+    finally:
+        ds.close()
+
+
 #-------------------------------------------------------------------------------
 def test_real_space_energy_density(result):
     """The unfolded real-space densities integrate back to the .energy columns.
@@ -417,7 +436,7 @@ def test_real_space_energy_density(result):
     1/(nx*ny); those factors are applied here, exactly as in the Fortran
     runtime check.
     """
-    if result['name'] not in ('xy', 'xy_single'):
+    if result['name'] not in ('xy', 'mode_single_prec'):
         pytest.skip('real-space energy output is only enabled in the xy cases')
 
     ds = xr.open_dataset(result['nc'])
@@ -479,7 +498,7 @@ def test_real_space_energy_terms(result):
     Each map is the local product Re[T(x,y) h*(x,y)] with the same velocity
     weights as the kxkyz array; it is NOT the IFFT of the per-mode array.
     """
-    if result['name'] not in ('xy', 'xy_single'):
+    if result['name'] not in ('xy', 'mode_single_prec'):
         pytest.skip('real-space term maps are only enabled in the xy cases')
 
     ds = xr.open_dataset(result['nc'])
@@ -523,7 +542,7 @@ def test_energy_precision(stella_version):
     """energy_precision selects the on-disk dtype, halves the file size and does
     not change the computed .energy columns."""
     double = run_case('energy_xy.in', 'xy', stella_version)
-    single = run_case('energy_single.in', 'xy_single', stella_version)
+    single = run_case('energy_single.in', 'mode_single_prec', stella_version)
 
     dsd = xr.open_dataset(double['nc'])
     dss = xr.open_dataset(single['nc'])

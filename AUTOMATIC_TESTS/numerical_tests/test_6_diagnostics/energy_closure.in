@@ -135,6 +135,9 @@
 &numerical_algorithms
   explicit_algorithm = 'rk2'
   fully_explicit = .true.
+  stream_implicit = .false.
+  mirror_implicit = .false.
+  drifts_implicit = .false.
 /
 
 &debug_flags
@@ -146,5 +149,7 @@
 !===============================================================================
 
 &dissipation_and_collisions_options
+  include_collisions = .false.
+  collisions_implicit = .false.
   hyper_dissipation = .true.
 /
