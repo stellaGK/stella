@@ -261,7 +261,7 @@ contains
             ! It needs the conservative vpa weights for its own integrals, but it
             ! does not re-solve the fields or convert <gnew> in place.
             call set_vpa_weights(.true.)
-            call get_free_energy(gnew, phi, bpar, istep, energy_unit, write_energy_vmu, &
+            call get_free_energy(gnew, phi, apar, bpar, istep, energy_unit, write_energy_vmu, &
                                  write_energy_xy .and. write_to_netcdf_file)
             call set_vpa_weights(.false.)
          end if

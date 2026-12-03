@@ -741,7 +741,7 @@ contains
    !>   istep        - current time step (for the ExB nonlinearity restart flag)
    !>   energy_unit  - ascii unit number for the combined .energy file
    !>   write_energy_vmu - if .true., also compute the vmu-representation terms
-   subroutine get_free_energy(g_in, phi_in, bpar_in, istep, energy_unit, write_energy_vmu, write_energy_xy)
+   subroutine get_free_energy(g_in, phi_in, apar_in, bpar_in, istep, energy_unit, write_energy_vmu, write_energy_xy)
 
       use file_utils, only: flush_output_file
       use mp, only: proc0, sum_allreduce
@@ -764,7 +764,7 @@ contains
       use dissipation_and_collisions, only: advance_collisions_explicit, include_collisions, hyper_dissipation
       use parameters_physics, only: include_mirror
       use parameters_physics, only: include_parallel_streaming
-      use parameters_physics, only: include_drive
+      use parameters_physics, only: include_drive, include_apar
       use parameters_physics, only: xdriftknob, ydriftknob
       use job_manage, only: time_message
       use timers, only: time_energy_terms
@@ -774,6 +774,7 @@ contains
 
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g_in
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi_in
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: apar_in
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: bpar_in
 
       integer, intent(in) :: istep
@@ -872,6 +873,8 @@ contains
       ! simulation arrays (gnew, phi, bpar) or the time-advance scratch.
       energy_diag%g_work = g_in
       energy_diag%phi_work = phi_in
+      energy_diag%apar_work = 0.
+      if (include_apar) energy_diag%apar_work = apar_in
       energy_diag%bpar_work = bpar_in
       energy_diag%h_work = energy_diag%g_work
       call g_to_h(energy_diag%h_work, energy_diag%phi_work, energy_diag%bpar_work, fphi)
