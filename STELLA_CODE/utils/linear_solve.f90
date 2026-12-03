@@ -113,24 +113,29 @@ contains
       integer, dimension(:), intent(in) :: idx
       real, dimension(:), intent(in out) :: b
 
-      integer :: i, n, ii, ll
+      integer :: i, j, n, ll
       real :: summ
 
+    !! Solve L.U.x = P.b, where lu holds L (below the diagonal, with a unit diagonal)
+    !! and U (on and above the diagonal) of lu_decomposition. The loops run down the
+    !! columns of lu, which are contiguous in memory, instead of along its rows.
+
       n = size(lu, 1)
-      ii = 0
+      ! Apply the row interchanges of the pivoting, in the same order as lu_decomposition
       do i = 1, n
          ll = idx(i)
          summ = b(ll)
          b(ll) = b(i)
-         if (ii /= 0) then
-            summ = summ - dot_product(lu(i, ii:i - 1), b(ii:i - 1))
-         else if (summ /= 0.0) then
-            ii = i
-         end if
          b(i) = summ
       end do
-      do i = n, 1, -1
-         b(i) = (b(i) - dot_product(lu(i, i + 1:n), b(i + 1:n))) / lu(i, i)
+      ! Forward substitution with L
+      do j = 1, n - 1
+         if (b(j) /= 0.0) b(j + 1:n) = b(j + 1:n) - lu(j + 1:n, j) * b(j)
+      end do
+      ! Back substitution with U
+      do j = n, 1, -1
+         b(j) = b(j) / lu(j, j)
+         b(1:j - 1) = b(1:j - 1) - lu(1:j - 1, j) * b(j)
       end do
 
    end subroutine lu_back_substitution_real
@@ -143,27 +148,29 @@ contains
       integer, dimension(:), intent(in) :: idx
       complex, dimension(:), intent(in out) :: b
 
-      integer :: i, n, ii, ll
+      integer :: i, j, n, ll
       complex :: summ
 
-    !! The dot products we use below automatically take the complex conjugate of its
-    !! first argument, which we do not want here. Hence the use of conjg to undo this
+    !! Solve L.U.x = P.b, where lu holds L (below the diagonal, with a unit diagonal)
+    !! and U (on and above the diagonal) of lu_decomposition. The loops run down the
+    !! columns of lu, which are contiguous in memory, instead of along its rows.
 
       n = size(lu, 1)
-      ii = 0
+      ! Apply the row interchanges of the pivoting, in the same order as lu_decomposition
       do i = 1, n
          ll = idx(i)
          summ = b(ll)
          b(ll) = b(i)
-         if (ii /= 0) then
-            summ = summ - dot_product(lu(i, ii:i - 1), b(ii:i - 1))
-         else if (summ /= 0.0) then
-            ii = i
-         end if
          b(i) = summ
       end do
-      do i = n, 1, -1
-         b(i) = (b(i) - dot_product(lu(i, i + 1:n), b(i + 1:n))) / lu(i, i)
+      ! Forward substitution with L
+      do j = 1, n - 1
+         if (b(j) /= 0.0) b(j + 1:n) = b(j + 1:n) - lu(j + 1:n, j) * b(j)
+      end do
+      ! Back substitution with U
+      do j = n, 1, -1
+         b(j) = b(j) / lu(j, j)
+         b(1:j - 1) = b(1:j - 1) - lu(1:j - 1, j) * b(j)
       end do
 
    end subroutine lu_back_substitution_real_complex
@@ -176,27 +183,29 @@ contains
       integer, dimension(:), intent(in) :: idx
       complex, dimension(:), intent(in out) :: b
 
-      integer :: i, n, ii, ll
+      integer :: i, j, n, ll
       complex :: summ
 
-    !! The dot products we use below automatically take the complex conjugate of its
-    !! first argument, which we do not want here. Hence the use of conjg to undo this
+    !! Solve L.U.x = P.b, where lu holds L (below the diagonal, with a unit diagonal)
+    !! and U (on and above the diagonal) of lu_decomposition. The loops run down the
+    !! columns of lu, which are contiguous in memory, instead of along its rows.
 
       n = size(lu, 1)
-      ii = 0
+      ! Apply the row interchanges of the pivoting, in the same order as lu_decomposition
       do i = 1, n
          ll = idx(i)
          summ = b(ll)
          b(ll) = b(i)
-         if (ii /= 0) then
-            summ = summ - dot_product(conjg(lu(i, ii:i - 1)), b(ii:i - 1))
-         else if (summ /= 0.0) then
-            ii = i
-         end if
          b(i) = summ
       end do
-      do i = n, 1, -1
-         b(i) = (b(i) - dot_product(conjg(lu(i, i + 1:n)), b(i + 1:n))) / lu(i, i)
+      ! Forward substitution with L
+      do j = 1, n - 1
+         if (b(j) /= 0.0) b(j + 1:n) = b(j + 1:n) - lu(j + 1:n, j) * b(j)
+      end do
+      ! Back substitution with U
+      do j = n, 1, -1
+         b(j) = b(j) / lu(j, j)
+         b(1:j - 1) = b(1:j - 1) - lu(1:j - 1, j) * b(j)
       end do
 
    end subroutine lu_back_substitution_complex
