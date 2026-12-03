@@ -478,10 +478,12 @@ contains
                         theta0_max_temp = 0.0
                         dtheta0 = 0.0
                      end if
-                     theta0(j, :) = (/(theta0_min + dtheta0 * real(i), i=0, nakx - 1)/)
+                     theta0(j, :) = (/(theta0_min_temp + dtheta0 * real(i), i=0, nakx - 1)/)
                   end do
                   
                ! Construct the theta0 array for negative global magnetic shear (link theta0_max to akx_min)
+               ! Since tfac < 0, theta0_min_temp = akx_min / (tfac * aky) is the largest ballooning
+               ! angle and dtheta0 < 0, so theta0 = akx / (tfac * aky) for every kx, as for shat > 0
                else
                   do j = 1, naky
                      if (abs(aky(j)) > zero) then
@@ -493,7 +495,7 @@ contains
                         theta0_max_temp = 0.0
                         dtheta0 = 0.0
                      end if
-                     theta0(j, :) = (/(theta0_min + dtheta0 * real(i), i=nakx - 1, 0, -1)/)
+                     theta0(j, :) = (/(theta0_min_temp + dtheta0 * real(i), i=0, nakx - 1)/)
                   end do
                end if
                

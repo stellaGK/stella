@@ -910,29 +910,62 @@ contains
       use parallelisation_layouts, only: iky_idx, ikx_idx, iz_idx, is_idx
       use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac
       use grids_velocity, only: nvpa, nmu
+      use grids_velocity, only: vpa, vperp2
       use grids_kxky, only: akx
       use namelist_initialise_distribution_function, only: read_namelist_initialise_distribution_rh
 
       implicit none
 
       integer :: ikxkyz, iky, ikx, iz, is, ia
-      
+
       ! Read the following variables from the input file
       real :: imfac, refac
       real :: kxmax, kxmin
-      
+      real :: den0, upar0, temp0
+
+      ! Velocity-space shape of the seed, and the Maxwellian weight F0
+      real, dimension(:, :), allocatable :: gshape
+      real, dimension(:, :), allocatable :: maxwellian
+
       !-------------------------------------------------------------------------
-      
+
       ! Read <initialise_distribution_rh> namelist
-      if (proc0) call read_namelist_initialise_distribution_rh(kxmin, kxmax, imfac, refac)
-      
+      if (proc0) call read_namelist_initialise_distribution_rh(kxmin, kxmax, imfac, refac, &
+                                                               den0, upar0, temp0)
+
       ! Broadcast to all processors
       call broadcast(refac)
       call broadcast(imfac)
       call broadcast(kxmax)
       call broadcast(kxmin)
+      call broadcast(den0)
+      call broadcast(upar0)
+      call broadcast(temp0)
 
-      ! initialise g to be a Maxwellian with a constant density perturbation
+      allocate (gshape(nvpa, nmu))
+      allocate (maxwellian(nvpa, nmu))
+
+      ! Initialise g to be a Maxwellian carrying density, parallel-flow and
+      ! temperature perturbations:
+      !
+      !   g = Z * phiinit * kperp2/2 * (refac + i*imfac)
+      !       * [ den0*M_den + upar0*M_upar + temp0*M_temp ] * F0
+      !
+      ! with the orthogonal Hermite/Laguerre pieces
+      !
+      !   M_den  = 1
+      !   M_upar = 2 * vpa
+      !   M_temp = vpa^2 + vperp2 - 3/2 = (vpa^2 - 1/2) + (vperp2 - 1)
+      !
+      ! so M_temp is the isotropic sum of the tpar and tperp pieces used in
+      ! <initialise_distribution_kpar>. Because of the common prefactor, den0, upar0
+      ! and temp0 are relative amplitudes of the perturbed moments, not the moments
+      ! themselves: delta n : delta upar/vth : delta T/T = den0 : upar0 : temp0.
+      ! Unlike the 'maxwellian' and 'fourierblob' seeds, the flow piece carries no
+      ! factor of i: the seed is zonal and even in kx, so real coefficients are
+      ! needed for the reality condition g(-kx) = conjg(g(kx)) to hold.
+      ! den0 = 1, upar0 = temp0 = 0, refac = 1, imfac = 0 recovers the original
+      ! pure-density RH seed.
 
       gvmu = 0.
 
@@ -946,10 +979,20 @@ contains
          is = is_idx(kxkyz_lo, ikxkyz)
 
          if (abs(akx(ikx)) < kxmax .and. abs(akx(ikx)) > kxmin) then
+
+            maxwellian = spread(maxwell_vpa(:, is), 2, nmu) &
+                         * spread(maxwell_mu(ia, iz, :, is), 1, nvpa) * maxwell_fac(is)
+
+            gshape = den0 &
+                     + 2.0 * spread(vpa, 2, nmu) * upar0 &
+                     + (spread(vpa**2, 2, nmu) + spread(vperp2(ia, iz, :), 1, nvpa) - 1.5) * temp0
+
             gvmu(:, :, ikxkyz) = spec(is)%z * 0.5 * phiinit * kperp2(iky, ikx, ia, iz) &
-                                 * spread(maxwell_vpa(:, is), 2, nmu) * spread(maxwell_mu(ia, iz, :, is), 1, nvpa) * maxwell_fac(is)
+                                 * cmplx(refac, imfac) * gshape * maxwellian
          end if
       end do
+
+      deallocate (gshape, maxwellian)
 
    end subroutine initialise_distribution_rh
 

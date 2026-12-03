@@ -359,6 +359,9 @@
   kxmin = 0.0
   imfac = 0.0
   refac = 1.0
+  den0 = 1.0
+  upar0 = 0.0
+  temp0 = 0.0
 /
 
 &restart_options
