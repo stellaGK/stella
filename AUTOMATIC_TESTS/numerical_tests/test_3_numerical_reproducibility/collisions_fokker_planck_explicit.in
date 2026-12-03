@@ -1,11 +1,12 @@
  
-! Numerical reproducibility test (test 3): explicit Fokker-Planck collisions (test particle operator).
+! Numerical reproducibility test (test 3): explicit Landau collisions (test particle operator).
 ! Identical to es_nonlinear.in except for:
 !     &dissipation_and_collisions_options: include_collisions = .true.
 !     &dissipation_and_collisions_options: vnew_ref = 0.01
-!     &dissipation_and_collisions_options: collision_model = 'fokker-planck'
+!     &dissipation_and_collisions_options: collision_model = 'landau'
 !     &dissipation_and_collisions_options: collisions_implicit = .false.
-!     &collisions_fokker_planck: nvel_local = 64
+!     &collisions_landau: include_unlike_species_collisions = .false.
+!     &collisions_landau_developers: use_explicit_algorithm = .true.
 
 !===============================================================================
 !                               Magnetic Geometry                               
@@ -48,7 +49,7 @@
   hyper_dissipation = .true.
   include_collisions = .true.
   vnew_ref = 0.01
-  collision_model = 'fokker-planck'
+  collision_model = 'landau'
   collisions_implicit = .false.
 /
 
@@ -102,8 +103,12 @@
   nvgrid = 4
 /
 
-&collisions_fokker_planck
-  nvel_local = 64
+&collisions_landau
+  include_unlike_species_collisions = .false.
+/
+
+&collisions_landau_developers
+  use_explicit_algorithm = .true.
 /
 
 !===============================================================================

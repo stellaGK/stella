@@ -1,6 +1,6 @@
  
-! Numerical reproducibility test (test 3): the drift-kinetic (cfac = 0) Fokker-Planck operator with the field-particle
-! part, for a single kinetic species with adiabatic electrons (field-line-average-term). With cfac = 0 the classical
+! Numerical reproducibility test (test 3): the drift-kinetic (include_flr_terms = .false.) Landau operator with the field-particle
+! part, for a single kinetic species with adiabatic electrons (field-line-average-term). With include_flr_terms = .false. the classical
 ! diffusion of the test-particle part and the J1 (perpendicular momentum) terms of the field-particle part are removed,
 ! while J0 is kept on the parallel momentum and energy terms.
 ! Identical to es_nonlinear.in except for:
@@ -8,9 +8,9 @@
 !     &adiabatic_electron_response: adiabatic_option = 'field-line-average-term'
 !     &dissipation_and_collisions_options: include_collisions = .true.
 !     &dissipation_and_collisions_options: vnew_ref = 0.01
-!     &dissipation_and_collisions_options: collision_model = 'fokker-planck'
+!     &dissipation_and_collisions_options: collision_model = 'landau'
 !     &dissipation_and_collisions_options: collisions_implicit = .true.
-!     &collisions_fokker_planck: nvel_local = 64, fieldpart = .true., cfac = 0.0
+!     &collisions_landau: field_part_model = 'hirshman-sigmar', include_flr_terms = .false.
 
 !===============================================================================
 !                               Magnetic Geometry                               
@@ -53,14 +53,13 @@
   hyper_dissipation = .true.
   include_collisions = .true.
   vnew_ref = 0.01
-  collision_model = 'fokker-planck'
+  collision_model = 'landau'
   collisions_implicit = .true.
 /
 
-&collisions_fokker_planck
-  nvel_local = 64
-  fieldpart = .true.
-  cfac = 0.0
+&collisions_landau
+  field_part_model = 'hirshman-sigmar'
+  include_flr_terms = .false.
 /
 
 !===============================================================================

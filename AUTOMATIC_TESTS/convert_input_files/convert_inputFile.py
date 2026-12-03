@@ -844,6 +844,12 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     #                                   Dissipation                                  
     #===============================================================================
     
+    # The options of the Fokker-Planck operator were renamed in Nov 2026, see rename_fokker_planck_options(),
+    # and then the operator became the Landau operator, see rename_landau_options()
+    if downgrade: input_parameters = rename_landau_options(input_parameters, downgrade=True)
+    if downgrade: input_parameters = rename_fokker_planck_options(input_parameters, downgrade=True)
+    if downgrade: input_parameters = rename_dissipation_options(input_parameters, downgrade=True)
+    
     renamed_variables = { 
         #------------------- dissipation --> dissipation ------------------
         'dissipation:include_collisions:False'      : 'dissipation_and_collisions_options:include_collisions:False',
@@ -1107,11 +1113,19 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
 
         # Remove variables which are no longer read by stella, since stella aborts on unknown variables
         removed_variables = ['multibox_parameters:comm_at_init', 'numerical_algorithms:maxwellian_normalization',
-            'debug_flags:ffs_solve_debug', 'debug_flags:fs_solve_debug', 'collisions_fokker_planck:cfac2']
+            'debug_flags:ffs_solve_debug', 'debug_flags:fs_solve_debug', 'collisions_fokker_planck:cfac2',
+            'collisions_fokker_planck:nvel_local']
         for namelist_variable in removed_variables:
             namelist, variable = namelist_variable.split(':')
             if namelist in input_parameters.keys():
                 input_parameters[namelist].pop(variable, None)
+
+        # The options of the Fokker-Planck operator were renamed in Nov 2026, and it became the Landau operator
+        input_parameters = rename_fokker_planck_options(input_parameters)
+        input_parameters = rename_landau_options(input_parameters)
+
+        # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
+        input_parameters = rename_dissipation_options(input_parameters)
 
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
@@ -1129,6 +1143,199 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     path_new_input_file = str(path_input_file).replace('.in', '_updated.in')
     if downgrade: path_new_input_file = str(path_input_file).replace('.in', '_downgraded.in')
     write_dictionaryToNamelist(path_new_input_file, input_parameters, downgrade) 
+    return input_parameters
+
+#--------------------------------------------------------------
+# In Nov 2026 the options of the Fokker-Planck operator were renamed, and those meant for tests of the operator moved to
+# <collisions_fokker_planck_developers>. Each old name in <collisions_fokker_planck> becomes (namelist, new name, function
+# of the old value); stella still reads the old names, but the new ones are clearer. With <downgrade>, go back.
+fokker_planck_options = {
+    'fieldpart'                  : ('collisions_fokker_planck', 'include_field_particle_part', lambda x: x),
+    'exact_conservation'         : ('collisions_fokker_planck_developers', 'exact_conservation', lambda x: x),
+    'testpart'                   : ('collisions_fokker_planck_developers', 'include_test_particle_part', lambda x: x),
+    'lmax'                       : ('collisions_fokker_planck_developers', 'field_particle_lmax', lambda x: int(x)),
+    'jmax'                       : ('collisions_fokker_planck_developers', 'field_particle_jmax', lambda x: int(x)),
+    'intraspec'                  : ('collisions_fokker_planck', 'include_like_species_collisions', lambda x: x),
+    'interspec'                  : ('collisions_fokker_planck', 'include_unlike_species_collisions', lambda x: x),
+    'iiknob'                     : ('collisions_fokker_planck', 'scale_nu_ii', lambda x: x),
+    'ieknob'                     : ('collisions_fokker_planck', 'scale_nu_ie', lambda x: x),
+    'eeknob'                     : ('collisions_fokker_planck', 'scale_nu_ee', lambda x: x),
+    'eiknob'                     : ('collisions_fokker_planck', 'scale_nu_ei', lambda x: x),
+    'deflknob'                   : ('collisions_fokker_planck_developers', 'include_pitch_angle_scattering', lambda x: x != 0),
+    'eideflknob'                 : ('collisions_fokker_planck_developers', 'spitzer_scale_pitch_angle_scattering_ei', lambda x: x),
+    'eiediffknob'                : ('collisions_fokker_planck_developers', 'spitzer_scale_energy_diffusion_ei', lambda x: x),
+    'vpa_operator'               : ('collisions_fokker_planck_developers', 'include_vpa_derivatives', lambda x: x),
+    'mu_operator'                : ('collisions_fokker_planck_developers', 'include_mu_derivatives', lambda x: x),
+    'no_j1l1'                    : ('collisions_fokker_planck_developers', 'include_j1_l1_term', lambda x: not x),
+    'no_j1l2'                    : ('collisions_fokker_planck_developers', 'include_j1_l2_term', lambda x: not x),
+    'no_j0l2'                    : ('collisions_fokker_planck_developers', 'include_j0_l2_term', lambda x: not x),
+    'eimassr_approx'             : ('collisions_fokker_planck_developers', 'mass_ratio_approximation_ei', lambda x: x),
+    'density_conservation'       : ('collisions_fokker_planck_developers', 'conservative_test_particle_density', lambda x: x),
+    'density_conservation_field' : ('collisions_fokker_planck_developers', 'exact_field_particle_density', lambda x: x),
+    'density_conservation_tp'    : ('collisions_fokker_planck_developers', 'field_particle_density_from_test_particle', lambda x: x),
+    'spitzer_problem'            : ('collisions_fokker_planck_developers', 'spitzer_problem', lambda x: x),
+    'i1fac'                      : ('collisions_fokker_planck_developers', 'spitzer_scale_epar', lambda x: x),
+    'i2fac'                      : ('collisions_fokker_planck_developers', 'spitzer_scale_grad_t', lambda x: x),
+}
+fokker_planck_options_downgrade = {
+    'include_field_particle_part'               : ('fieldpart', lambda x: x),
+    'exact_conservation'                        : ('exact_conservation', lambda x: x),
+    'include_test_particle_part'                : ('testpart', lambda x: x),
+    'field_particle_lmax'                       : ('lmax', lambda x: x),
+    'field_particle_jmax'                       : ('jmax', lambda x: x),
+    'include_like_species_collisions'           : ('intraspec', lambda x: x),
+    'include_unlike_species_collisions'         : ('interspec', lambda x: x),
+    'scale_nu_ii'                               : ('iiknob', lambda x: x),
+    'scale_nu_ie'                               : ('ieknob', lambda x: x),
+    'scale_nu_ee'                               : ('eeknob', lambda x: x),
+    'scale_nu_ei'                               : ('eiknob', lambda x: x),
+    'include_pitch_angle_scattering'            : ('deflknob', lambda x: 1.0 if x else 0.0),
+    'spitzer_scale_pitch_angle_scattering_ei'   : ('eideflknob', lambda x: x),
+    'spitzer_scale_energy_diffusion_ei'         : ('eiediffknob', lambda x: x),
+    'include_vpa_derivatives'                   : ('vpa_operator', lambda x: x),
+    'include_mu_derivatives'                    : ('mu_operator', lambda x: x),
+    'include_j1_l1_term'                        : ('no_j1l1', lambda x: not x),
+    'include_j1_l2_term'                        : ('no_j1l2', lambda x: not x),
+    'include_j0_l2_term'                        : ('no_j0l2', lambda x: not x),
+    'mass_ratio_approximation_ei'               : ('eimassr_approx', lambda x: x),
+    'conservative_test_particle_density'        : ('density_conservation', lambda x: x),
+    'exact_field_particle_density'              : ('density_conservation_field', lambda x: x),
+    'field_particle_density_from_test_particle' : ('density_conservation_tp', lambda x: x),
+    'spitzer_problem'                           : ('spitzer_problem', lambda x: x),
+    'spitzer_scale_epar'                        : ('i1fac', lambda x: x),
+    'spitzer_scale_grad_t'                      : ('i2fac', lambda x: x),
+}
+
+def uses_fokker_planck_operator(input_parameters):
+    '''Whether the collisions are on and use the Fokker-Planck operator (stella accepts the model in any case and with an underscore).'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    model = str(collisions.get('collision_model', '')).lower().replace('_', '-')
+    return model == 'fokker-planck' and collisions.get('include_collisions', False) == True
+
+# In Nov 2026 the options of the hyper-dissipation and of the Dougherty operator were renamed: (namelist, old name, new name)
+dissipation_options = [
+    ('hyper_dissipation', 'd_hyper', 'd_perp'),
+    ('hyper_dissipation', 'hyp_zed', 'include_zed_hyper_dissipation'),
+    ('hyper_dissipation', 'hyp_vpa', 'include_vpa_hyper_dissipation'),
+    ('collisions_dougherty', 'vpa_operator', 'include_vpa_operator'),
+    ('collisions_dougherty', 'mu_operator', 'include_mu_operator'),
+]
+
+def rename_dissipation_options(input_parameters, downgrade=False):
+    '''Rename the options of <dissipation_options>; with <downgrade>, go back to the old names (stella before Nov 2026
+    has no include_perpendicular_hyper_dissipation, so it is left out, which keeps the perpendicular term).'''
+    for namelist, old_name, new_name in dissipation_options:
+        options = input_parameters.get(namelist, {})
+        if downgrade: old_name, new_name = new_name, old_name
+        if old_name in options: options[new_name] = options.pop(old_name)
+    if downgrade and input_parameters.get('hyper_dissipation', {}).pop('include_perpendicular_hyper_dissipation', True) == False:
+        print('Warning: include_perpendicular_hyper_dissipation = .false. does not exist before Nov 2026; set d_hyper = 0 instead.')
+        input_parameters['hyper_dissipation']['d_hyper'] = 0.0
+    return input_parameters
+
+def rename_fokker_planck_options(input_parameters, downgrade=False):
+
+    # Go back to the old names in <collisions_fokker_planck>: cfac and nuxfac combine a switch and a scale factor
+    if downgrade:
+        new = dict(input_parameters.get('collisions_fokker_planck', {}))
+        new.update(input_parameters.get('collisions_fokker_planck_developers', {}))
+        if not new and not uses_fokker_planck_operator(input_parameters): return input_parameters
+        old = input_parameters.setdefault('collisions_fokker_planck', {})
+        input_parameters.pop('collisions_fokker_planck_developers', None)
+        if uses_fokker_planck_operator(input_parameters):
+            # The explicit algorithm is chosen with collisions_implicit = .false. in the old stella
+            if new.get('use_explicit_algorithm', False) == True:
+                input_parameters['dissipation_and_collisions_options']['collisions_implicit'] = False
+            # The field-particle part is on by default since Nov 2026 (with implicit collisions), and was off before
+            elif 'include_field_particle_part' not in new:
+                old['fieldpart'] = True
+        for new_name, (old_name, function) in fokker_planck_options_downgrade.items():
+            if new_name in new: old.pop(new_name, None); old[old_name] = function(new[new_name])
+        for switch, scale, old_name in [('include_flr_terms', 'scale_flr_terms', 'cfac'),
+                ('include_mixed_derivative_terms', 'scale_mixed_derivative_terms', 'nuxfac')]:
+            if switch in new or scale in new:
+                old.pop(switch, None); old.pop(scale, None)
+                old[old_name] = float(new.get(scale, 1.0)) if new.get(switch, True) else 0.0
+        for name in ['use_explicit_algorithm', 'exact_conservation_algorithm']: old.pop(name, None)
+        return input_parameters
+
+    if 'collisions_fokker_planck' not in input_parameters.keys() and not uses_fokker_planck_operator(input_parameters):
+        return input_parameters
+    options = input_parameters.setdefault('collisions_fokker_planck', {})
+    developers = input_parameters.get('collisions_fokker_planck_developers', {})
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    namelists = {'collisions_fokker_planck': options, 'collisions_fokker_planck_developers': developers}
+
+    # Before Nov 2026 the field-particle part was off by default; keep it off in an input that used the default
+    if uses_fokker_planck_operator(input_parameters):
+        if 'fieldpart' not in options and 'include_field_particle_part' not in options:
+            options['include_field_particle_part'] = False
+            print("Note: field_part_model = 'none' is added to keep the old default of the Fokker-Planck operator; "
+                  "the new default ('hirshman-sigmar') conserves momentum and energy.")
+        # The explicit Fokker-Planck algorithm is now a developer option; it only ever had the collisions between
+        # particles of the same species, and stella now stops with several species unless the others are switched off
+        if collisions.get('collisions_implicit', True) == False:
+            developers['use_explicit_algorithm'] = True
+            options.pop('interspec', None)
+            options['include_unlike_species_collisions'] = False
+
+    # exact_conservation_tp was the exact conservation on the Gauss-Laguerre grid; both are now exact_conservation
+    if 'exact_conservation_tp' in options:
+        options['exact_conservation'] = options.get('exact_conservation', False) or options.pop('exact_conservation_tp')
+
+    # Rename the options
+    for old_name, (namelist, new_name, function) in fokker_planck_options.items():
+        if old_name not in options.keys(): continue
+        namelists[namelist][new_name] = function(options.pop(old_name))
+
+    # cfac and nuxfac: 0 switches the terms off, other values are scale factors
+    for old_name, switch, scale in [('cfac', ('collisions_fokker_planck', 'include_flr_terms'),
+                ('collisions_fokker_planck', 'scale_flr_terms')),
+            ('nuxfac', ('collisions_fokker_planck_developers', 'include_mixed_derivative_terms'),
+                ('collisions_fokker_planck_developers', 'scale_mixed_derivative_terms'))]:
+        if old_name not in options.keys(): continue
+        value = float(options.pop(old_name))
+        if value == 0: namelists[switch[0]][switch[1]] = False
+        elif value != 1: namelists[scale[0]][scale[1]] = value
+
+    # advfield_coll = .false. has been removed from stella
+    if options.pop('advfield_coll', True) == False:
+        print('Warning: advfield_coll = .false. has been removed from stella; it is left out of the converted input file.')
+
+    if developers: input_parameters['collisions_fokker_planck_developers'] = developers
+    return input_parameters
+
+#--------------------------------------------------------------
+# In Nov 2026 the Fokker-Planck operator became the Landau operator: (old namelist, new namelist)
+landau_namelists = [('collisions_fokker_planck', 'collisions_landau'),
+    ('collisions_fokker_planck_developers', 'collisions_landau_developers')]
+
+def rename_landau_options(input_parameters, downgrade=False):
+    '''Rename collision_model = 'fokker-planck' to 'landau', the namelists <landau_namelists>, and
+    include_field_particle_part to field_part_model; with <downgrade>, go back to the old names.'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    model = str(collisions.get('collision_model', '')).lower().replace('_', '-')
+    if downgrade:
+        if model == 'landau': collisions['collision_model'] = 'fokker-planck'
+        for old_namelist, new_namelist in landau_namelists:
+            if new_namelist in input_parameters:
+                input_parameters.setdefault(old_namelist, {}).update(input_parameters.pop(new_namelist))
+        options = input_parameters.get('collisions_fokker_planck', {})
+        if 'field_part_model' in options:
+            field_part_model = str(options.pop('field_part_model')).lower().replace('_', '-')
+            options['include_field_particle_part'] = field_part_model == 'hirshman-sigmar'
+        return input_parameters
+    if model == 'fokker-planck': collisions['collision_model'] = 'landau'
+    for old_namelist, new_namelist in landau_namelists:
+        if old_namelist in input_parameters:
+            input_parameters.setdefault(new_namelist, {}).update(input_parameters.pop(old_namelist))
+    options = input_parameters.get('collisions_landau', {})
+    if 'include_field_particle_part' in options:
+        options['field_part_model'] = 'hirshman-sigmar' if options.pop('include_field_particle_part') else 'none'
+    # exact_field_particle_density is no longer used: stella always removes the density moment of the l = 0 terms
+    if input_parameters.get('collisions_landau_developers', {}).pop('exact_field_particle_density', False):
+        print('Note: exact_field_particle_density is no longer used (stella always removes the density moment of the '
+              'energy-exchange terms); it is left out of the converted input file.')
     return input_parameters
 
 #--------------------------------------------------------------
@@ -1202,7 +1409,7 @@ def write_dictionaryToNamelist(path, dictionary, downgrade, indent="  ", sort_kn
         '&Ion, electron and impurity species', 'species_options', 'adiabatic_electron_response', 'adiabatic_ion_response', 'species_parameters_1', 'species_parameters_2', 'species_parameters_3', 'species_parameters_4', 'species_parameters_5', 'euterpe_parameters', 
         '&Discretized (kx,ky,z,mu,vpa) grid', 'kxky_grid_option', 'kxky_grid_range', 'kxky_grid_box', 'z_grid', 'z_boundary_condition', 'velocity_grids',
         '&Numerics', 'time_trace_options', 'time_step', 'numerical_algorithms', 'numerical_upwinding_for_derivatives', 
-        '&Dissipation', 'dissipation_and_collisions_options', 'hyper_dissipation', 'collisions_dougherty', 'collisions_fokker_planck',
+        '&Dissipation', 'dissipation_and_collisions_options', 'hyper_dissipation', 'collisions_dougherty', 'collisions_fokker_planck', 'collisions_landau', 'collisions_landau_developers',
         '&Neoclassics', 'neoclassical_input', 'sfincs_input', 
         '&Radial variation', 'multibox_parameters', 'sources', 'flow_shear', 
         '&Parallelisation', 'parallelisation', 

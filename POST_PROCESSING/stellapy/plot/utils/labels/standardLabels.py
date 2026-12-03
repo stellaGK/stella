@@ -124,6 +124,7 @@ standardLabels = {
         "tri"           : "$\\delta$",
         "cfl_cushion"   : "CFL cushion",\
         "d_hyper"       : "D hyper",\
+        "d_perp"        : "D perp",\
         # EMPTY
         None            : "",\
         "-----"         : "",\

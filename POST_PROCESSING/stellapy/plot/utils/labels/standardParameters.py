@@ -35,6 +35,7 @@ standardParameters['nfield'] = {'knob' : 'geometry_vmec',         'key' : 'nfiel
 standardParameters['pol.turns'] = {'knob' : 'geometry_vmec',      'key' : 'poloidal_turns'}
 standardParameters['nperiod']= {'knob' : 'z_grid',        'key' : 'nperiod'}
 standardParameters['d_hyper']= {'knob' : 'hyper_dissipation',                   'key' : 'd_hyper'}
+standardParameters['d_perp'] = {'knob' : 'hyper_dissipation',                   'key' : 'd_perp'}
 standardParameters['D_hyper']= {'knob' : 'hyper_dissipation',             'key' : 'D_hyper'}
 standardParameters['alpha0'] = {'knob' : 'geometry_vmec',         'key' : 'alpha0'}
 standardParameters['tri']    = {'knob' : 'geometry_miller',    'key' : 'tri'}

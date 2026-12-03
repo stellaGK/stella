@@ -80,7 +80,8 @@ INITIALIZE FIELDS
 DISSIPATION AND COLLISIONS
   dissipation_and_collisions_options
   collisions_dougherty
-  collisions_fokker_planck
+  collisions_landau
+  collisions_landau_developers
   hyper_dissipation
 
 TIME TRACE

@@ -1,14 +1,14 @@
  
-! Numerical reproducibility test (test 3): adiabatic electrons (field-line-average-term) with implicit Fokker-Planck
+! Numerical reproducibility test (test 3): adiabatic electrons (field-line-average-term) with implicit Landau
 ! collisions including the field-particle part, for a single kinetic species.
 ! Identical to es_nonlinear.in except for:
 !     &species_options: nspec = 1
 !     &adiabatic_electron_response: adiabatic_option = 'field-line-average-term'
 !     &dissipation_and_collisions_options: include_collisions = .true.
 !     &dissipation_and_collisions_options: vnew_ref = 0.01
-!     &dissipation_and_collisions_options: collision_model = 'fokker-planck'
+!     &dissipation_and_collisions_options: collision_model = 'landau'
 !     &dissipation_and_collisions_options: collisions_implicit = .true.
-!     &collisions_fokker_planck: nvel_local = 64, fieldpart = .true.
+!     &collisions_landau: field_part_model = 'hirshman-sigmar'
 
 !===============================================================================
 !                               Magnetic Geometry                               
@@ -51,13 +51,12 @@
   hyper_dissipation = .true.
   include_collisions = .true.
   vnew_ref = 0.01
-  collision_model = 'fokker-planck'
+  collision_model = 'landau'
   collisions_implicit = .true.
 /
 
-&collisions_fokker_planck
-  nvel_local = 64
-  fieldpart = .true.
+&collisions_landau
+  field_part_model = 'hirshman-sigmar'
 /
 
 !===============================================================================

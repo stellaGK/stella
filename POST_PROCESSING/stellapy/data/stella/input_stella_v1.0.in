@@ -421,51 +421,54 @@
 &collisions_dougherty
   momentum_conservation = .true.
   energy_conservation = .true.
-  vpa_operator = .true.
-  mu_operator = .true.
+  include_vpa_operator = .true.
+  include_mu_operator = .true.
 /
 
-&collisions_fokker_planck
-  testpart = .true.
-  fieldpart = .false.
-  lmax = 1
-  jmax = 1
-  nvel_local = 512
-  interspec = .true.
-  intraspec = .true.
-  iiknob = 1.0
-  ieknob = 1.0
-  eeknob = 1.0
-  eiknob = 1.0
-  eiediffknob = 1.0
-  eideflknob = 1.0
-  deflknob = 1.0
-  eimassr_approx = .false.
-  advfield_coll = .true.
-  spitzer_problem = .false.
-  density_conservation = .false.
-  density_conservation_field = .false.
-  density_conservation_tp = .false.
+&collisions_landau
+  field_part_model = 'hirshman-sigmar'
+  include_flr_terms = .true.
+  include_like_species_collisions = .true.
+  include_unlike_species_collisions = .true.
+  scale_nu_ii = 1.0
+  scale_nu_ie = 1.0
+  scale_nu_ee = 1.0
+  scale_nu_ei = 1.0
+  scale_flr_terms = 1.0
+/
+
+&collisions_landau_developers
+  include_mixed_derivative_terms = .true.
   exact_conservation = .false.
-  exact_conservation_tp = .false.
-  vpa_operator = .true.
-  mu_operator = .true.
-  cfac = 1.0
-  cfac2 = 1.0
-  nuxfac = 1.0
-  i1fac = 1.0
-  i2fac = 0.0
-  no_j1l1 = .true.
-  no_j1l2 = .false.
-  no_j0l2 = .false.
+  use_explicit_algorithm = .false.
+  include_test_particle_part = .true.
+  field_particle_lmax = 1
+  field_particle_jmax = 1
+  include_pitch_angle_scattering = .true.
+  spitzer_scale_pitch_angle_scattering_ei = 1.0
+  spitzer_scale_energy_diffusion_ei = 1.0
+  include_vpa_derivatives = .true.
+  include_mu_derivatives = .true.
+  include_j1_l1_term = .true.
+  include_j1_l2_term = .true.
+  include_j0_l2_term = .true.
+  mass_ratio_approximation_ei = .false.
+  conservative_test_particle_density = .false.
+  field_particle_density_from_test_particle = .false.
+  spitzer_problem = .false.
+  spitzer_scale_epar = 1.0
+  spitzer_scale_grad_t = 0.0
+  scale_mixed_derivative_terms = 1.0
+  exact_conservation_algorithm = 'automatic'
 /
 
 &hyper_dissipation
-  d_hyper = 0.05
+  include_perpendicular_hyper_dissipation = .true.
+  include_zed_hyper_dissipation = .false.
+  include_vpa_hyper_dissipation = .false.
+  d_perp = 0.05
   d_zed = 0.05
   d_vpa = 0.05
-  hyp_zed = .false.
-  hyp_vpa = .false.
   use_physical_ksqr = .true.
   scale_to_outboard = .false.
 /

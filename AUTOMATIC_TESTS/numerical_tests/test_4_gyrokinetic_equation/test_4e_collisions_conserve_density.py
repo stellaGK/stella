@@ -1,5 +1,5 @@
 ################################################################################
-#        Check that the Fokker-Planck collision operator conserves density     #
+#          Check that the Landau collision operator conserves density          #
 ################################################################################
 # With only collisions switched on, the collision operator must conserve the
 # density of every species, and it must not drive the potential. This is tested
@@ -54,5 +54,5 @@ def test_whether_fokker_planck_collisions_conserve_density(tmp_path, stella_vers
         growth = np.max(phi2) / phi2[0]
         assert growth < 1.01, f'Collisions alone make |phi|^2 grow by a factor {growth:.3f}.'
 
-    print(f'  -->  The Fokker-Planck collisions conserve density and do not drive the potential.')
+    print(f'  -->  The Landau collisions conserve density and do not drive the potential.')
     return
