@@ -730,7 +730,6 @@ contains
 
       use file_utils, only: flush_output_file
       use mp, only: proc0, sum_allreduce
-      use arrays, only: kperp2
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
       use grids_species, only: spec, nspec
@@ -742,13 +741,13 @@ contains
       use grids_kxky, only: naky, nakx, nx, ny, naky_all, ikx_max
       use grids_time, only: code_time, code_dt
       use parameters_physics, only: include_nonlinear
-      use dissipation_hyper, only: D_hyper, k2max, advance_hyper_zed, advance_hyper_vpa, hyp_vpa, hyp_zed
+      use dissipation_hyper, only: D_hyper, k2max, ksqr_model, advance_hyper_zed, advance_hyper_vpa, hyp_vpa, hyp_zed
       use gk_magnetic_drift, only: advance_wdriftx_explicit, advance_wdrifty_explicit
       use gk_drive, only: advance_wstar_explicit
       use gk_parallel_streaming, only: advance_parallel_streaming_explicit
       use gk_mirror, only: advance_mirror_explicit
       use gk_ExB_nonlinearity, only: advance_ExB_nonlinearity
-      use dissipation_and_collisions, only: advance_collisions_explicit, include_collisions
+      use dissipation_and_collisions, only: advance_collisions_explicit, include_collisions, hyper_dissipation
       use parameters_physics, only: include_mirror
       use parameters_physics, only: include_parallel_streaming
       use parameters_physics, only: include_drive
@@ -950,7 +949,7 @@ contains
          ! col 7: hyp_v (parallel-velocity hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 3), 'energy diss_vpa')
-         if (hyp_vpa) then
+         if (hyper_dissipation .and. hyp_vpa) then
             energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_hyper_vpa(g, g1)
@@ -968,7 +967,7 @@ contains
          ! col 8: hyp_z (z hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 4), 'energy diss_zed')
-         if (hyp_zed) then
+         if (hyper_dissipation .and. hyp_zed) then
             energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_hyper_zed(g, g1)
@@ -986,7 +985,7 @@ contains
          ! col 9: hyp_x/y (perpendicular hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 5), 'energy diss_perp')
-         if (D_hyper > 0.0) then
+         if (hyper_dissipation .and. D_hyper > 0.0) then
             energy_diag%factor_spec = -D_hyper * spec%dens * spec%temp
             do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
                iv = iv_idx(vmu_lo, ivmu)
@@ -994,7 +993,7 @@ contains
                is = is_idx(vmu_lo, ivmu)
                do it = 1, ntubes
                   do iz = -nzgrid, nzgrid
-                     g1(:, :, iz, it, ivmu) = g(:, :, iz, it, ivmu) * (kperp2(:, :, ia, iz) / k2max)**2
+                     g1(:, :, iz, it, ivmu) = g(:, :, iz, it, ivmu) * (ksqr_model(:, :, iz, it) / k2max)**2
                   end do
                end do
             end do

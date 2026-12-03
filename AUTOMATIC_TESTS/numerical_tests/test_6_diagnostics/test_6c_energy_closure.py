@@ -52,6 +52,8 @@ CASES = [
     ('nonlinear',       'energy_nonlinear.in',         8, 1, True),
     ('xy',              'energy_xy.in',               10, 2, True),
     ('xy_single',       'energy_single.in',           10, 2, True),
+    ('hyper',           'energy_hyper.in',            10, 2, True),
+    ('hyper_salpha',    'energy_hyper_salpha.in',     10, 2, True),
 ]
 
 # Special-configuration cases (single-file inputs)
@@ -357,6 +359,30 @@ def test_write_energy_does_not_change_simulation(stella_version):
     a = np.loadtxt(on_out, skiprows=2)
     b = np.loadtxt(off_out, skiprows=2)
     assert np.array_equal(a[:, 2], b[:, 2]), 'write_energy on/off changed |phi|^2'
+
+#-------------------------------------------------------------------------------
+def test_hyper_terms_nonzero(result):
+    """With hyper_dissipation, hyp_vpa, hyp_zed and D_hyper switched on, the
+    diss_vpa/diss_zed/diss_perp columns (11-13) are nonzero and the projection
+    identity still holds."""
+    if result['name'] not in ('hyper', 'hyper_salpha'):
+        pytest.skip('hyper terms are only switched on in the hyper cases')
+    data = np.loadtxt(result['energy'], dtype='float', comments='#')
+    for col, name in ((11, 'diss_vpa'), (12, 'diss_zed'), (13, 'diss_perp')):
+        assert np.any(np.abs(data[:, col]) > 0.0), f'{name} is identically zero'
+    assert np.allclose(data[:, 7], np.sum(data[:, 8:18], axis=1), atol=1e-12), \
+        'projection identity does not close with the hyper terms on'
+
+#-------------------------------------------------------------------------------
+def test_hyper_salpha_uses_the_shared_ksqr_model(stella_version):
+    """The two hyper decks differ only in use_physical_ksqr, so diss_perp must
+    differ: the diagnostic has to use the same k_perp^2 model as the advance."""
+    a = run_case('energy_hyper.in', 'hyper', stella_version)
+    b = run_case('energy_hyper_salpha.in', 'hyper_salpha', stella_version)
+    da = np.loadtxt(a['energy'], dtype='float', comments='#')
+    db = np.loadtxt(b['energy'], dtype='float', comments='#')
+    assert not np.allclose(da[:, 13], db[:, 13], rtol=1e-12, atol=0.0), \
+        'diss_perp is identical for use_physical_ksqr true/false'
 
 #-------------------------------------------------------------------------------
 def test_exact_zero_guards(stella_version):
