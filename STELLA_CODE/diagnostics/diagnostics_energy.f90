@@ -612,13 +612,16 @@ contains
       real, dimension(:, :, :, :, :), allocatable, intent(inout), optional :: term_xy_z
 
       logical :: do_xy
+      logical :: use_kxkyz
 
       do_xy = .false.
       if (present(write_xy) .and. present(term_xy_z)) then
          do_xy = write_xy .and. allocated(term_xy_z)
       end if
+      use_kxkyz = .false.
+      if (present(term_kxkyz)) use_kxkyz = allocated(term_kxkyz)
 
-      if (allocated(term_kxkyz)) then
+      if (use_kxkyz) then
          if (do_xy) then
             call get_one_energy_term_kxkyz(h, term, factor_spec, sum_spec, sum_total, term_kxkyz, do_xy, term_xy_z)
          else
