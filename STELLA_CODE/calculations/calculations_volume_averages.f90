@@ -15,6 +15,7 @@ module calculations_volume_averages
    public :: flux_surface_average_ffs
    public :: mode_fac
    public :: jacobian_ky
+   public :: volume_total
 
    private
 
@@ -27,6 +28,12 @@ module calculations_volume_averages
    ! positive ky-values due to the reality condition: phi[ikx,iky] = conj(phi)[-ikx,-iky]
    ! Only the ky=0 mode needs to be counted only once. <mode_fac> contains this factor
    real, dimension(:), allocatable :: mode_fac
+
+   !> Flux-tube volume per kx: sum over zed of dVolume. Valid only when dVolume
+   !> does not depend on kx, i.e. without radial_variation and without a full
+   !> flux surface; the free-energy diagnostic uses it to normalise its per-mode
+   !> arrays.
+   real :: volume_total
    
    ! Fourier coefficients in y of the Jacobian;
    ! needed for full flux surface simulations
@@ -97,6 +104,9 @@ contains
       ! Avoid double counting at the zed boundaries
       dVolume(:, :, -nzgrid) = 0.5 * dVolume(:, :, -nzgrid)
       dVolume(:, :, nzgrid) = 0.5 * dVolume(:, :, nzgrid)
+
+      ! Flux-tube volume per kx (valid without radial variation / FFS).
+      volume_total = sum(dVolume(1, 1, :))
 
    end subroutine init_volume_averages
    
