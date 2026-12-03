@@ -2,8 +2,13 @@
 # (http://citation-file-format.github.io/).
 #
 # It provides citation metadata for this version of stella
+#
+# Order of the authors: the authors of the original stella paper (Barnes, Parra
+# and Landreman, Journal of Computational Physics 2019); the main developers of
+# stella since then; the other contributors to stella, roughly in order of their
+# contributions; and the authors of the GS2 code that stella is built on.
 
-cff-version: 1.1.0
+cff-version: 1.2.0
 message: If you use stella in your work, please cite it using the following metadata.
 title: stella
 authors:
@@ -11,6 +16,35 @@ authors:
     given-names: Michael
     affiliation: University of Oxford
     orcid: https://orcid.org/0000-0002-0177-1689
+
+  - family-names: Parra
+    given-names: Felix I.
+    affiliation: Princeton Plasma Physics Laboratory
+    orcid: https://orcid.org/0000-0001-9621-7404
+
+  - family-names: Landreman
+    given-names: Matt
+    affiliation: University of Maryland
+    orcid: https://orcid.org/0000-0002-7233-577X
+
+  - family-names: Acton
+    given-names: Georgia
+    affiliation: University of Oxford
+    orcid: https://orcid.org/0000-0003-0117-6844
+
+  - family-names: Thienpondt
+    given-names: Hanne
+    affiliation: CIEMAT
+    orcid: https://orcid.org/0000-0002-0327-0853
+
+  - family-names: Hardman
+    given-names: Michael
+    orcid: https://orcid.org/0000-0001-5152-3061
+
+  - family-names: Davies
+    given-names: Robert
+    affiliation: University of York
+    orcid: https://orcid.org/0000-0001-5570-5882
 
   - family-names: St-Onge
     given-names: Denis
@@ -20,35 +54,67 @@ authors:
   - family-names: von Boetticher
     given-names: Alexander
     affiliation: University of Oxford
+    orcid: https://orcid.org/0009-0009-6559-9433
 
-  - family-names: Davies
-    given-names: Robert
+  - family-names: Hill
+    given-names: Peter Alec
+    orcid: https://orcid.org/0000-0003-3092-1858
     affiliation: University of York
 
-  - family-names: Thienpondt
-    given-names: Hanne
-    affiliation: CIEMAT
-    orcid: https://orcid.org/0000-0002-0327-0853
+  - family-names: Stroteich
+    given-names: Sven
+    affiliation: University of Greifswald
+    orcid: https://orcid.org/0000-0002-9373-0090
+
+  - family-names: González-Jerez
+    given-names: Antonio
+    orcid: https://orcid.org/0000-0002-4953-7939
+
+  - family-names: Seitz
+    given-names: Valentin
+    orcid: https://orcid.org/0009-0009-8618-2688
+
+  - family-names: Zhang
+    given-names: Yujia
+    orcid: https://orcid.org/0009-0007-1243-450X
+
+  - family-names: Podavini
+    given-names: Linda
+    affiliation: Max Planck Institute for Plasma Physics
+    orcid: https://orcid.org/0000-0001-7872-3768
 
   - family-names: García Regaña
     given-names: José Manuel
     affiliation: CIEMAT
     orcid: https://orcid.org/0000-0001-7632-3357
 
+  - family-names: Parisi
+    given-names: Jason
+    affiliation: University of Oxford
+    orcid: https://orcid.org/0000-0003-1328-7154
+
   - family-names: Dickinson
     given-names: David
     affiliation: University of York
     orcid: https://orcid.org/0000-0002-0868-211X
+
+  - family-names: Buller
+    given-names: Stefan
+    orcid: https://orcid.org/0000-0002-0718-6712
 
   - family-names: Dorland
     given-names: William
     affiliation: University of Maryland
     orcid: https://orcid.org/0000-0003-2915-724X
 
-  - family-names: Hill
-    given-names: Peter Alec
-    orcid: https://orcid.org/0000-0003-3092-1858
-    affiliation: University of York
+  - family-names: Kotschenreuther
+    given-names: Michael T.
+    affiliation: Institute for Fusion Studies, University of Texas
+    orcid: https://orcid.org/0000-0001-6327-877X
+
+  - family-names: Numata
+    given-names: Ryusuke
+    orcid: https://orcid.org/0000-0002-8445-3503
 
   - family-names: Parker
     given-names: Joseph Thomas
@@ -58,25 +124,7 @@ authors:
   - family-names: Roach
     given-names: Colin Malcolm
     affiliation: Culham Centre for Fusion Energy
-
-  - family-names: Landreman
-    given-names: Matt
-    orcid: https://orcid.org/0000-0002-7233-577X
-
-  - family-names: Numata
-    given-names: Ryusuke
-
-  - family-names: Parisi
-    given-names: Jason
-    affiliation: University of Oxford
-    orcid: https://orcid.org/0000-0003-1328-7154
-
-  - family-names: Hardman
-    given-names: Michael
-
-  - family-names: Kotschenreuther
-    given-names: Michael T.
-    affiliation: Institute for Fusion Studies, University of Texas
+    orcid: https://orcid.org/0000-0001-5856-0287
 
   - family-names: Tatsuno
     given-names: Tomo

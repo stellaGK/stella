@@ -19,7 +19,7 @@ A detailed $\texttt{stella}$ manual will be released in the coming months, which
 - [Verification of stella output](#verification-of-stella-output)
    * [Set-up the automatic tests](#set-up-the-automatic-tests)
    * [Run numerical tests](#run-numerical-tests)
-- [Acknowledgments](#acknowledgments)
+- [Acknowledgements](#acknowledgements)
    * [Gyrokinetic model & physics extensions](#gyrokinetic-model-and-physics-extensions)
    * [Magnetic geometries](#magnetic-geometries)
    * [Code infrastructure](#code-infrastructure)
@@ -282,10 +282,38 @@ make numerical-tests-slow
 
 <br><br>
 
-## Acknowledgments
+## Acknowledgements
 
-Disclaimer: This section is incomplete.
-It is the responsibility of the respective authors to list their contributions to the $\texttt{stella}$ code.
+### Authors
+
+$\texttt{stella}$ was written by M. Barnes and is described in the original $\texttt{stella}$ paper by M. Barnes, F. I. Parra and M. Landreman [[2019 - Barnes - Journal of Computational Physics](https://doi.org/10.1016/j.jcp.2019.01.025)]. The authors of $\texttt{stella}$ are listed in `CITATION.cff`, in the order in which they should be cited. Their main contributions are:
+
+- **M. Barnes** wrote $\texttt{stella}$ in 2018: the operator-split, implicit-explicit numerical scheme, the electrostatic flux-tube code, the parallel nonlinearity, the semi-Lagrangian mirror term and the coupling to $\texttt{VMEC}$ geometry, and has supervised its development since.
+- **F. I. Parra** is a co-author of the original $\texttt{stella}$ paper.
+- **M. Landreman** is a co-author of the original $\texttt{stella}$ paper and wrote the $\texttt{VMEC}$ interface (2018).
+- **G. Acton** is implementing the full-flux-surface version, added the sheared slab and GVEC geometries, parallelised the Fokker–Planck operator over its own data layout, fixed the parallel boundary conditions and the dependence of the collision operators on the number of processors, and reorganised the code with H. Thienpondt (2022–2026).
+- **H. Thienpondt** set up the automatic tests, reorganised the code with G. Acton, added the distribution-function diagnostics, the adaptive CFL time step, `autostop`, the code timers and the NUMA parallelisation of the response matrix, and fixed many bugs (2022–2026).
+- **M. Hardman** implemented the electromagnetic extension, with $A_\parallel$ and $B_\parallel$ (2024).
+- **R. Davies** helped with the electromagnetic extension, in particular the centring of the electromagnetic terms in the parallel streaming (2022–2023).
+- **D. A. St-Onge** developed the radially global version and the LU decomposition of the response matrix (2022).
+- **A. von Boetticher** implemented the linearised Fokker–Planck collision operator (2021).
+- **P. Hill** set up the CMake and make compilation, the pFUnit unit tests, the integrated tests and the continuous integration on GitHub Actions, the $\texttt{Ford}$ documentation, the licence and the citation file, and the NetCDF output with `neasyf` (2021–2022).
+- **S. Stroteich** added hyper-dissipation in $(v_\parallel, z)$ and the strong-stability-preserving and RK6-4 explicit time integrators (2024–2026).
+- **A. González-Jerez** implemented the stellarator-symmetric parallel boundary conditions of Martin et al. (2021).
+- **V. Seitz** extended the CMake set-up to newer compilers (`ifx`), with OpenMP and standard-compliant Fortran 2008 (2025–2026).
+- **Y. Zhang** added the turbulent stress diagnostics for studying zonal flows, and found that the upwinding in $z$ spoils electromagnetic simulations at low $k_y$ (2025–2026).
+- **L. Podavini** added the z-pinch geometry with M. Barnes (2023–2024).
+- **J. M. García Regaña** added the writing and reading of the response matrices (`mat_gen`, `mat_read`), the flux diagnostics as a function of $(k_x, k_y)$, the first version of `stellapy`, and makefiles and module files for several clusters (2019–2025).
+- **J. F. Parisi** added the `bess_fac` species variable, the toroidal and poloidal magnetic field in the geometry output, and the `gradpar_zeta_prefac` knob for $\texttt{VMEC}$ geometry (2021–2022).
+- **D. Dickinson** added the frequency `omega` to the NetCDF output and ported the tests of the input converter (2021–2022).
+- **S. Buller** added exponentially spaced $k_y$ grids, the error handling of `mini_libstell`, `zed_scalefac` in the NetCDF output and the makefile for Perlmutter (2023–2024).
+- **W. Dorland, M. Kotschenreuther, R. Numata, J. T. Parker, C. M. Roach and T. Tatsuno** are authors of $\texttt{GS2}$, see below.
+
+### GS2
+
+$\texttt{stella}$ is built on the $\texttt{GS2}$ gyrokinetic code ([gyrokinetics.gitlab.io/gs2](https://gyrokinetics.gitlab.io/gs2/)): many of its utility modules (e.g. the MPI, file, input and text-option utilities and the Miller geometry) and parts of its design were taken from $\texttt{GS2}$. We therefore credit the developers of $\texttt{GS2}$, among them W. Dorland, M. Kotschenreuther, R. Numata, J. T. Parker, C. M. Roach and T. Tatsuno, and the authors of the original utility modules (M. A. Beer, W. Dorland, P. B. Snyder, Q. P. Liu and G. W. Hammett).
+
+The sections below list the contributions to $\texttt{stella}$ in more detail. It is the responsibility of the respective authors to list their contributions.
 
 ### Gyrokinetic model and physics extensions
 
@@ -294,20 +322,27 @@ It is the responsibility of the respective authors to list their contributions t
 - A Linearised Fokker-Planck collision model has been implemented by A. von Boetticher in August 2021, as detailed in [[2024 - A. von Boetticher - Plasma Physics and Controlled Fusion](https://doi.org/10.1088/1361-6587/ad6c7c)].
 - Stellarator-symmetric parallel boundary conditions have been implemented by A. González-Jerez in November 2021, based on [[2018 - Martin - Plasma Physics and Controlled Fusion](https://doi.org/10.1088/1361-6587/aad38a)].
 - The radially global version of the $\texttt{stella}$ code has been developed by D. A. St-Onge in 2022, as detailed in [[2022 - D. A. St-Onge - Journal of Computational Physics](https://doi.org/10.1016/j.jcp.2022.111498)]. This paper used [stella release 0.5.1](https://github.com/stellaGK/stella/releases/tag/v0.5.1).
+- A non-interpolating semi-Lagrangian scheme for the mirror term and the parallel acceleration has been tested by J. F. Parisi in November 2020, and the `bess_fac` species variable, which multiplies the argument of the Bessel functions, has been added by J. F. Parisi in March 2021.
 - Hyper dissipation in (vpa, z) was added by S. Stroteich in March 2024. These options can be controlled by the `D_zed` and `D_vpa` input variables in the `hyper_dissipation` namelist.
 - The electromagnetic extension of the $\texttt{stella}$ code has been implemented by M. Hardman in July 2024, with the help of G. Acton, M. Barnes and R. Davies.
-- The full-flux-surface version of $\texttt{stella}$ will be implemented by G. Acton in 2026.
+- The non-twisting flux tube has been implemented by H. Thienpondt in October 2026, based on [[2021 - Ball - Plasma Physics and Controlled Fusion](https://doi.org/10.1088/1361-6587/abf8f4)].
+- The full-flux-surface version of $\texttt{stella}$ is being implemented by G. Acton in 2026 (see test 7).
 
 ### Magnetic geometries
 
 - The $\texttt{VMEC}$ interface has been written by M. Landreman and has been incorporated into $\texttt{stella}$ by M. Barnes in 2018.
+- The toroidal magnetic field is saved for Miller geometry, and the toroidal and poloidal magnetic fields for $\texttt{VMEC}$ geometry, by J. F. Parisi in April 2021, who also added the `gradpar_zeta_prefac` knob for $\texttt{VMEC}$ equilibria in March 2022.
+- `zed_scalefac` is written to the NetCDF file, so that the toroidal angle can be calculated from `zed` (S. Buller, May 2023).
 - The z-pinch magnetic geometry has been added by L. Podavini and M. Barnes in September 2024.
 - The sheared slab geometry (`geometry_option = 'slab'`, with an optional constant curvature, `curvy_slab`) has been added by G. Acton in June 2026.
 - The GVEC geometry (`geometry_option = 'gvec'`) has been added by G. Acton in November 2026: it reads the geometry of a GVEC equilibrium from a NetCDF file written by `DOCUMENTATION/GVEC_equilibria/gvec_to_stella.py`, or directly from a GVEC state file when stella is linked to the GVEC library (`USE_GVEC` and `GVEC_ROOT` with make, `STELLA_ENABLE_GVEC` and `GVEC_ROOT` with CMake), so that stellarators that VMEC cannot represent can be simulated.
 
 ### Code infrastructure
 
+- The writing and reading of the response matrices (`mat_gen` and `mat_read`) has been added by J. M. García Regaña in May 2020, together with makefiles for several clusters (Xula in 2020; the EUROfusion Gateway, Leonardo, MareNostrum and Pitagora in 2025).
+- The pFUnit unit tests, the integrated tests, the continuous integration on GitHub Actions and the $\texttt{Ford}$ documentation have been set up by P. Hill in June–July 2021, with D. Dickinson, who ported the tests of the input converter from $\texttt{GS2}$.
 - The CMake compilation has been set-up by P. Hill in September 2021.
+- The error handling of `mini_libstell` has been rewritten by S. Buller in March 2023, so that $\texttt{stella}$ aborts through `mp_abort` instead of `stop`; S. Buller also added the makefile for Perlmutter (July 2024).
 - The construction of the response matrix now uses an LU decomposition, speeding up this routine drastically, this has been implemented by D. A. St-Onge in April 2022.
 - The automatic testing infrastructure has been implemented by H. Thienpondt in July 2024.
 - The $\texttt{stella}$ code has been reorganized and cleaned up by H. Thienpondt and G. Acton in October 2025.
@@ -316,11 +351,15 @@ It is the responsibility of the respective authors to list their contributions t
 
 ### Diagnostics
 
+- The first version of the Python diagnostics `stellapy` has been added by J. M. García Regaña in January 2019, and the fluxes as a function of $(k_x, k_y)$ have been restored by J. M. García Regaña in February 2021.
+- Added turbulent stress diagnostics for studying zonal flow physics (Y. Zhang, August 2026).
 - Expanded the `gvmu` and `gvpas` diagnostics to print various diagnostics related to the distribution function, i.e. `|g|^2(t, mu, vpa, s)`; `|g|^2(t, z, vpa, s)`; `|g|^2(t, z, mu, s)`; `|g|^2(t, kx, ky, z, s)` and `|g|^2(t, z, vpa, mu, s)`, as well as their non-zonal components. Moreover, these diagnostics can be written for the perturbed distribution function $f$, the gyro-averaged distribution function $g$ and the non-adiabatic part of the distribution function $h$ (H. Thienpondt, July 2024).
 
 ### Small features
 
-- Print GitHub commit number, brach and date to the NetCDF file and header (H. Thienpondt and P. Hill, January 2022).
+- The frequency `omega` is written to the NetCDF file (D. Dickinson, December 2021).
+- Exponential spacing of the $k_y$ grid for linear simulations, as in $\texttt{GS2}$ (S. Buller, January 2023).
+- Print GitHub commit number, branch and date to the NetCDF file and header (H. Thienpondt and P. Hill, January 2022).
 - Add more detailed code timers to the code (H. Thienpondt, January 2022).
 - Improved the writing of the diagnostics to the NetCDF file using `neasyf` (P. Hill, May 2022).
 - The CFL condition is now capable of increasing the time step as well, which is controlled by `cfl_cushion_upper`, `cfl_cushion_middle` and `cfl_cushion_lower` (H. Thienpondt, March 2023).
