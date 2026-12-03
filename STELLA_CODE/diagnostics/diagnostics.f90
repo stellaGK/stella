@@ -246,7 +246,7 @@ contains
       call write_fluxes_to_netcdf_file(nout, time_individual_diagnostics(:, 4), write_to_netcdf_file) 
 
       ! Free-energy diagnostic. Computes the free-energy
-      ! projection identity at t_n and writes the 14-column '.energy' ascii file
+      ! projection identity at t_n and writes the 18-column '.energy' ascii file
       ! (every <nwrite> step). The per-mode kxkyz/vmu arrays are filled here and
       ! written to NetCDF below on the <nwrite*nc_mult> steps.
       if (write_energy) then
@@ -360,7 +360,7 @@ contains
       ! Free-energy diagnostic (closure)
       use parameters_diagnostics, only: write_energy, write_energy_kxkyz, write_energy_vmu, write_energy_species, write_energy_xy
       use diagnostics_energy, only: init_energy_diagnostic
-      use parameters_physics, only: full_flux_surface, include_apar, include_bpar
+      use parameters_physics, only: full_flux_surface, include_apar, include_bpar, radial_variation
       use file_utils, only: open_output_file, close_output_file, error_unit
 
       use dissipation_and_collisions, only: ecoll_zeff
@@ -394,6 +394,10 @@ contains
       character(len=*), parameter :: em_energy_warning = &
          'WARNING: the free-energy diagnostic is electrostatic-only on this branch; ' // &
          'disabling write_energy and its NetCDF outputs for this electromagnetic run.'
+      ! Warning emitted when the closure is requested with radial variation
+      character(len=*), parameter :: rv_energy_warning = &
+         'WARNING: the free-energy diagnostic assumes dVolume does not depend on kx; ' // &
+         'disabling write_energy and its NetCDF outputs for this radial_variation run.'
       
       !-------------------------------------------------------------------------
 
@@ -460,6 +464,20 @@ contains
          if (proc0) then
             write (*, '(A)') em_energy_warning
             write (error_unit(), '(A)') em_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+
+      ! The flux-tube volume normalisation (volume_total = sum(dVolume(1,1,:)))
+      ! is not valid when dVolume depends on kx, as it does with radial variation.
+      if (write_energy .and. radial_variation) then
+         if (proc0) then
+            write (*, '(A)') rv_energy_warning
+            write (error_unit(), '(A)') rv_energy_warning
          end if
          write_energy = .false.
          write_energy_kxkyz = .false.

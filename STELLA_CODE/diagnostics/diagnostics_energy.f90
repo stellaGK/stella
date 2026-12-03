@@ -26,17 +26,18 @@
 !   col 12  hyp_v (parallel-velocity hyperdiffusion = diss_vpa)
 !   col 13  hyp_z (z hyperdiffusion = diss_zed)
 !   col 14  hyp_x/y (perpendicular hyperdiffusion = diss_perp)
-!   col 15  nonlinearity (ExB)
+!   col 15  drifts
 !   col 16  parallel streaming
 !   col 17  mirror
-!   col 18  drifts (drift/drifts term; makes the projection identity close by
-!           construction)
+!   col 18  nonlinearity (ExB)
 !
 ! The projection identity col 8 = sum(cols 9..18) holds to round-off BY
-! CONSTRUCTION because col 18 is defined as the remainder. The physically
-! meaningful outputs are the individual term projections (cols 9..18) and the
-! exact change (col 7), which is deliberately different from col 8 for
-! fast-evolving fields.
+! CONSTRUCTION because dedt_projected is defined as that sum; the drifts column
+! is computed directly, not as a remainder. The physically meaningful outputs
+! are the individual term projections (cols 9..18) and the exact change
+! (col 7), which is deliberately different from col 8 for fast-evolving fields.
+! On a fully explicit deck the meaningful closure to test is dedt_total against
+! the trapezoidal mean of the projected term sum over the output interval.
 !
 ! Normalisation
 ! -------------
@@ -110,7 +111,7 @@ module diagnostics_energy
       !> Closure scalars (combined over all species).
       !> - particle_energy_sum: H_p at t_n (particle energy)
       !> - field_energy_sum:    H_chi at t_n (electrostatic + electromagnetic field energy)
-      !> - total_energy_sum:    H_p + H_chi (col 3; used for dedt_total)
+      !> - total_energy_sum:    H_p + H_chi (col 4; used for dedt_total)
       !> - dedt_proj_sum:       <c_f|RHS> at t_n
       !> - drive/coll/diss_vpa/diss_zed/diss_perp/nonlinearity/streaming/mirror/
       !>   drifts:           the per-term projections
@@ -235,10 +236,10 @@ contains
          do is = 1, nspec
             if (spec(is)%type == electron_species) then
                elec_count = elec_count + 1
-               energy_diag%energy_species_labels(is) = 'electron_' // trim(achar(48 + min(elec_count, 9)))
+               write (energy_diag%energy_species_labels(is), '(A,I0)') 'electron_', elec_count
             else
                ion_count = ion_count + 1
-               energy_diag%energy_species_labels(is) = 'ion_' // trim(achar(48 + min(ion_count, 9)))
+               write (energy_diag%energy_species_labels(is), '(A,I0)') 'ion_', ion_count
             end if
             call open_output_file(energy_diag%energy_species_units(is), '.energy_species_' // energy_diag%energy_species_labels(is), .not. restart)
             write (energy_diag%energy_species_units(is), '(A)') '# 12 columns: time, energy, dedt_proj,'
@@ -910,7 +911,7 @@ contains
          energy_diag%total_energy_sum = total_energy
 
          !--------------------------------------------------------------------
-         ! col 4: drive (project the wstar rate onto h)
+         ! col 9: drive (project the wstar rate onto h)
          !--------------------------------------------------------------------
          energy_diag%factor_spec = spec%dens * spec%temp
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 1), 'energy drive')
@@ -928,7 +929,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 1), 'energy drive')
 
          !--------------------------------------------------------------------
-         ! col 6: collisions
+         ! col 11: collisions
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 2), 'energy collisions')
          if (include_collisions) then
@@ -946,7 +947,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 2), 'energy collisions')
 
          !--------------------------------------------------------------------
-         ! col 7: hyp_v (parallel-velocity hyperdiffusion)
+         ! col 12: hyp_v (parallel-velocity hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 3), 'energy diss_vpa')
          if (hyper_dissipation .and. hyp_vpa) then
@@ -964,7 +965,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 3), 'energy diss_vpa')
 
          !--------------------------------------------------------------------
-         ! col 8: hyp_z (z hyperdiffusion)
+         ! col 13: hyp_z (z hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 4), 'energy diss_zed')
          if (hyper_dissipation .and. hyp_zed) then
@@ -982,7 +983,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 4), 'energy diss_zed')
 
          !--------------------------------------------------------------------
-         ! col 9: hyp_x/y (perpendicular hyperdiffusion)
+         ! col 14: hyp_x/y (perpendicular hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 5), 'energy diss_perp')
          if (hyper_dissipation .and. D_hyper > 0.0) then
@@ -1007,7 +1008,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 5), 'energy diss_perp')
 
          !--------------------------------------------------------------------
-         ! col 10: nonlinearity
+         ! col 15: nonlinearity
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 6), 'energy nonlinearity')
          if (include_nonlinear) then
@@ -1025,7 +1026,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 6), 'energy nonlinearity')
 
          !--------------------------------------------------------------------
-         ! col 11: parallel streaming term
+         ! col 16: parallel streaming term
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 7), 'energy streaming')
          if (include_parallel_streaming) then
@@ -1043,7 +1044,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 7), 'energy streaming')
 
          !--------------------------------------------------------------------
-         ! col 12: mirror term
+         ! col 17: mirror term
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 8), 'energy mirror')
          if (include_mirror) then
@@ -1061,11 +1062,10 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 8), 'energy mirror')
 
          !--------------------------------------------------------------------
-         ! col 12: drifts + remaining = the drift/drifts term, defined as
-         ! the remainder of the projection identity. Here we
-         ! compute the drift projection directly and assign it to drifts, which
-         ! makes the projection identity close exactly by construction. Guarded on
-         ! the drift knobs (matching the GKE advance), not just the master flags.
+         ! col 18: drifts. The drift projection is computed directly; the
+         ! projection identity closes because dedt_projected is the sum of all
+         ! term columns, not because drifts is a remainder. Guarded on the drift
+         ! knobs (matching the GKE advance), not just the master flags.
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 9), 'energy drifts')
          if (abs(xdriftknob) > epsilon(0.0) .or. abs(ydriftknob) > epsilon(0.0)) then
@@ -1084,8 +1084,8 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 9), 'energy drifts')
 
          !--------------------------------------------------------------------
-         ! col 3: dedt_projected = <c_f | RHS(t_n)> = sum of all per-term projections
-         ! (col 5 heat_sources = 0 in the local flux-tube limit)
+         ! col 8: dedt_projected = <c_f | RHS(t_n)> = sum of all per-term projections
+         ! (col 10 heat_sources = 0 in the local flux-tube limit)
          !--------------------------------------------------------------------
          ! dedt_projected = <c_f | RHS(t_n)> = sum of all per-term projections
          !--------------------------------------------------------------------

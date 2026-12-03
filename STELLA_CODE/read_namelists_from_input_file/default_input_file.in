@@ -252,6 +252,15 @@
   write_all_moments = .false.
 /
 
+&diagnostics_energy
+  write_energy = .false.
+  write_energy_kxkyz = .false.
+  write_energy_vmu = .false.
+  write_energy_species = .false.
+  write_energy_xy = .false.
+  energy_precision = 'double'
+/
+
 &diagnostics_potential
   write_all_potential_time_traces = .false.
   write_all_potential_spectra = .false.
