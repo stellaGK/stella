@@ -28,6 +28,9 @@ module gk_mirror
    integer, dimension(:, :), allocatable :: mirror_sign
    real, dimension(:, :, :, :), allocatable :: mirror
    real, dimension(:, :, :, :), allocatable :: mirror_rad_var
+   ! The tridiagonal matrices of the implicit mirror term: on the (y,kx,z,s) points of the
+   ! kxyz layout for full flux surface, and on the (z,s) points for a flux tube, since
+   ! the matrices do not depend on (kx,ky) or the flux tube; use mirror_tri_index to find them
    real, dimension(:, :, :), allocatable :: mirror_tri_a, mirror_tri_b, mirror_tri_c
    real, dimension(:, :, :), allocatable :: mirror_int_fac
    real, dimension(:, :, :, :), allocatable :: mirror_interp_loc
@@ -192,7 +195,7 @@ contains
       use grids_z, only: nzgrid
       use grids_velocity, only: dvpa, vpa, mu
       use grids_velocity, only: nvpa, nmu
-      use grids_species, only: spec
+      use grids_species, only: spec, nspec
       use grids_kxky, only: nalpha
 
       ! Geometry + Neoclassical
@@ -204,7 +207,7 @@ contains
 
       integer :: sgn
       integer :: iy, iz, is, imu, iv
-      integer :: ivmu, ikxkyz, ikxyz
+      integer :: ivmu, ikxyz, izs
       integer :: llim, ulim
       real :: tupwndfac, zero
       real, dimension(:, :), allocatable :: a, b, c
@@ -250,8 +253,8 @@ contains
             llim = kxyz_lo%llim_proc
             ulim = kxyz_lo%ulim_alloc
          else
-            llim = kxkyz_lo%llim_proc
-            ulim = kxkyz_lo%ulim_alloc
+            llim = 1
+            ulim = (2 * nzgrid + 1) * nspec
          end if
 
          allocate (mirror_tri_a(nvpa, nmu, llim:ulim)); mirror_tri_a = 0.
@@ -299,16 +302,17 @@ contains
          end do
       else
          ! Multiply by mirror coefficient
-         do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-            iy = 1
-            iz = iz_idx(kxkyz_lo, ikxkyz)
-            is = is_idx(kxkyz_lo, ikxkyz)
-            sgn = mirror_sign(iy, iz)
-            do imu = 1, nmu
-               do iv = 1, nvpa
-                  mirror_tri_a(iv, imu, ikxkyz) = -a(iv, sgn) * mirror(iy, iz, imu, is)
-                  mirror_tri_b(iv, imu, ikxkyz) = 1.0 - b(iv, sgn) * mirror(iy, iz, imu, is) * tupwndfac
-                  mirror_tri_c(iv, imu, ikxkyz) = -c(iv, sgn) * mirror(iy, iz, imu, is)
+         iy = 1
+         do is = 1, nspec
+            do iz = -nzgrid, nzgrid
+               izs = mirror_tri_index_flux_tube(iz, is)
+               sgn = mirror_sign(iy, iz)
+               do imu = 1, nmu
+                  do iv = 1, nvpa
+                     mirror_tri_a(iv, imu, izs) = -a(iv, sgn) * mirror(iy, iz, imu, is)
+                     mirror_tri_b(iv, imu, izs) = 1.0 - b(iv, sgn) * mirror(iy, iz, imu, is) * tupwndfac
+                     mirror_tri_c(iv, imu, izs) = -c(iv, sgn) * mirror(iy, iz, imu, is)
+                  end do
                end do
             end do
          end do
@@ -1220,11 +1224,53 @@ contains
       integer, intent(in) :: imu, ilo
       complex, dimension(:), intent(in out) :: g
 
+      integer :: i
+
       !-------------------------------------------------------------------------
 
-      call tridag(1, mirror_tri_a(:, imu, ilo), mirror_tri_b(:, imu, ilo), mirror_tri_c(:, imu, ilo), g)
+      i = mirror_tri_index(ilo)
+      call tridag(1, mirror_tri_a(:, imu, i), mirror_tri_b(:, imu, i), mirror_tri_c(:, imu, i), g)
 
    end subroutine invert_mirror_operator
+
+   !****************************************************************************
+   !                    INDEX OF THE MIRROR TRIDIAGONAL MATRICES
+   !****************************************************************************
+   ! The index of mirror_tri_a/b/c for the point ilo of the kxyz layout (full
+   ! flux surface) or of the kxkyz layout (flux tube)
+   !****************************************************************************
+   integer function mirror_tri_index(ilo)
+
+      use parameters_physics, only: full_flux_surface
+      use parallelisation_layouts, only: kxkyz_lo, iz_idx, is_idx
+
+      implicit none
+
+      integer, intent(in) :: ilo
+
+      !-------------------------------------------------------------------------
+
+      if (full_flux_surface) then
+         mirror_tri_index = ilo
+      else
+         mirror_tri_index = mirror_tri_index_flux_tube(iz_idx(kxkyz_lo, ilo), is_idx(kxkyz_lo, ilo))
+      end if
+
+   end function mirror_tri_index
+
+   integer function mirror_tri_index_flux_tube(iz, is)
+
+      use grids_z, only: nzgrid
+
+      implicit none
+
+      integer, intent(in) :: iz, is
+
+      !-------------------------------------------------------------------------
+
+      mirror_tri_index_flux_tube = iz + nzgrid + 1 + (is - 1) * (2 * nzgrid + 1)
+
+   end function mirror_tri_index_flux_tube
    
 !###############################################################################
 !################################# FINISH MIRROR ###############################
