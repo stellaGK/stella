@@ -146,6 +146,15 @@ def test_dedt_total_is_separate(result):
         f'dedt_total not a finite difference of H: max |fd-dd| = {np.max(np.abs(fd - dedt_total[1:]))}'
 
 #-------------------------------------------------------------------------------
+def test_first_row_derivatives_zero(result):
+    """The t = tstart row has no previous state: dedt_particle, dedt_field and
+    dedt_total (cols 5-7) are exactly zero and the energies are finite."""
+    data = np.loadtxt(result['energy'], dtype='float', comments='#')
+    assert np.all(np.isfinite(data[0, 1:4])), 'first row energies are not finite'
+    assert np.allclose(data[0, 4:7], 0.0, rtol=0.0, atol=0.0), \
+        f'first-row derivatives should be zero, got {data[0, 4:7]}'
+
+#-------------------------------------------------------------------------------
 def test_netcdf_energy_variables(result):
     """The closure NetCDF variables are present, shaped and finite."""
     if not result['has_nc']:

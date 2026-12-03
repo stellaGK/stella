@@ -571,6 +571,7 @@ contains
             'dedt_projected', 'drive', 'heat_sources', 'collisions', &
             'diss_vpa', 'diss_zed', 'diss_perp', 'drifts', 'streaming', &
             'mirror', 'nonlinearity'
+         write (energy_unit, '(A)') '# The first row (t = tstart) has dedt_* = 0: no previous state.'
       end if
 
    end subroutine open_energy_ascii_file

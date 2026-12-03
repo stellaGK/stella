@@ -122,6 +122,7 @@ module diagnostics_energy
       real :: drive_sum, coll_sum, diss_vpa_sum, diss_zed_sum, diss_perp_sum
       real :: nonlinearity_sum, streaming_sum, mirror_sum, drifts_sum
       real :: last_particle_energy, last_field_energy, last_total_energy, last_time
+      logical :: first_energy_call
 
       !> Per-species closure scalars (nspec). Used for the per-species ascii
       !> files and the combined sums.
@@ -205,6 +206,10 @@ contains
       use grids_velocity, only: nmu, nvpa
       use parameters_physics, only: radial_variation
       use parallelisation_layouts, only: vmu_lo, kxkyz_lo
+      use arrays_distribution_function, only: gnew
+      use arrays_fields, only: phi
+      use grids_velocity, only: set_vpa_weights
+      use initialise_distribution_function, only: tstart
       use file_utils, only: open_output_file, flush_output_file
 
       implicit none
@@ -215,6 +220,7 @@ contains
       logical, intent(in) :: restart
 
       integer :: is, ion_count, elec_count
+      real, dimension(1, 1, 1) :: vmu_dummy
 
       if (write_energy_xy .and. (grid_option_switch /= grid_option_box .or. radial_variation)) then
          if (proc0) write (*, *) 'ERROR: write_energy_xy requires grid_option = box and radial_variation = .false.'
@@ -401,6 +407,28 @@ contains
       energy_diag%last_field_energy = 0.
       energy_diag%last_total_energy = 0.
       energy_diag%last_time = -1.0
+      energy_diag%first_energy_call = .true.
+
+      ! On a restart, reconstruct the energy baseline from the restored g and
+      ! phi so that the first post-restart derivative is a genuine finite
+      ! difference from tstart instead of (H - 0)/(t + 1).
+      if (restart) then
+         call set_vpa_weights(.true.)
+         energy_diag%factor_spec = spec%dens * spec%temp
+         call get_one_energy_term_kxkyz(gnew, gnew, energy_diag%factor_spec, energy_diag%energy_spec, &
+                                        energy_diag%particle_energy_sum, energy_diag%particle_energy_kxkyz)
+         energy_diag%particle_energy_sum = 0.5 * energy_diag%particle_energy_sum
+         energy_diag%energy_spec = 0.5 * energy_diag%energy_spec
+         energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
+         call get_field_energy(phi, energy_diag%field_energy_sum, energy_diag%field_energy_kxkyz, &
+                               .false., vmu_dummy, .false.)
+         call set_vpa_weights(.false.)
+         energy_diag%last_particle_energy = energy_diag%particle_energy_sum
+         energy_diag%last_field_energy = energy_diag%field_energy_sum
+         energy_diag%last_total_energy = energy_diag%particle_energy_sum + energy_diag%field_energy_sum
+         energy_diag%last_time = tstart
+         energy_diag%first_energy_call = .false.
+      end if
 
    end subroutine init_energy_diagnostic
 
@@ -1096,17 +1124,36 @@ contains
       !--------------------------------------------------------------------
       ! exact change in energy, kept SEPARATE from dedt_projected: the two
       ! differ for fast-evolving fields, so dedt_total is reported but never
-      ! equated to the projection. We track the previous diagnostic call's
-      ! particle/field energy and time over the whole run; on the first call
-      ! last_*_energy = 0 and last_time = -1.
+      ! equated to the projection.
+      !
+      ! The first row has no previous state: write zero derivatives and seed
+      ! the baseline. On a restart the baseline is seeded in
+      ! init_energy_diagnostic from tstart, so the first post-restart row is a
+      ! genuine finite difference (or zero if it is still at tstart).
       !--------------------------------------------------------------------
-      energy_diag%dedt_particle_sum = (particle_energy - energy_diag%last_particle_energy) / (code_time - energy_diag%last_time)
-      energy_diag%dedt_field_sum = (energy_diag%field_energy_sum - energy_diag%last_field_energy) / (code_time - energy_diag%last_time)
-      energy_diag%dedt_total_sum = energy_diag%dedt_particle_sum + energy_diag%dedt_field_sum
-      energy_diag%last_particle_energy = particle_energy
-      energy_diag%last_field_energy = energy_diag%field_energy_sum
-      energy_diag%last_total_energy = total_energy
-      energy_diag%last_time = code_time
+      if (energy_diag%first_energy_call) then
+         energy_diag%dedt_particle_sum = 0.
+         energy_diag%dedt_field_sum = 0.
+         energy_diag%dedt_total_sum = 0.
+         energy_diag%last_particle_energy = particle_energy
+         energy_diag%last_field_energy = energy_diag%field_energy_sum
+         energy_diag%last_total_energy = total_energy
+         energy_diag%last_time = code_time
+         energy_diag%first_energy_call = .false.
+      else if (code_time - energy_diag%last_time > 1.0e-12) then
+         energy_diag%dedt_particle_sum = (particle_energy - energy_diag%last_particle_energy) / (code_time - energy_diag%last_time)
+         energy_diag%dedt_field_sum = (energy_diag%field_energy_sum - energy_diag%last_field_energy) / (code_time - energy_diag%last_time)
+         energy_diag%dedt_total_sum = energy_diag%dedt_particle_sum + energy_diag%dedt_field_sum
+         energy_diag%last_particle_energy = particle_energy
+         energy_diag%last_field_energy = energy_diag%field_energy_sum
+         energy_diag%last_total_energy = total_energy
+         energy_diag%last_time = code_time
+      else
+         ! Restart baseline row at tstart: no interval has elapsed yet.
+         energy_diag%dedt_particle_sum = 0.
+         energy_diag%dedt_field_sum = 0.
+         energy_diag%dedt_total_sum = 0.
+      end if
 
       !--------------------------------------------------------------------
       ! ASCII output: 18 columns
