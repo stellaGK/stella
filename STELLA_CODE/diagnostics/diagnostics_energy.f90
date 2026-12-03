@@ -205,7 +205,8 @@ contains
       use grids_kxky, only: nakx, naky, nx, ny, grid_option_switch, grid_option_box
       use grids_z, only: nzgrid, ntubes
       use grids_velocity, only: nmu, nvpa
-      use parameters_physics, only: radial_variation
+      use parameters_physics, only: radial_variation, fphi
+      use calculations_tofrom_ghf, only: g_to_h
       use parallelisation_layouts, only: vmu_lo, kxkyz_lo
       use arrays_distribution_function, only: gnew
       use arrays_fields, only: phi
@@ -416,7 +417,12 @@ contains
       if (restart) then
          call set_vpa_weights(.true.)
          energy_diag%factor_spec = spec%dens * spec%temp
-         call get_one_energy_term_kxkyz(gnew, gnew, energy_diag%factor_spec, energy_diag%energy_spec, &
+         energy_diag%g_work = gnew
+         energy_diag%phi_work = phi
+         energy_diag%bpar_work = 0.
+         energy_diag%h_work = energy_diag%g_work
+         call g_to_h(energy_diag%h_work, energy_diag%phi_work, energy_diag%bpar_work, fphi)
+         call get_one_energy_term_kxkyz(energy_diag%h_work, energy_diag%h_work, energy_diag%factor_spec, energy_diag%energy_spec, &
                                         energy_diag%particle_energy_sum, energy_diag%particle_energy_kxkyz)
          energy_diag%particle_energy_sum = 0.5 * energy_diag%particle_energy_sum
          energy_diag%energy_spec = 0.5 * energy_diag%energy_spec
