@@ -70,6 +70,11 @@ module dissipation_hyper
    ! Variables calculated at initialisation
    real :: k2max  ! Maximum of the perpendicular wanumber squared, i.e., max(kperp**2)
    real :: tfac   ! Factor to define the ballooning angle theta0
+   
+   ! The denominator 1 + dt * D_hyper * (kperp**2/max(kperp**2))**2 of the perpendicular
+   ! hyper-dissipation on the (ky,kx,z) grid, and the time step for which it was calculated
+   real, dimension(:, :, :), allocatable :: hyper_denominator
+   real :: dt_hyper_denominator = -1.0
 
 contains
 
@@ -215,7 +220,7 @@ contains
       use parallelisation_layouts, only: vmu_lo
       
       ! Grids
-      use grids_kxky, only: aky, akx, naky
+      use grids_kxky, only: aky, akx, naky, nakx
       use grids_kxky, only: theta0, zonal_mode
       use grids_time, only: code_dt
       use grids_z, only: nzgrid, ntubes, zed
@@ -236,35 +241,40 @@ contains
       ! The perpendicular hyper-dissipation can be switched off, to use only the terms in z or vpa
       if (.not. hyp_perp) return
 
-      ! Assume we only have a single field line
-      ia = 1
+      ! Calculate the denominator once per time step size, instead of for every velocity point
+      if (.not. allocated(hyper_denominator) .or. dt_hyper_denominator /= code_dt) then
+         if (.not. allocated(hyper_denominator)) allocate (hyper_denominator(naky, nakx, -nzgrid:nzgrid))
+         dt_hyper_denominator = code_dt
 
-     ! Add hyper-dissipation of the form dg/dt = -D * (k/kmax)^4 * g
-     if (use_physical_ksqr) then
-     
-         do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-            g(:, :, :, :, ivmu) = g(:, :, :, :, ivmu) / (1. + code_dt * (spread(kperp2(:, :, ia, :), 4, ntubes) / k2max)**2 * D_hyper)
-         end do
-         
-      ! Avoid spatially dependent kperp if <use_physical_ksqr> = .false.
-      ! Use a simple s-alpha model: k_perp**2 = ky**2 ( 1 + hat{s}**2 (theta - theta0)**2 )
-      ! Add in hyper-dissipation of the form dg/dt = -D * (k/kmax)^4 * g
-      else
-         do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-            do it = 1, ntubes
-               do iz = -nzgrid, nzgrid
-                  do iky = 1, naky
-                     if (zonal_mode(iky)) then
-                        g(iky, :, iz, it, ivmu) = g(iky, :, iz, it, ivmu) / (1.+code_dt * (akx(:)**2 / k2max)**2 * D_hyper)
-                     else
-                        g(iky, :, iz, it, ivmu) = g(iky, :, iz, it, ivmu) / &
-                            (1. + code_dt * (aky(iky)**2 * (1.0 + tfac * (zed(iz) - theta0(iky, :))**2) / k2max)**2 * D_hyper)
-                     end if
-                  end do
+         ! Assume we only have a single field line
+         ia = 1
+
+         ! Add hyper-dissipation of the form dg/dt = -D * (k/kmax)^4 * g
+         if (use_physical_ksqr) then
+            hyper_denominator = 1. + code_dt * (kperp2(:, :, ia, :) / k2max)**2 * D_hyper
+
+         ! Avoid spatially dependent kperp if <use_physical_ksqr> = .false.
+         ! Use a simple s-alpha model: k_perp**2 = ky**2 ( 1 + hat{s}**2 (theta - theta0)**2 )
+         ! Add in hyper-dissipation of the form dg/dt = -D * (k/kmax)^4 * g
+         else
+            do iz = -nzgrid, nzgrid
+               do iky = 1, naky
+                  if (zonal_mode(iky)) then
+                     hyper_denominator(iky, :, iz) = 1.+code_dt * (akx(:)**2 / k2max)**2 * D_hyper
+                  else
+                     hyper_denominator(iky, :, iz) = &
+                         1. + code_dt * (aky(iky)**2 * (1.0 + tfac * (zed(iz) - theta0(iky, :))**2) / k2max)**2 * D_hyper
+                  end if
                end do
             end do
-         end do 
+         end if
       end if
+
+      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+         do it = 1, ntubes
+            g(:, :, :, it, ivmu) = g(:, :, :, it, ivmu) / hyper_denominator
+         end do
+      end do
 
    end subroutine advance_hyper_dissipation
  
