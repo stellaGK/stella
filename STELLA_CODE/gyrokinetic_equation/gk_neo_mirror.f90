@@ -101,7 +101,7 @@ contains
 
             do iz = -nzgrid, nzgrid
                 neo_mirror_apar(:, iz, ivmu) = neomirrorknob * code_dt * spec(is)%z * mu(imu) &
-                * b_dot_gradz(:, iz) * dbdzed(:, iz) * neo_vpa_fac(:, iz, ivmu) * maxwell_vpa(iv, is) &
+                * b_dot_gradz(:, iz) * dbdzed(:, iz) * neo_vpa_fac(iz, ivmu, 1) * maxwell_vpa(iv, is) &
                 * maxwell_mu(:, iz, imu, is) * maxwell_fac(is) / (spec(is)%mass * vpa(iv) )
             end do
         end do

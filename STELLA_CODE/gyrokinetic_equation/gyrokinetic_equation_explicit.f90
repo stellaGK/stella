@@ -370,11 +370,7 @@ contains
 
          ! Advance HO corrections explicitly. 
          if (neoclassical_is_enabled()) then
-             ! If apar is switched on, we must advance the neoclassical mirror correction. 
-             if (include_apar .and. include_neoclassical_mirror .and. .not. neoclassical_mirror_implicit) then
-                 call advance_neo_mirror_explicit(pdf, phi, apar, bpar, rhs)
-             end if
-
+             ! Advance the neoclassical mirror term(s).
              if (include_neoclassical_mirror .and. .not. neoclassical_mirror_implicit) then
                  call advance_neo_mirror_explicit(pdf, phi, apar, bpar, rhs)
              end if
