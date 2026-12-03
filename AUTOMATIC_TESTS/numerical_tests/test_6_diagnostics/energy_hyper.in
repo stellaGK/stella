@@ -153,10 +153,11 @@
 !                     Hyper-dissipation terms switched on
 !===============================================================================
 &hyper_dissipation
-  d_hyper = 0.5
+  include_perpendicular_hyper_dissipation = .true.
+  include_vpa_hyper_dissipation = .true.
+  include_zed_hyper_dissipation = .true.
+  d_perp = 0.5
   d_vpa = 0.5
   d_zed = 0.5
-  hyp_vpa = .true.
-  hyp_zed = .true.
   use_physical_ksqr = .true.
 /

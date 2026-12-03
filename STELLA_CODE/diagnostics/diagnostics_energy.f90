@@ -132,7 +132,7 @@ module diagnostics_energy
       real, dimension(:), allocatable :: diss_vpa_spec, diss_zed_spec, diss_perp_spec
       real, dimension(:), allocatable :: nonlinearity_spec, streaming_spec, mirror_spec, drifts_spec
 
-      !> Per-species prefactor (dens*temp, or -D_hyper*dens*temp for diss_perp)
+      !> Per-species prefactor (dens*temp)
       real, dimension(:), allocatable :: factor_spec
 
       !> Work arrays for the velocity/spatial integrals in the projections.
@@ -142,8 +142,8 @@ module diagnostics_energy
       !> Diagnostic-owned work arrays. The diagnostic must not borrow the
       !> time-advance scratch (g0..g4, gvmu0) and must not mutate the simulation
       !> arrays (gnew, phi, apar, bpar, fields_updated, wgts_vpa).
-      complex, dimension(:, :, :, :, :), allocatable :: g_work, h_work, rhs_work, product_work
-      complex, dimension(:, :, :, :), allocatable :: phi_work, bpar_work
+      complex, dimension(:, :, :, :, :), allocatable :: g_work, h_work, rhs_work, product_work, g_increment_work
+      complex, dimension(:, :, :, :), allocatable :: phi_work, apar_work, bpar_work
       complex, dimension(:, :, :), allocatable :: vmu_work
 
       !> Per-mode (kxkyz representation) closure terms,
@@ -280,6 +280,10 @@ contains
          allocate (energy_diag%g_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
          energy_diag%g_work = 0.
       end if
+      if (.not. allocated(energy_diag%g_increment_work)) then
+         allocate (energy_diag%g_increment_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+         energy_diag%g_increment_work = 0.
+      end if
       if (.not. allocated(energy_diag%h_work)) then
          allocate (energy_diag%h_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
          energy_diag%h_work = 0.
@@ -295,6 +299,10 @@ contains
       if (.not. allocated(energy_diag%phi_work)) then
          allocate (energy_diag%phi_work(naky, nakx, -nzgrid:nzgrid, ntubes))
          energy_diag%phi_work = 0.
+      end if
+      if (.not. allocated(energy_diag%apar_work)) then
+         allocate (energy_diag%apar_work(naky, nakx, -nzgrid:nzgrid, ntubes))
+         energy_diag%apar_work = 0.
       end if
       if (.not. allocated(energy_diag%bpar_work)) then
          allocate (energy_diag%bpar_work(naky, nakx, -nzgrid:nzgrid, ntubes))
@@ -745,12 +753,11 @@ contains
       use grids_velocity, only: wgts_vpa, wgts_mu, maxwell_fac, maxwell_vpa, maxwell_mu
       use parameters_physics, only: fphi
       use calculations_tofrom_ghf, only: g_to_h
-      use grids_kxky, only: naky, nakx, nx, ny, naky_all, ikx_max
+      use grids_kxky, only: naky, nakx, nx, ny, naky_all, ikx_max, akx
       use grids_time, only: code_time, code_dt
       use parameters_physics, only: include_nonlinear
-      use dissipation_hyper, only: D_hyper, k2max, ksqr_model, advance_hyper_zed, advance_hyper_vpa, hyp_vpa, hyp_zed
-      use gk_magnetic_drift, only: advance_wdriftx_explicit, advance_wdrifty_explicit
-      use gk_drive, only: advance_wstar_explicit
+      use dissipation_hyper, only: hyp_perp, advance_hyper_dissipation, advance_hyper_zed, advance_hyper_vpa, hyp_vpa, hyp_zed
+      use gyrokinetic_equation_explicit, only: advance_wdrift_and_wstar_explicit_flux_tube
       use gk_parallel_streaming, only: advance_parallel_streaming_explicit
       use gk_mirror, only: advance_mirror_explicit
       use gk_ExB_nonlinearity, only: advance_ExB_nonlinearity
@@ -782,16 +789,28 @@ contains
       real :: heat_sources_sum, total_energy
       real, dimension(ny, nx) :: h_xy
       logical :: restart_time_step
+      logical :: add_wdrifty, add_wdriftx
+      logical :: do_hyp_vpa, do_hyp_zed, do_hyp_perp
 
-      ! Gate the drive and drifts (drifts) terms exactly like the GKE advance:
-      ! the drive is on when include_drive is set, the drifts on when the knob is
-      ! nonzero; the perpendicular hyperdiffusion on when D_hyper > 0.
-      ! Note: advance_wstar_explicit / advance_wdriftx|y_explicit still return 0 in
-      ! the off case (coefficient zero), but guarding here keeps the diagnostics
-      ! exactly zero (and cheaper) when the term is disabled.
+      ! Gate the drive, drifts and hyper terms exactly like the GKE advance:
+      ! drive on include_drive, drifts on the drift knobs (including the
+      ! all-kx-zero condition), and hyper on hyper_dissipation plus the
+      ! corresponding switch. The fused drift+drive routine applies the same
+      ! internal guards; the outer gate just avoids work when a term is off.
 
       restart_time_step = .false.
       ia = 1
+
+      ! Read the hyper switches only when hyper dissipation was initialised.
+      ! hyp_vpa/hyp_zed/hyp_perp are not set when hyper_dissipation is false.
+      do_hyp_vpa = .false.
+      do_hyp_zed = .false.
+      do_hyp_perp = .false.
+      if (hyper_dissipation) then
+         do_hyp_vpa = hyp_vpa
+         do_hyp_zed = hyp_zed
+         do_hyp_perp = hyp_perp
+      end if
 
       !--------------------------------------------------------------------
       ! Zero all outputs
@@ -923,7 +942,8 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 1), 'energy drive')
          if (include_drive) then
             g1 = 0.
-            call advance_wstar_explicit(phi, g1)
+            call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
+                                                             mod_bpar, g1, term='drive', time_it=.false.)
             g1 = g1 / code_dt
             call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%drive_spec, drive_sum, &
                                            energy_diag%drive_kxkyz, write_energy_xy, energy_diag%drive_xy_z)
@@ -956,7 +976,7 @@ contains
          ! col 12: hyp_v (parallel-velocity hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 3), 'energy diss_vpa')
-         if (hyper_dissipation .and. hyp_vpa) then
+         if (do_hyp_vpa) then
             energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_hyper_vpa(g, g1)
@@ -974,7 +994,7 @@ contains
          ! col 13: hyp_z (z hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 4), 'energy diss_zed')
-         if (hyper_dissipation .and. hyp_zed) then
+         if (do_hyp_zed) then
             energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_hyper_zed(g, g1)
@@ -992,18 +1012,15 @@ contains
          ! col 14: hyp_x/y (perpendicular hyperdiffusion)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 5), 'energy diss_perp')
-         if (hyper_dissipation .and. D_hyper > 0.0) then
-            energy_diag%factor_spec = -D_hyper * spec%dens * spec%temp
-            do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-               iv = iv_idx(vmu_lo, ivmu)
-               imu = imu_idx(vmu_lo, ivmu)
-               is = is_idx(vmu_lo, ivmu)
-               do it = 1, ntubes
-                  do iz = -nzgrid, nzgrid
-                     g1(:, :, iz, it, ivmu) = g(:, :, iz, it, ivmu) * (ksqr_model(:, :, iz, it) / k2max)**2
-                  end do
-               end do
-            end do
+         if (do_hyp_perp) then
+            ! Use the actual implicit increment of the perpendicular hyper
+            ! advance. advance_hyper_dissipation applies the same k_perp^2 model
+            ! as the time advance (physical or s-alpha) and returns g unchanged
+            ! when hyp_perp is off.
+            energy_diag%g_increment_work = energy_diag%g_work
+            call advance_hyper_dissipation(energy_diag%g_increment_work)
+            g1 = (energy_diag%g_increment_work - energy_diag%g_work) / code_dt
+            energy_diag%factor_spec = spec%dens * spec%temp
             call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_spec, diss_perp_sum, &
                                            energy_diag%diss_perp_kxkyz, write_energy_xy, energy_diag%diss_perp_xy_z)
             if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_vmu)
@@ -1074,11 +1091,13 @@ contains
          ! knobs (matching the GKE advance), not just the master flags.
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 9), 'energy drifts')
-         if (abs(xdriftknob) > epsilon(0.0) .or. abs(ydriftknob) > epsilon(0.0)) then
+         add_wdrifty = abs(ydriftknob) > epsilon(0.0)
+         add_wdriftx = abs(xdriftknob) > epsilon(0.0) .and. maxval(abs(akx)) > epsilon(0.0)
+         if (add_wdrifty .or. add_wdriftx) then
             energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
-            call advance_wdriftx_explicit(g, phi, mod_bpar, g1)
-            call advance_wdrifty_explicit(g, phi, mod_bpar, g1)
+            call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
+                                                             mod_bpar, g1, term='drift', time_it=.false.)
             g1 = g1 / code_dt
             call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%drifts_spec, drifts_sum, &
                                            energy_diag%drifts_kxkyz, write_energy_xy, energy_diag%drifts_xy_z)

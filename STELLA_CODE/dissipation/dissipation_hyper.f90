@@ -55,9 +55,8 @@ module dissipation_hyper
    public :: advance_hyper_zed
    
    ! Variables specified in the input file
-   public :: D_hyper, D_zed, D_vpa
-   public :: hyp_vpa, hyp_zed
-   public :: k2max
+   public :: D_zed, D_vpa
+   public :: hyp_vpa, hyp_zed, hyp_perp
 
    private
 
