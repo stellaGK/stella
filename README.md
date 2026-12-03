@@ -2,26 +2,24 @@
 
 [![Check stella](https://github.com/stellaGK/stella/actions/workflows/check_stella.yml/badge.svg)](https://github.com/stellaGK/stella/actions/workflows/check_stella.yml)
 
-$\texttt{stella}$ solves the gyrokinetic-Poisson system of equations in the local limit
-using an operator-split, implicit-explicit numerical scheme. It is capable of
-evolving electrostatic fluctuations with fully kinetic electrons and an
-arbitrary number of ion species in general magnetic geometry, including
-stellarators.
+$\texttt{stella}$ solves the gyrokinetic-Poisson system of equations in the local limit using an operator-split, implicit-explicit numerical scheme. It is capable of evolving electrostatic and electromagnetic fluctuations with fully kinetic electrons and an arbitrary number of ion species in general magnetic geometry, including stellarators.
 
 A detailed $\texttt{stella}$ manual will be released in the coming months, which will be available on the GitHub repository, as well as on arXiv.
 
 <br><br>
 
 ## Table of contents
+- [Quick start](#quick-start)
 - [Dependencies](#dependencies)
 - [Installation and Compilation](#installation-and-compilation)
-   * [CMake](#cmake)
    * [Make](#make)
-- [New input variables](#new-input-variables)
+   * [CMake](#cmake)
+- [Running stella](#running-stella)
+- [Input files](#input-files)
 - [Verification of stella output](#verification-of-stella-output)
    * [Set-up the automatic tests](#set-up-the-automatic-tests)
    * [Run numerical tests](#run-numerical-tests)
-- [Acknowledgments](#acknowledgments)
+- [Acknowledgements](#acknowledgements)
    * [Gyrokinetic model & physics extensions](#gyrokinetic-model-and-physics-extensions)
    * [Magnetic geometries](#magnetic-geometries)
    * [Code infrastructure](#code-infrastructure)
@@ -32,48 +30,115 @@ A detailed $\texttt{stella}$ manual will be released in the coming months, which
 
 <br><br>
 
+## Quick start
+
+On Ubuntu, the following commands download, compile and run $\texttt{stella}$:
+
+```bash
+git clone https://github.com/stellaGK/stella.git
+cd stella
+sudo apt install gfortran make libfftw3-dev libnetcdf-dev libnetcdff-dev netcdf-bin openmpi-bin libopenmpi-dev libblas-dev liblapack-dev
+export STELLA_SYSTEM=gnu_ubuntu
+make -j 4
+mkdir -p ../stella_runs/first_run
+cp DOCUMENTATION/example_input_files/miller_linear_CBC.in ../stella_runs/first_run/
+cd ../stella_runs/first_run
+mpirun -n 4 ../../stella/stella miller_linear_CBC.in
+```
+
+This runs a linear simulation of the Cyclone Base Case ITG mode (Miller geometry, adiabatic electrons) at four values of $k_y$, which takes about a minute on 4 cores. The growth rates and frequencies are written to `miller_linear_CBC.omega`, and the expected values, which agree with GENE, GS2, GX and CGYRO, are listed at the top of the input file; see [Running stella](#running-stella) for the other output files. On macOS, see [Make](#make) for the Homebrew packages and paths.
+
+
+<br><br>
+
 ## Dependencies
 
-In order to compile and run $\texttt{stella}$, install the following libraries:
-- A Fortran compiler, typically $\texttt{gfortan}$ on Ubuntu, or $\texttt{gcc}$ on macOS.
-- NetCDF libraries in order to write the diagnostics.
-- Libraries for linear algebra routines, such as $\texttt{blas}$ and $\texttt{lapack}$.
-- An implementation of $\texttt{MPI}$ for parallel runs.
-- FFTW for computing discrete Fourier transformations.
-- The $\texttt{make}$ or $\texttt{cmake}$ library, for building the code.
-- Python utilities for the automatic tests.
+In order to compile and run $\texttt{stella}$, install the following:
+- A Fortran compiler, typically $\texttt{gfortran}$ (on macOS it comes with the $\texttt{gcc}$ package of Homebrew).
+- An implementation of $\texttt{MPI}$, such as OpenMPI.
+- The NetCDF Fortran library, to write the diagnostics.
+- FFTW3, to compute the discrete Fourier transforms.
+- BLAS and LAPACK, for the linear algebra routines.
+- $\texttt{make}$ or $\texttt{cmake}$, to build the code.
+- Python 3, for the automatic tests and the post-processing.
 
-Note that the following libraries are optional:
-- NetCDF Fortran
-- FFTW3
-- LAPACK
+NetCDF, FFTW3 and LAPACK can be switched off at compile time (see [CMake](#cmake)), but nonlinear simulations need FFTW3 and the diagnostics need NetCDF, so in practice all of them are required.
+
+On Ubuntu:
+
+```bash
+sudo apt install gfortran make libfftw3-dev libnetcdf-dev libnetcdff-dev netcdf-bin openmpi-bin libopenmpi-dev libblas-dev liblapack-dev
+```
+
+On macOS (with [Homebrew](https://brew.sh)):
+
+```bash
+brew install gcc make openmpi fftw netcdf-fortran
+```
+
+The submodules of $\texttt{stella}$ (in `EXTERNALS/`) are downloaded automatically during the first build. They can also be downloaded by hand with `git submodule update --init --recursive`.
 
 
 <br><br>
 
 ## Installation and Compilation
 
-There are two ways to build stella: using $\texttt{CMake}$ or plain $\texttt{make}$.
+There are two ways to build $\texttt{stella}$: using plain $\texttt{make}$ or $\texttt{CMake}$. Both create the executable `stella` in the main folder of the repository.
+
+
+<br>
+
+### Make
+
+1. Set `STELLA_SYSTEM` to the system on which you are compiling, e.g. `gnu_ubuntu` or `macos`, which are tested automatically on GitHub. The supported systems are the files `COMPILATION/Makefiles/Makefile.<system>`.
+2. Optionally, set the following environment variables to override the locations of the libraries in the `Makefile.<system>` file:
+   - `FFTW_LIB_DIR`: directory containing libfftw3
+   - `FFTW_INC_DIR`: directory containing fftw3.f
+   - `NETCDF_LIB_DIR`: directory containing libnetcdff
+   - `NETCDF_INC_DIR`: directory containing netcdf.inc
+3. Run `make`, or `make -j 4` to compile on 4 cores.
+
+On Ubuntu:
+
+```bash
+export STELLA_SYSTEM=gnu_ubuntu
+make -j 4
+```
+
+On macOS with Homebrew:
+
+```bash
+export STELLA_SYSTEM=macos
+export FFTW_LIB_DIR=$(brew --prefix fftw)/lib/
+export FFTW_INC_DIR=$(brew --prefix)/include/
+export NETCDF_LIB_DIR="$(brew --prefix)/lib -L$(brew --prefix netcdf-fortran)/lib/"
+export NETCDF_INC_DIR=$(brew --prefix netcdf-fortran)/include/
+make -j 4
+```
+
+Add the `export` lines to your `~/.bashrc` (or `~/.zshrc`) so that they are set in every new terminal. After changing the source code, `make` recompiles only what is needed; run `make depend` first when you add a new Fortran file or `use` statement. To clean the directory, the following commands exist:
+
+```
+make clean              # Removes compiled stella files, utils files and mini_libstell files
+make clean-quick        # Only removes the compiled stella files, not the utils and mini_libstell files
+make clean-submodules   # Clean + Remove git_version, neasyf and pFUnit folders
+make distclean          # Clean + Remove stella executable + Invoke clean on pFUnit
+```
 
 
 <br>
 
 ### CMake
 
-**Note**: If you have previously built stella with plain `make` you
-_must_ run `make clean` before attempting to build with CMake, or the
-existing built objects will interfere with the CMake build.
+**Note**: If you have previously built $\texttt{stella}$ with plain `make` you _must_ run `make clean` before attempting to build with CMake, or the existing built objects will interfere with the CMake build.
 
-Building stella with CMake requires CMake >= 3.16. You can download
-the latest version from the [CMake
-website](https://cmake.org/download/), but it is often easier to
-install with `pip`:
+Building $\texttt{stella}$ with CMake requires CMake >= 3.16. You can download the latest version from the [CMake website](https://cmake.org/download/), but it is often easier to install with `pip`:
 
 ```
 pip install cmake
 ```
 
-Building stella is then a matter of first configuring the build:
+Building $\texttt{stella}$ is then a matter of first configuring the build:
 
 ```
 cmake . -B COMPILATION/build_cmake
@@ -82,15 +147,14 @@ cmake . -B COMPILATION/build_cmake
 and then building proper:
 
 ```
-cmake --build COMPILATION/build_cmake
+cmake --build COMPILATION/build_cmake -j 4
 ```
 
-You may need to pass a few flags to the first `cmake` command to tell
-it where to find some dependencies:
+The executable is written to `COMPILATION/build_cmake/stella`, with a symbolic link `stella` in the main folder. You may need to pass a few flags to the first `cmake` command to tell it where to find some dependencies:
 
 ```
-cmake . -B build \
-  -DnetCDFFortran_ROOT=/path/to/netcdf/fortran
+cmake . -B COMPILATION/build_cmake \
+  -DnetCDFFortran_ROOT=/path/to/netcdf/fortran \
   -DFFTW_ROOT=/path/to/fftw
 ```
 
@@ -99,87 +163,60 @@ There are a few build options:
 - `STELLA_ENABLE_LAPACK`: Enable LAPACK (default: on)
 - `STELLA_ENABLE_FFT`: Enable FFTs (default: on)
 - `STELLA_ENABLE_NETCDF`: Enable NetCDF (default: on)
-- `STELLA_ENABLE_DOUBLE`: Promotes precisions of real and complex to double
-  (default: on)
-- `STELLA_ENABLE_LOCAL_SPFUNC`: Enable local special functions" (default: off)
+- `STELLA_ENABLE_DOUBLE`: Promotes the precision of reals and complex numbers to double (default: on)
+- `STELLA_ENABLE_LOCAL_SPFUNC`: Enable local special functions (default: off)
 - `STELLA_ENABLE_NAGLIB`: Use the NAG library (default: off)
-- `STELLA_ENABLE_POSIX`: Enable POSIX functions for command line functionality
-  (default: off)
+- `STELLA_ENABLE_POSIX`: Enable POSIX functions for command line functionality (default: off)
 - `STELLA_ENABLE_F200X`: Enable use of F2003/F2008 functionality (default: on)
 
-You can turn these on or off with `-D<option name>=ON/OFF`. You can
-get a complete list of options by running the following in a build
-directory:
+You can turn these on or off with `-D<option name>=ON/OFF`. You can get a complete list of options by running the following in a build directory:
 
 ```
 cmake -LH
 ```
 
 
-<br>
+<br><br>
 
-### Make
+## Running stella
 
-The other build system uses plain `make`:
-
-1. Set `STELLA_SYSTEM='system'`, with `system` replaced by the appropriate system on
-   which you are running. See the `COMPILATION/Makefiles/` directory for a list of supported
-   systems.
-2. Optionally, set the following environment variables to override the locations
-   in the `STELLA_SYSTEM` Makefile:
-   - `FFTW_LIB_DIR`: directory containing libfftw3
-   - `FFTW_INC_DIR`: directory including fftw3.f
-   - `NETCDF_LIB_DIR`: directory containing libnetcdff
-   - `NETCDF_INC_DIR`: directory including netcdf.inc
-4. Set the environment variable `MAKEFLAGS=-IMakefiles`, or set `-IMakefiles`
-   when you run `make`
-5. Run `make`
-
-For example, to compile on Ubuntu:
+$\texttt{stella}$ reads one input file, and is run with MPI from the folder that contains it:
 
 ```bash
-# Using bash:
-export STELLA_SYSTEM=gnu_ubuntu
-export MAKEFLAGS=-IMakefiles
-make
-
-# Or in one line:
-make -IMakefiles STELLA_SYSTEM=gnu_ubuntu
-```
-In summary the exports of `STELLA_SYSTEM` and `MAKEFLAGS` are set, compiling stella is achieved through:
-```
-make clean
-make depend
-make
-```
-To `clean` the directory, the following commands exist:
-```
-make clean              # Removes compiled stella files, utils files and mini_libstell files
-make clean-quick        # Only removes the compiled stella files, not the utils and mini_libstell files
-make clean-submodules   # Clean + Remove git_version, neasyf and pFUnit folders
-make distclean          # Clean + Remove stelle executable + Invoke clean on pFUnit
+mpirun -n 4 /path/to/stella/stella input.in
 ```
 
+All output files start with the name of the input file:
+- `input.out.nc`: all diagnostics (fields, fluxes, moments, geometry, grids) in NetCDF format.
+- `input.out`: the time traces of $|\phi|^2$, $|A_\parallel|^2$ and $|B_\parallel|^2$ that are also written to the screen.
+- `input.fluxes`: the particle, momentum and heat fluxes of each species versus time.
+- `input.omega`: the frequency $\omega$ and growth rate $\gamma$ of every $(k_x, k_y)$ mode versus time (linear simulations).
+- `input.geometry`: the geometric coefficients along the field line.
+- `input.final_fields`: the electrostatic potential at the end of the simulation.
+- `input.error`: warnings and errors; check this file when a simulation stops early.
+- `input.input`: the input file with all variables, including the default values that were not set.
 
+Good starting points for new simulations are the linear Cyclone Base Case example `DOCUMENTATION/example_input_files/miller_linear_CBC.in` and the default input file, which lists every input variable (see [Input files](#input-files)). The input files of the automatic tests in `AUTOMATIC_TESTS/numerical_tests/` show how to switch on other options, but they use very coarse grids and only a few time steps. Stellarator simulations need a $\texttt{VMEC}$ equilibrium (`vmec_filename`); the W7-X standard configuration and the NCSX equilibrium `wout_161s1.nc` are included in `DOCUMENTATION/VMEC_equilibria/`. The output can be plotted with the python package in `POST_PROCESSING/stellapy` (see its `README`) or read directly with `netCDF4` or `xarray` in python.
 
 
 <br><br>
 
-## New input variables
+## Input files
 
-Many of the namelists and variable names have been changed throughout the years to make them more intuitive. An up-to-date default $\texttt{stella}$ input file can be found at:
+Many of the namelists and variable names have been changed throughout the years to make them more intuitive. An up-to-date default $\texttt{stella}$ input file, which lists every input variable with its default value, can be found at:
 
 ```
 STELLA_CODE/read_namelists_from_input_file/default_input_file.in
 ```
 
-To convert old $\texttt{stella}$ input files to the new format, run the following command in the folder containing the input file:
+To convert input files of older $\texttt{stella}$ versions (v0.5 to v0.8) to the new format, run the following command in the folder containing the input files, where `/path/to/stella` is the folder of this repository:
 
 ```
-python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py
+python3 /path/to/stella/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py
 ```
 
 Changes to the input variables:
+- `boundary_option = 'non-twisting'` (namelist `z_boundary_condition`) selects the non-twisting flux tube of Ball and Brunner (2021).
 - The options of the Fokker–Planck operator, now called the Landau operator (see the next item), have been renamed (November 2026). `&collisions_landau` (`&collisions_fokker_planck` before) holds the choices a user makes: `field_part_model` (was `fieldpart`; now `'hirshman-sigmar'` by default with implicit collisions, since without the field-particle part the collisions conserve neither momentum nor energy and zonal flows decay too fast) and `include_flr_terms` (was `cfac`), and the knobs that isolate the effect of a collision channel: `include_like_species_collisions`/`include_unlike_species_collisions` (were `intraspec`/`interspec`), `scale_nu_ii`, `scale_nu_ie`, `scale_nu_ee`, `scale_nu_ei` (were `iiknob`, `ieknob`, `eeknob`, `eiknob`) and `scale_flr_terms` (was `cfac` other than 0 or 1). The options that change the operator for tests of the operator itself moved to the new namelist `&collisions_landau_developers`, under clearer names: `include_mixed_derivative_terms` (was `nuxfac`), `exact_conservation`, the single switch to conserve momentum and energy to machine precision (it replaces `exact_conservation_tp`: stella chooses the algorithm from the $\mu$ grid; it needs `include_mixed_derivative_terms = .false.` and `conservative_wgts_vpa = .true.`), `testpart` → `include_test_particle_part`, `lmax`/`jmax` → `field_particle_lmax`/`field_particle_jmax`, `deflknob` → `include_pitch_angle_scattering`, `eideflknob`/`eiediffknob` → `spitzer_scale_pitch_angle_scattering_ei`/`spitzer_scale_energy_diffusion_ei`, `vpa_operator`/`mu_operator` → `include_vpa_derivatives`/`include_mu_derivatives`, `no_j1l1`, `no_j1l2`, `no_j0l2` → `include_j1_l1_term`, `include_j1_l2_term`, `include_j0_l2_term`, `eimassr_approx` → `mass_ratio_approximation_ei`, `density_conservation` → `conservative_test_particle_density`, `density_conservation_tp` → `field_particle_density_from_test_particle`, `i1fac`/`i2fac` → `spitzer_scale_epar`/`spitzer_scale_grad_t`, and `spitzer_problem`); stella prints a warning whenever one of them is changed. The old names, and `exact_conservation`, are still read from the old namelist `&collisions_fokker_planck` (not from `&collisions_landau`), with a note naming the new option; setting both the old and the new name stops stella. The explicit Fokker–Planck algorithm, which has only the test-particle part and only like-species collisions, is now a developer option (`use_explicit_algorithm = .true.`). `nvel_local` is ignored (it set up a grid that was never used), and `advfield_coll = .false.` has been removed. The input converter writes the new names.
 - The options of the hyper-dissipation (namelist `hyper_dissipation`) and of the Dougherty operator (namelist `collisions_dougherty`) have been renamed (November 2026): `d_hyper` → `d_perp`, `hyp_zed` → `include_zed_hyper_dissipation`, `hyp_vpa` → `include_vpa_hyper_dissipation`, `vpa_operator` → `include_vpa_operator` and `mu_operator` → `include_mu_operator`. The new option `include_perpendicular_hyper_dissipation = .false.` switches off the perpendicular hyper-dissipation, to use only the hyper-dissipation in $z$ or $v_\parallel$ (before, this needed `d_hyper = 0`). The old names are still read, with a note naming the new option; setting both the old and the new name stops stella. The input converter writes the new names.
 - The Fokker–Planck operator is now called the Landau operator (November 2026), since the Dougherty, Lorentz and Sugama operators are Fokker–Planck operators too: it is the linearised Landau operator of [von Boetticher et al. 2024](https://doi.org/10.1088/1361-6587/ad6c7c), with an exact test-particle part and a field-particle part from the expansion of Hirshman and Sigmar, truncated at `field_particle_lmax` and `field_particle_jmax`. `collision_model = 'fokker-planck'` → `'landau'`, `&collisions_fokker_planck` → `&collisions_landau` and `&collisions_fokker_planck_developers` → `&collisions_landau_developers`, and the switch of the field-particle part is now `field_part_model = 'hirshman-sigmar'` (the default with implicit collisions) or `'none'` (the test-particle operator alone), instead of `include_field_particle_part` (`fieldpart` before). The old names are still read, with a note, and setting both the old and the new namelist or option stops stella; the input converter writes the new names. The conservation options of `&collisions_landau_developers` implement these equations of the paper: `conservative_test_particle_density` the conservative discretisation of the test-particle part on the equally spaced grids (eqs. 55–56 and 60), `field_particle_density_from_test_particle` the density-restoring term $F^*_0\psi$ on the Gauss–Laguerre $\mu$ grid (eqs. 83–84), stella always removes the density moment of the energy-exchange ($l = 0$) terms with $F^*_0$ of eq. 84 (eq. 85; `exact_field_particle_density` (`density_conservation_field` before), which removed it again with $F_0$, only changed the results by round-off and is no longer used: it is ignored with a note), and `exact_conservation` the momentum- and energy-restoring terms computed from the test-particle operator (eqs. 89 and 93 on the equally spaced $\mu$ grid, eqs. 86 and 90 on the Gauss–Laguerre grid). The paper defines conservation at $k_\perp = 0$ (eq. 94): the finite-Larmor-radius terms (the classical diffusion and the Bessel functions) change the gyrocentre density, momentum and energy physically.
@@ -245,10 +282,38 @@ make numerical-tests-slow
 
 <br><br>
 
-## Acknowledgments
+## Acknowledgements
 
-Disclaimer: This section is incomplete.
-It is the responsibility of the respective authors to list their contributions to the $\texttt{stella}$ code.
+### Authors
+
+$\texttt{stella}$ was written by M. Barnes and is described in the original $\texttt{stella}$ paper by M. Barnes, F. I. Parra and M. Landreman [[2019 - Barnes - Journal of Computational Physics](https://doi.org/10.1016/j.jcp.2019.01.025)]. The authors of $\texttt{stella}$ are listed in `CITATION.cff`, in the order in which they should be cited. Their main contributions are:
+
+- **M. Barnes** wrote $\texttt{stella}$ in 2018: the operator-split, implicit-explicit numerical scheme, the electrostatic flux-tube code, the parallel nonlinearity, the semi-Lagrangian mirror term and the coupling to $\texttt{VMEC}$ geometry, and has supervised its development since.
+- **F. I. Parra** is a co-author of the original $\texttt{stella}$ paper.
+- **M. Landreman** is a co-author of the original $\texttt{stella}$ paper and wrote the $\texttt{VMEC}$ interface (2018).
+- **G. Acton** is implementing the full-flux-surface version, added the sheared slab and GVEC geometries, parallelised the Fokker–Planck operator over its own data layout, fixed the parallel boundary conditions and the dependence of the collision operators on the number of processors, and reorganised the code with H. Thienpondt (2022–2026).
+- **H. Thienpondt** set up the automatic tests, reorganised the code with G. Acton, added the distribution-function diagnostics, the adaptive CFL time step, `autostop`, the code timers and the NUMA parallelisation of the response matrix, and fixed many bugs (2022–2026).
+- **M. Hardman** implemented the electromagnetic extension, with $A_\parallel$ and $B_\parallel$ (2024).
+- **R. Davies** helped with the electromagnetic extension, in particular the centring of the electromagnetic terms in the parallel streaming (2022–2023).
+- **D. A. St-Onge** developed the radially global version and the LU decomposition of the response matrix (2022).
+- **A. von Boetticher** implemented the linearised Fokker–Planck collision operator (2021).
+- **P. Hill** set up the CMake and make compilation, the pFUnit unit tests, the integrated tests and the continuous integration on GitHub Actions, the $\texttt{Ford}$ documentation, the licence and the citation file, and the NetCDF output with `neasyf` (2021–2022).
+- **S. Stroteich** added hyper-dissipation in $(v_\parallel, z)$ and the strong-stability-preserving and RK6-4 explicit time integrators (2024–2026).
+- **A. González-Jerez** implemented the stellarator-symmetric parallel boundary conditions of Martin et al. (2021).
+- **V. Seitz** extended the CMake set-up to newer compilers (`ifx`), with OpenMP and standard-compliant Fortran 2008 (2025–2026).
+- **Y. Zhang** added the turbulent stress diagnostics for studying zonal flows, and found that the upwinding in $z$ spoils electromagnetic simulations at low $k_y$ (2025–2026).
+- **L. Podavini** added the z-pinch geometry with M. Barnes (2023–2024).
+- **J. M. García Regaña** added the writing and reading of the response matrices (`mat_gen`, `mat_read`), the flux diagnostics as a function of $(k_x, k_y)$, the first version of `stellapy`, and makefiles and module files for several clusters (2019–2025).
+- **J. F. Parisi** added the `bess_fac` species variable, the toroidal and poloidal magnetic field in the geometry output, and the `gradpar_zeta_prefac` knob for $\texttt{VMEC}$ geometry (2021–2022).
+- **D. Dickinson** added the frequency `omega` to the NetCDF output and ported the tests of the input converter (2021–2022).
+- **S. Buller** added exponentially spaced $k_y$ grids, the error handling of `mini_libstell`, `zed_scalefac` in the NetCDF output and the makefile for Perlmutter (2023–2024).
+- **W. Dorland, M. Kotschenreuther, R. Numata, J. T. Parker, C. M. Roach and T. Tatsuno** are authors of $\texttt{GS2}$, see below.
+
+### GS2
+
+$\texttt{stella}$ is built on the $\texttt{GS2}$ gyrokinetic code ([gyrokinetics.gitlab.io/gs2](https://gyrokinetics.gitlab.io/gs2/)): many of its utility modules (e.g. the MPI, file, input and text-option utilities and the Miller geometry) and parts of its design were taken from $\texttt{GS2}$. We therefore credit the developers of $\texttt{GS2}$, among them W. Dorland, M. Kotschenreuther, R. Numata, J. T. Parker, C. M. Roach and T. Tatsuno, and the authors of the original utility modules (M. A. Beer, W. Dorland, P. B. Snyder, Q. P. Liu and G. W. Hammett).
+
+The sections below list the contributions to $\texttt{stella}$ in more detail. It is the responsibility of the respective authors to list their contributions.
 
 ### Gyrokinetic model and physics extensions
 
@@ -257,20 +322,27 @@ It is the responsibility of the respective authors to list their contributions t
 - A Linearised Fokker-Planck collision model has been implemented by A. von Boetticher in August 2021, as detailed in [[2024 - A. von Boetticher - Plasma Physics and Controlled Fusion](https://doi.org/10.1088/1361-6587/ad6c7c)].
 - Stellarator-symmetric parallel boundary conditions have been implemented by A. González-Jerez in November 2021, based on [[2018 - Martin - Plasma Physics and Controlled Fusion](https://doi.org/10.1088/1361-6587/aad38a)].
 - The radially global version of the $\texttt{stella}$ code has been developed by D. A. St-Onge in 2022, as detailed in [[2022 - D. A. St-Onge - Journal of Computational Physics](https://doi.org/10.1016/j.jcp.2022.111498)]. This paper used [stella release 0.5.1](https://github.com/stellaGK/stella/releases/tag/v0.5.1).
+- A non-interpolating semi-Lagrangian scheme for the mirror term and the parallel acceleration has been tested by J. F. Parisi in November 2020, and the `bess_fac` species variable, which multiplies the argument of the Bessel functions, has been added by J. F. Parisi in March 2021.
 - Hyper dissipation in (vpa, z) was added by S. Stroteich in March 2024. These options can be controlled by the `D_zed` and `D_vpa` input variables in the `hyper_dissipation` namelist.
 - The electromagnetic extension of the $\texttt{stella}$ code has been implemented by M. Hardman in July 2024, with the help of G. Acton, M. Barnes and R. Davies.
-- The full-flux-surface version of $\texttt{stella}$ will be implemented by G. Acton in 2026.
+- The non-twisting flux tube has been implemented by H. Thienpondt in October 2026, based on [[2021 - Ball - Plasma Physics and Controlled Fusion](https://doi.org/10.1088/1361-6587/abf8f4)].
+- The full-flux-surface version of $\texttt{stella}$ is being implemented by G. Acton in 2026 (see test 7).
 
 ### Magnetic geometries
 
 - The $\texttt{VMEC}$ interface has been written by M. Landreman and has been incorporated into $\texttt{stella}$ by M. Barnes in 2018.
+- The toroidal magnetic field is saved for Miller geometry, and the toroidal and poloidal magnetic fields for $\texttt{VMEC}$ geometry, by J. F. Parisi in April 2021, who also added the `gradpar_zeta_prefac` knob for $\texttt{VMEC}$ equilibria in March 2022.
+- `zed_scalefac` is written to the NetCDF file, so that the toroidal angle can be calculated from `zed` (S. Buller, May 2023).
 - The z-pinch magnetic geometry has been added by L. Podavini and M. Barnes in September 2024.
 - The sheared slab geometry (`geometry_option = 'slab'`, with an optional constant curvature, `curvy_slab`) has been added by G. Acton in June 2026.
 - The GVEC geometry (`geometry_option = 'gvec'`) has been added by G. Acton in November 2026: it reads the geometry of a GVEC equilibrium from a NetCDF file written by `DOCUMENTATION/GVEC_equilibria/gvec_to_stella.py`, or directly from a GVEC state file when stella is linked to the GVEC library (`USE_GVEC` and `GVEC_ROOT` with make, `STELLA_ENABLE_GVEC` and `GVEC_ROOT` with CMake), so that stellarators that VMEC cannot represent can be simulated.
 
 ### Code infrastructure
 
+- The writing and reading of the response matrices (`mat_gen` and `mat_read`) has been added by J. M. García Regaña in May 2020, together with makefiles for several clusters (Xula in 2020; the EUROfusion Gateway, Leonardo, MareNostrum and Pitagora in 2025).
+- The pFUnit unit tests, the integrated tests, the continuous integration on GitHub Actions and the $\texttt{Ford}$ documentation have been set up by P. Hill in June–July 2021, with D. Dickinson, who ported the tests of the input converter from $\texttt{GS2}$.
 - The CMake compilation has been set-up by P. Hill in September 2021.
+- The error handling of `mini_libstell` has been rewritten by S. Buller in March 2023, so that $\texttt{stella}$ aborts through `mp_abort` instead of `stop`; S. Buller also added the makefile for Perlmutter (July 2024).
 - The construction of the response matrix now uses an LU decomposition, speeding up this routine drastically, this has been implemented by D. A. St-Onge in April 2022.
 - The automatic testing infrastructure has been implemented by H. Thienpondt in July 2024.
 - The $\texttt{stella}$ code has been reorganized and cleaned up by H. Thienpondt and G. Acton in October 2025.
@@ -279,11 +351,15 @@ It is the responsibility of the respective authors to list their contributions t
 
 ### Diagnostics
 
+- The first version of the Python diagnostics `stellapy` has been added by J. M. García Regaña in January 2019, and the fluxes as a function of $(k_x, k_y)$ have been restored by J. M. García Regaña in February 2021.
+- Added turbulent stress diagnostics for studying zonal flow physics (Y. Zhang, August 2026).
 - Expanded the `gvmu` and `gvpas` diagnostics to print various diagnostics related to the distribution function, i.e. `|g|^2(t, mu, vpa, s)`; `|g|^2(t, z, vpa, s)`; `|g|^2(t, z, mu, s)`; `|g|^2(t, kx, ky, z, s)` and `|g|^2(t, z, vpa, mu, s)`, as well as their non-zonal components. Moreover, these diagnostics can be written for the perturbed distribution function $f$, the gyro-averaged distribution function $g$ and the non-adiabatic part of the distribution function $h$ (H. Thienpondt, July 2024).
 
 ### Small features
 
-- Print GitHub commit number, brach and date to the NetCDF file and header (H. Thienpondt and P. Hill, January 2022).
+- The frequency `omega` is written to the NetCDF file (D. Dickinson, December 2021).
+- Exponential spacing of the $k_y$ grid for linear simulations, as in $\texttt{GS2}$ (S. Buller, January 2023).
+- Print GitHub commit number, branch and date to the NetCDF file and header (H. Thienpondt and P. Hill, January 2022).
 - Add more detailed code timers to the code (H. Thienpondt, January 2022).
 - Improved the writing of the diagnostics to the NetCDF file using `neasyf` (P. Hill, May 2022).
 - The CFL condition is now capable of increasing the time step as well, which is controlled by `cfl_cushion_upper`, `cfl_cushion_middle` and `cfl_cushion_lower` (H. Thienpondt, March 2023).
