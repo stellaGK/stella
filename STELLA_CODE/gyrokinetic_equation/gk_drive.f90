@@ -63,7 +63,7 @@ module gk_drive
    ! Make these routine available to gk_time_advance()
    public :: init_wstar
    public :: finish_wstar
-   public :: advance_wstar_explicit
+   public :: advance_wstar_explicit_ffs
 
    private
 
@@ -149,92 +149,8 @@ contains
    !*****************************************************************************
    !                           ADVANCE DRIVE TERM
    !*****************************************************************************
-   subroutine advance_wstar_explicit(phi, gout)
-   
-      ! Grids
-      use grids_z, only: nzgrid
-      use parallelisation_layouts, only: vmu_lo
-      
-      ! Physics
-      use parameters_physics, only: full_flux_surface
-   
-      implicit none
-   
-      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: gout
-
-      !-------------------------------------------------------------------------
-   
-      if (full_flux_surface) then
-         call advance_wstar_explicit_ffs(gout)
-      else 
-         call advance_wstar_explicit_flux_tube(phi, gout)
-      end if
-   
-   end subroutine advance_wstar_explicit
-   
-   !-------------------------------- Flux tube ---------------------------------
-   subroutine advance_wstar_explicit_flux_tube(phi, gout)
-
-      ! Parallelisation
-      use mp, only: proc0
-      
-      ! Data arrays
-      use arrays, only: wstar
-      use arrays_fields, only: apar, bpar
-      
-      ! Grids
-      use parallelisation_layouts, only: vmu_lo
-      use grids_z, only: nzgrid, ntubes
-      use grids_kxky, only: naky, nakx
-      
-      ! Calculations
-      use calculations_add_explicit_terms, only: add_explicit_term
-      use calculations_kxky_derivatives, only: get_dchidy
-      
-      ! Time this routine
-      use timers, only: time_gke
-      use job_manage, only: time_message
-
-      implicit none
-
-      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: gout
-      complex, dimension(:, :, :, :, :), allocatable :: g0
-         
-      !-------------------------------------------------------------------------
-      ! Add the drive term to the gyrokinetic equation:
-      !      - i omega_{*,k,s} J_0 ϕ_k = <wstar> * i ky J_0 ϕ_k
-      ! 
-      ! First we calculate i ky J_0 ϕ_k which corresponds to d<chi>_theta/dy
-      ! with chi = ϕ − v · δA/c = fphi ∗ phi − fapar ∗ vpa(iv) ∗ sqrt(T/m) ∗ apar 
-      !     <g0> = i ky J_0 ϕ_k = get_dchidy(phi, apar, bpar, g0)
-      ! 
-      ! Then multiply with <wstar> and add it to the right-hand-side of the gyrokinetic equation
-      !     add_explicit_term(g0, wstar(1, :, :), gout)
-      !-------------------------------------------------------------------------
-
-      ! Start timing the time advance due to the driving gradients
-      if (proc0) call time_message(.false., time_gke(:, 6), ' wstar advance')
-
-      ! Allocate temporary array for <g0> = i ky J_0 ϕ_k
-      allocate (g0(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-      
-      ! Calculate <g0> = i ky J_0 ϕ_k = d<chi>_theta/dy
-      if (debug) write (*, *) 'time_advance::solve_gke::get_dchidy'
-      call get_dchidy(phi, apar, bpar, g0)
-      
-      ! Add the drive term to the right-hand-side of the gyrokinetic equation
-      if (debug) write (*, *) 'time_advance::solve_gke::add_wstar_term'
-      call add_explicit_term(g0, wstar(1, :, :), gout)
-
-      ! Deallocate <g0> = i ky J_0 ϕ_k
-      deallocate (g0)
-
-      ! Stop timing the time advance due to the driving gradients
-      if (proc0) call time_message(.false., time_gke(:, 6), ' wstar advance')
-
-   end subroutine advance_wstar_explicit_flux_tube
+   ! For a flux tube, the drive term is added per ivmu, together with the magnetic
+   ! drifts, in advance_wdrift_and_wstar_explicit_flux_tube (gyrokinetic_equation_explicit)
    
    !---------------------------- Full flux surface -----------------------------
    subroutine advance_wstar_explicit_ffs(gout)

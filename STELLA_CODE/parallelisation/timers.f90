@@ -41,7 +41,7 @@ module timers
    !    - time_gke(:,1) = Gyrokinetic equation + field equations
    !    - time_gke(:,2) = unused
    !    - time_gke(:,3) = unused
-   !    - time_gke(:,4) = Magnetic drift (omega_d) wdrifty
+   !    - time_gke(:,4) = Magnetic drift (omega_d) wdrifty (flux tube: also wdriftx and omega_*)
    !    - time_gke(:,5) = Magnetic drift (omega_d) wdriftx
    !    - time_gke(:,6) = Drive term (omega_*)
    !    - time_gke(:,7) = ExB nonlinear term
