@@ -133,8 +133,13 @@ contains
       end if
       if (present(bpar_in)) then
          allocate (bpar_use, source=bpar_in)
-      else
+      else if (allocated(bpar)) then
          allocate (bpar_use, source=bpar)
+      else
+         ! Electrostatic runs do not allocate bpar; a small placeholder is fine
+         ! because the body only reads bpar_use when include_bpar is true.
+         allocate (bpar_use(1, 1, 1, 1))
+         bpar_use = 0.
       end if
 
       ! Initialize the local CFL estimate and restart_time_step
