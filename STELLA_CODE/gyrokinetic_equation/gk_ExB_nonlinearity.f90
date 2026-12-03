@@ -24,7 +24,7 @@ contains
    !****************************************************************************
    !                         ADVANCE ExB NONLINEARITY                          !
    !****************************************************************************
-   subroutine advance_ExB_nonlinearity(g, gout, restart_time_step, istep)
+   subroutine advance_ExB_nonlinearity(g, gout, restart_time_step, istep, phi_in, bpar_in, adjust_time_step)
 
       ! Constants
       use constants, only: pi, zi
@@ -87,6 +87,8 @@ contains
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: gout
       logical, intent(out) :: restart_time_step
       integer, intent(in) :: istep
+      complex, dimension(:, :, -nzgrid:, :), intent(in), optional :: phi_in, bpar_in
+      logical, intent(in), optional :: adjust_time_step
 
       ! Local variables
       complex, dimension(:, :), allocatable :: apar_kykx, bpar_kykx
@@ -99,6 +101,9 @@ contains
       integer :: ivmu, iz, it, imu, is
       real :: zero, cfl_dt
       logical :: yfirst
+      complex, dimension(:, :, :, :), allocatable :: phi_use, bpar_use
+      logical :: adjust_dt
+      real :: cfl_dt_eb_local
 
       ! d<chi>/dx and d<chi>/dy in (y,x) space per (mu, species) point <imus> on this processor, see below
       logical :: chi_by_mu
@@ -117,8 +122,23 @@ contains
       ! Avoid dividing by zero in cfl_dt terms below
       zero = 100.*epsilon(0.)
 
-      ! Initialize cfl_dt_ExB and restart_time_step
-      cfl_dt_ExB = 10000000.
+      ! Diagnostic calls pass their own phi/bpar copies and disable the time-step
+      ! update so the diagnostic cannot change code_dt or cfl_dt_ExB.
+      adjust_dt = .true.
+      if (present(adjust_time_step)) adjust_dt = adjust_time_step
+      if (present(phi_in)) then
+         allocate (phi_use, source=phi_in)
+      else
+         allocate (phi_use, source=phi)
+      end if
+      if (present(bpar_in)) then
+         allocate (bpar_use, source=bpar_in)
+      else
+         allocate (bpar_use, source=bpar)
+      end if
+
+      ! Initialize the local CFL estimate and restart_time_step
+      cfl_dt_eb_local = 10000000.
       restart_time_step = .false.
       
       ! By default, prp_shear_enabled = .false. and thus yfirst = .true., and we Fourier transform y first
@@ -170,7 +190,7 @@ contains
       ! Incoming pdf is g = <f>.
       ! For EM simulations, the pdf entering the ExB nonlinearity needs to be
       ! the non-Boltzmann part of f (h = f + (Ze/T)*phi*F0)
-      if (include_apar .or. include_bpar) call g_to_h(g, phi, bpar, fphi)
+      if (include_apar .or. include_bpar) call g_to_h(g, phi_use, bpar_use, fphi)
 
       ! <chi> = J_0 (phi - 2 vpa (stm) apar) + (J_1 term of bpar) depends on vpa only through its apar part, which
       ! is linear in vpa, so the Fourier transforms of d<chi>/dx and d<chi>/dy are done once for every (mu, species)
@@ -219,8 +239,8 @@ contains
                   apar_kykx = 0.
                   bpar_kykx = 0.
                   if (include_apar) apar_kykx = apar(:, :, iz, it)
-                  if (include_bpar) bpar_kykx = bpar(:, :, iz, it)
-                  call get_dchi_vpa_parts(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, &
+                  if (include_bpar) bpar_kykx = bpar_use(:, :, iz, it)
+                  call get_dchi_vpa_parts(iz, ivmu, phi_use(:, :, iz, it), apar_kykx, bpar_kykx, &
                                           dchidx, dchidy, dchidx_apar, dchidy_apar)
                   call transform_dchidx(dchidx, dchidy, iz, chix(:, :, iz, it, imus))
                   call forward_transform(dchidy, chiy(:, :, iz, it, imus))
@@ -249,7 +269,7 @@ contains
             
                ! Get the fields (to avoid indexing arrays which aren't allocated)
                if (include_apar) apar_kykx = apar(:, :, iz, it)
-               if (include_bpar) bpar_kykx = bpar(:, :, iz, it)
+               if (include_bpar) bpar_kykx = bpar_use(:, :, iz, it)
             
                ! Compute i*ky*g
                call get_dgdy(g(:, :, iz, it, ivmu), g0k)
@@ -270,12 +290,12 @@ contains
                   if (full_flux_surface) then
                      call get_dgdx(phi_gyro(:, :, iz, it, ivmu), g0k)
                   else
-                     call get_dchidx(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
+                     call get_dchidx(iz, ivmu, phi_use(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
                   end if
 
                   ! Non-twisting flux tube: add i ΔKx <chi> = (ΔKx/ky) i ky <chi>
                   if (non_twisting) then
-                     call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
+                     call get_dchidy(iz, ivmu, phi_use(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
                      g0k = g0k + spread(dkx_over_ky(:, iz), 2, nakx) * g0a
                   end if
                
@@ -287,7 +307,7 @@ contains
                   ! If running with equilibrium flow shear, make adjustment to
                   ! The term multiplying dg/dy
                   if (prp_shear_enabled .and. hammett_flow_shear) then
-                     call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
+                     call get_dchidy(iz, ivmu, phi_use(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
                      g0k = g0k - g_exb * g_exbfac * spread(shift_state, 2, nakx) * g0a
                   end if
                
@@ -303,7 +323,7 @@ contains
                bracket = g0xy * g1xy
 
                ! Estimate the CFL dt due to the above contribution
-               cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * aky(naky), zero))
+               cfl_dt_eb_local = min(cfl_dt_eb_local, 2.*pi / max(maxval(abs(g1xy)) * aky(naky), zero))
 
                if (radial_variation) then
                   bracket = bracket + gfac * g0xy * g1xy * exb_nonlin_fac_p * spread(rho_clamped, 1, ny)
@@ -314,7 +334,7 @@ contains
                   g1xy = g1xy * exb_nonlin_fac
                   bracket = bracket + g0xy * g1xy
                   ! Estimate the CFL dt due to the above contribution
-                  cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * aky(naky), zero))
+                  cfl_dt_eb_local = min(cfl_dt_eb_local, 2.*pi / max(maxval(abs(g1xy)) * aky(naky), zero))
                end if
 
                ! Compute dg/dx in k-space (= i*kx*g); for the non-twisting flux tube i (akx + ΔKx) g
@@ -344,7 +364,7 @@ contains
                   if (full_flux_surface) then
                      call get_dgdy(phi_gyro(:, :, iz, it, ivmu), g0k)
                   else
-                     call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
+                     call get_dchidy(iz, ivmu, phi_use(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
                   end if
                
                   ! Take the FFT to get d<chi>/dy in (y,x) space
@@ -359,7 +379,7 @@ contains
                bracket = bracket - g0xy * g1xy
 
                ! Estimate the CFL dt due to the above contribution
-               cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * akx(ikx_max), zero))
+               cfl_dt_eb_local = min(cfl_dt_eb_local, 2.*pi / max(maxval(abs(g1xy)) * akx(ikx_max), zero))
 
                if (radial_variation) then
                   bracket = bracket - gfac * g0xy * g1xy * exb_nonlin_fac_p * spread(rho_clamped, 1, ny)
@@ -370,7 +390,7 @@ contains
                   g1xy = g1xy * exb_nonlin_fac
                   bracket = bracket - g0xy * g1xy
                   ! Estimate the CFL dt due to the above contribution
-                  cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * akx(ikx_max), zero))
+                  cfl_dt_eb_local = min(cfl_dt_eb_local, 2.*pi / max(maxval(abs(g1xy)) * akx(ikx_max), zero))
                end if
 
                if (yfirst) then
@@ -393,7 +413,7 @@ contains
       end do
 
       ! Convert back from h to g = <f> (only needed for EM sims)
-      if (include_apar .or. include_bpar) call g_to_h(g, phi, bpar, -fphi)
+      if (include_apar .or. include_bpar) call g_to_h(g, phi_use, bpar_use, -fphi)
 
       deallocate (g0k, g0a, g0xy, g1xy, bracket)
       deallocate (prefac, prefac_z)
@@ -406,18 +426,20 @@ contains
 
       if (runtype_option_switch == runtype_multibox) call scope(allprocs)
 
-      call min_allreduce(cfl_dt_ExB)
+      if (adjust_dt) call min_allreduce(cfl_dt_eb_local)
+      if (adjust_dt) cfl_dt_ExB = cfl_dt_eb_local
 
       if (runtype_option_switch == runtype_multibox) call scope(subprocs)
 
       ! Check estimated cfl_dt to see if the time step size needs to be changed
-      cfl_dt = min(cfl_dt_ExB, cfl_dt_linear)
+      if (adjust_dt) then
+      cfl_dt = min(cfl_dt_eb_local, cfl_dt_linear)
       if (code_dt > cfl_dt * cfl_cushion_upper) then
          if (proc0) then
                write (*, *) ' '
                write (*, '(A30,I0,A1)') 'CHANGING TIME STEP: (istep = ', istep, ')'
                write (*, '(A22, ES10.2E2)') "   code_dt:"//REPEAT(' ', 50), code_dt
-               write (*, '(A22, ES10.2E2)') "   cfl_dt_ExB:"//REPEAT(' ', 50), cfl_dt_ExB
+               write (*, '(A22, ES10.2E2)') "   cfl_dt_eb_local:"//REPEAT(' ', 50), cfl_dt_eb_local
                write (*, '(A22, ES10.2E2)') "   cfl_dt_linear:"//REPEAT(' ', 50), cfl_dt_linear
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_upper:"//REPEAT(' ', 50), cfl_cushion_upper
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_middle:"//REPEAT(' ', 50), cfl_cushion_middle
@@ -434,7 +456,7 @@ contains
                write (*, *) ' '
                write (*, '(A30,I0,A1)') 'CHANGING TIME STEP: (istep = ', istep, ')'
                write (*, '(A22, ES10.2E2)') "   code_dt:"//REPEAT(' ', 50), code_dt
-               write (*, '(A22, ES10.2E2)') "   cfl_dt_ExB:"//REPEAT(' ', 50), cfl_dt_ExB
+               write (*, '(A22, ES10.2E2)') "   cfl_dt_eb_local:"//REPEAT(' ', 50), cfl_dt_eb_local
                write (*, '(A22, ES10.2E2)') "   cfl_dt_linear:"//REPEAT(' ', 50), cfl_dt_linear
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_upper:"//REPEAT(' ', 50), cfl_cushion_upper
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_middle:"//REPEAT(' ', 50), cfl_cushion_middle
@@ -447,6 +469,10 @@ contains
          call reset_dt
          restart_time_step = .true.
       end if
+      end if
+
+      if (allocated(phi_use)) deallocate (phi_use)
+      if (allocated(bpar_use)) deallocate (bpar_use)
 
       if (proc0) call time_message(.false., time_gke(:, 7), ' ExB nonlinear advance')
 

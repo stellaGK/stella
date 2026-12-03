@@ -329,6 +329,27 @@ def test_default_off_gating(stella_version):
     ds.close()
 
 #-------------------------------------------------------------------------------
+def test_write_energy_does_not_change_simulation(stella_version):
+    """Turning the free-energy diagnostic on must not change the simulation.
+
+    `energy_default_off.in` is `energy_closure.in` without the
+    &diagnostics_energy namelist, so the two runs differ only in write_energy.
+    The full `.out` time trace must be byte-identical, and in particular the
+    |phi|^2 column must match exactly.
+    """
+    on = run_case('energy_closure.in', 'kinetic', stella_version)
+    off = run_case(SPECIAL_FILES['default_off'], 'default_off', stella_version)
+    on_out = pathlib.Path(str(on['dir'])) / 'energy_closure.out'
+    off_out = pathlib.Path(str(off['dir'])) / 'energy_default_off.out'
+    assert on_out.exists() and off_out.exists(), 'missing .out time traces'
+    assert on_out.read_bytes() == off_out.read_bytes(), \
+        'write_energy on/off changed the .out time trace'
+
+    a = np.loadtxt(on_out, skiprows=2)
+    b = np.loadtxt(off_out, skiprows=2)
+    assert np.array_equal(a[:, 2], b[:, 2]), 'write_energy on/off changed |phi|^2'
+
+#-------------------------------------------------------------------------------
 def test_exact_zero_guards(stella_version):
     """When drive/drifts/streaming/mirror/hyper are off, the corresponding term
     columns (cols 9..18) are exactly 0 and the projection identity still closes."""

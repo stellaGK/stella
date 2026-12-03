@@ -164,7 +164,7 @@ contains
 
       ! Fields and distribution function
       use arrays_fields, only: phi, apar, bpar
-      use arrays_distribution_function, only: gnew, g4
+      use arrays_distribution_function, only: gnew
       
       ! If required, we will update the fields
       use field_equations, only: advance_fields
@@ -179,8 +179,6 @@ contains
       use parameters_diagnostics, only: write_energy, write_energy_kxkyz, write_energy_vmu, write_energy_xy
       use diagnostics_energy, only: get_free_energy
       use grids_velocity, only: set_vpa_weights
-      use calculations_tofrom_ghf, only: g_to_h
-      use parameters_physics, only: fphi
       use write_diagnostics_to_netcdf, only: write_energy_kxkyz_nc, write_energy_vmu_nc, write_energy_xy_nc
       use parameters_physics, only: full_flux_surface
 
@@ -259,30 +257,12 @@ contains
             ! TODO: full flux surface energy diagnostic not yet supported
             if (debug) write (*, *) 'diagnostics::write_energy: full_flux_surface not supported'
          else
-            ! The free-energy diagnostic projects the GKE RHS onto the
-            ! non-adiabatic response <h>, so <gnew> (the <g> value) must first be
-            ! converted to <h> via g_to_h. The fields are re-advanced so that
-            ! <phi> is consistent with the current <gnew>.
+            ! The diagnostic works on its own copies of <g>, <phi> and <bpar>.
+            ! It needs the conservative vpa weights for its own integrals, but it
+            ! does not re-solve the fields or convert <gnew> in place.
             call set_vpa_weights(.true.)
-
-            ! Save a pristine copy of the current <g> in <g4> (used by the RHS
-            ! term projections below; <gnew> is converted to <h>).
-            g4 = gnew
-
-            ! Re-advance the fields to ensure <phi> is consistent with <gnew>.
-            fields_updated = .false.
-            call advance_fields(gnew, phi, apar, bpar, dist='g')
-
-            ! Convert <g> to <h> space: <gnew> now holds <h(t_n)>.
-            call g_to_h(gnew, phi, bpar, fphi)
-
-            ! Compute the closure.
-            call get_free_energy(gnew, g4, phi, istep, energy_unit, write_energy_vmu, &
+            call get_free_energy(gnew, phi, bpar, istep, energy_unit, write_energy_vmu, &
                                  write_energy_xy .and. write_to_netcdf_file)
-
-            ! Convert <h> back to <g> space.
-            call g_to_h(gnew, phi, bpar, -fphi)
-
             call set_vpa_weights(.false.)
          end if
 

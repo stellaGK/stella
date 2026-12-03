@@ -137,6 +137,13 @@ module diagnostics_energy
       complex, dimension(:, :, :, :, :), allocatable :: velocity_integral1
       complex, dimension(:, :, :), allocatable :: spatial_integral1
 
+      !> Diagnostic-owned work arrays. The diagnostic must not borrow the
+      !> time-advance scratch (g0..g4, gvmu0) and must not mutate the simulation
+      !> arrays (gnew, phi, apar, bpar, fields_updated, wgts_vpa).
+      complex, dimension(:, :, :, :, :), allocatable :: g_work, h_work, rhs_work, product_work
+      complex, dimension(:, :, :, :), allocatable :: phi_work, bpar_work
+      complex, dimension(:, :, :), allocatable :: vmu_work
+
       !> Per-mode (kxkyz representation) closure terms,
       !> (ky,kx,z,tube,species). Written to NetCDF when write_energy_kxkyz.
       real, dimension(:, :, :, :, :), allocatable :: particle_energy_kxkyz
@@ -197,6 +204,7 @@ contains
       use grids_z, only: nzgrid, ntubes
       use grids_velocity, only: nmu, nvpa
       use parameters_physics, only: radial_variation
+      use parallelisation_layouts, only: vmu_lo, kxkyz_lo
       use file_utils, only: open_output_file, flush_output_file
 
       implicit none
@@ -255,6 +263,38 @@ contains
       if (.not. allocated(energy_diag%spatial_integral1)) then
          allocate (energy_diag%spatial_integral1(nvpa, nmu, nspec))
          energy_diag%spatial_integral1 = 0.
+      end if
+
+      ! Diagnostic-owned work copies. These replace the borrowed time-advance
+      ! scratch (g0..g4, gvmu0); the diagnostic only reads its intent(in)
+      ! arguments and works on these copies.
+      if (.not. allocated(energy_diag%g_work)) then
+         allocate (energy_diag%g_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+         energy_diag%g_work = 0.
+      end if
+      if (.not. allocated(energy_diag%h_work)) then
+         allocate (energy_diag%h_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+         energy_diag%h_work = 0.
+      end if
+      if (.not. allocated(energy_diag%rhs_work)) then
+         allocate (energy_diag%rhs_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+         energy_diag%rhs_work = 0.
+      end if
+      if (.not. allocated(energy_diag%product_work)) then
+         allocate (energy_diag%product_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+         energy_diag%product_work = 0.
+      end if
+      if (.not. allocated(energy_diag%phi_work)) then
+         allocate (energy_diag%phi_work(naky, nakx, -nzgrid:nzgrid, ntubes))
+         energy_diag%phi_work = 0.
+      end if
+      if (.not. allocated(energy_diag%bpar_work)) then
+         allocate (energy_diag%bpar_work(naky, nakx, -nzgrid:nzgrid, ntubes))
+         energy_diag%bpar_work = 0.
+      end if
+      if (.not. allocated(energy_diag%vmu_work)) then
+         allocate (energy_diag%vmu_work(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
+         energy_diag%vmu_work = 0.
       end if
 
       ! The kxkyz-representation per-mode arrays are always allocated (the scalar
@@ -381,7 +421,6 @@ contains
    subroutine get_one_energy_term_kxkyz(h, term, factor_spec, sum_spec, sum_total, term_kxkyz, &
                                         write_xy, term_xy_z)
       use mp, only: proc0, sum_allreduce
-      use arrays_distribution_function, only: g0
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
       use grids_species, only: nspec
@@ -414,7 +453,7 @@ contains
       term_kxkyz = 0.
       energy_diag%velocity_integral1 = 0.
       sum_total = 0.
-      g0 = 0.
+      energy_diag%product_work = 0.
       if (do_xy) term_xy_z = 0.
 
       ia = 1
@@ -423,10 +462,10 @@ contains
          imu = imu_idx(vmu_lo, ivmu)
          is = is_idx(vmu_lo, ivmu)
          do iz = -nzgrid, nzgrid
-            g0(:, :, iz, :, ivmu) = term(:, :, iz, :, ivmu) * conjg(h(:, :, iz, :, ivmu)) &
+            energy_diag%product_work(:, :, iz, :, ivmu) = term(:, :, iz, :, ivmu) * conjg(h(:, :, iz, :, ivmu)) &
                                     / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is))
             energy_diag%velocity_integral1(:, :, iz, :, is) = energy_diag%velocity_integral1(:, :, iz, :, is) + &
-                                                          wgts_mu(ia, iz, imu) * wgts_vpa(iv) * g0(:, :, iz, :, ivmu)
+                                                          wgts_mu(ia, iz, imu) * wgts_vpa(iv) * energy_diag%product_work(:, :, iz, :, ivmu)
             if (do_xy) then
                do it = 1, ntubes
                   call transform_kxky_to_xy(h(:, :, iz, it, ivmu), h_xy)
@@ -461,7 +500,7 @@ contains
             sum_total = sum_total + sum_spec(is)
          end do
       end if
-      g0 = 0.
+      energy_diag%product_work = 0.
 
    end subroutine get_one_energy_term_kxkyz
 
@@ -471,7 +510,6 @@ contains
    !> factor from the 2*pi*B_0/m_nu Jacobian).
    subroutine get_one_energy_term_vmu(h, term, factor_spec, term_vmu)
       use mp, only: proc0, sum_allreduce
-      use arrays_distribution_function, only: g0, gvmu0
       use parallelisation_layouts, only: kxkyz_lo
       use parallelisation_layouts, only: is_idx, ikx_idx, iky_idx, iz_idx, it_idx
       use parallelisation_layouts, only: vmu_lo
@@ -500,8 +538,8 @@ contains
 
       term_vmu = 0.
       energy_diag%spatial_integral1 = 0.
-      g0 = 0.
-      gvmu0 = 0.
+      energy_diag%product_work = 0.
+      energy_diag%vmu_work = 0.
 
       ia = 1
 
@@ -511,12 +549,12 @@ contains
          is = is_idx(vmu_lo, ivmu)
          do it = 1, ntubes
             do iz = -nzgrid, nzgrid
-               g0(:, :, iz, it, ivmu) = term(:, :, iz, it, ivmu) * conjg(h(:, :, iz, it, ivmu))
+               energy_diag%product_work(:, :, iz, it, ivmu) = term(:, :, iz, it, ivmu) * conjg(h(:, :, iz, it, ivmu))
             end do
          end do
       end do
 
-      call scatter(kxkyz2vmu, g0, gvmu0)
+      call scatter(kxkyz2vmu, energy_diag%product_work, energy_diag%vmu_work)
 
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          is = is_idx(kxkyz_lo, ikxkyz)
@@ -532,7 +570,7 @@ contains
                ! total H_p: 0.5*mode_fac*2*bmag (kxkyz, with the 0.5 from the +-ky
                ! convention) equals mode_fac*bmag (vmu).
                energy_diag%spatial_integral1(iv, imu, is) = energy_diag%spatial_integral1(iv, imu, is) + mode_fac(iky) * bmag(ia, iz) * &
-               factor_spec(is) * gvmu0(iv, imu, ikxkyz) * dVolume(ia, ikx, iz) / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is))
+               factor_spec(is) * energy_diag%vmu_work(iv, imu, ikxkyz) * dVolume(ia, ikx, iz) / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is))
             end do
          end do
       end do
@@ -550,8 +588,8 @@ contains
          end do
       end if
 
-      g0 = 0.
-      gvmu0 = 0.
+      energy_diag%product_work = 0.
+      energy_diag%vmu_work = 0.
 
    end subroutine get_one_energy_term_vmu
 
@@ -660,13 +698,11 @@ contains
    !>   istep        - current time step (for the ExB nonlinearity restart flag)
    !>   energy_unit  - ascii unit number for the combined .energy file
    !>   write_energy_vmu - if .true., also compute the vmu-representation terms
-   subroutine get_free_energy(h, g, phi, istep, energy_unit, write_energy_vmu, write_energy_xy)
+   subroutine get_free_energy(g_in, phi_in, bpar_in, istep, energy_unit, write_energy_vmu, write_energy_xy)
 
       use file_utils, only: flush_output_file
       use mp, only: proc0, sum_allreduce
-      use arrays_distribution_function, only: g1
       use arrays, only: kperp2
-      use arrays_fields, only: mod_bpar => bpar
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
       use grids_species, only: spec, nspec
@@ -674,6 +710,7 @@ contains
       use grids_velocity, only: nmu, nvpa
       use grids_velocity, only: wgts_vpa, wgts_mu, maxwell_fac, maxwell_vpa, maxwell_mu
       use parameters_physics, only: fphi
+      use calculations_tofrom_ghf, only: g_to_h
       use grids_kxky, only: naky, nakx, nx, ny, naky_all, ikx_max
       use grids_time, only: code_time, code_dt
       use parameters_physics, only: include_nonlinear
@@ -694,8 +731,9 @@ contains
 
       implicit none
 
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(inout) :: g, h
-      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g_in
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi_in
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: bpar_in
 
       integer, intent(in) :: istep
       integer, intent(in) :: energy_unit
@@ -776,6 +814,18 @@ contains
       drifts_sum = 0.
       heat_sources_sum = 0.
       total_energy = 0.
+
+      ! Work on diagnostic-owned copies: the diagnostic must not mutate the
+      ! simulation arrays (gnew, phi, bpar) or the time-advance scratch.
+      energy_diag%g_work = g_in
+      energy_diag%phi_work = phi_in
+      energy_diag%bpar_work = bpar_in
+      energy_diag%h_work = energy_diag%g_work
+      call g_to_h(energy_diag%h_work, energy_diag%phi_work, energy_diag%bpar_work, fphi)
+
+      associate (h => energy_diag%h_work, g => energy_diag%g_work, &
+                 phi => energy_diag%phi_work, mod_bpar => energy_diag%bpar_work, &
+                 g1 => energy_diag%rhs_work)
 
       ! FLAG - electrostatic for now
       if (fphi > epsilon(0.0)) then
@@ -936,7 +986,7 @@ contains
          if (include_nonlinear) then
             energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
-            call advance_ExB_nonlinearity(g, g1, restart_time_step, istep)
+            call advance_ExB_nonlinearity(g, g1, restart_time_step, istep, phi, mod_bpar, adjust_time_step=.false.)
             g1 = g1 / code_dt
             call get_one_energy_term_kxkyz(h, g1, energy_diag%factor_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
                                            energy_diag%nonlinearity_kxkyz, write_energy_xy, energy_diag%nonlinearity_xy_z)
@@ -1040,6 +1090,8 @@ contains
          end if
 
       end if
+
+      end associate
 
       !--------------------------------------------------------------------
       ! exact change in energy, kept SEPARATE from dedt_projected: the two
