@@ -80,6 +80,7 @@ SPECIAL_FILES = {
     'implicit_flipflop_off': 'energy_implicit_flipflop_off.in',
     'implicit_drifts': 'energy_implicit_drifts.in',
     'implicit_drifts_off': 'energy_implicit_drifts_off.in',
+    'implicit_driveoff_resolved': 'energy_implicit_driveoff_resolved.in',
     'collisions_resolved': 'energy_implicit_collisions_resolved.in',
     'collisions_resolved_noconserve': 'energy_implicit_collisions_resolved_noconserve.in',
     'collisions_resolved_explicit': 'energy_implicit_collisions_resolved_explicit.in',
@@ -454,19 +455,51 @@ def test_implicit_drive_off_streaming_mirror_refinement(stella_version):
 
 #-------------------------------------------------------------------------------
 def test_implicit_closure_gap_record(stella_version):
-    """Drive-on implicit streaming+mirror: record the endpoint gap and its dt
-    behaviour. No dt-ratio assertion is made."""
+    """Drive-on implicit streaming+mirror: the endpoint closure is O(dt). The
+    gap/dedt must stay below 10% at dt and halve with dt (loose band 1.4-2.6)."""
     base = _implicit_deck_text()
     d1 = _run_implicit_variant(base, 'implicit_closure_d1', stella_version)
     d2_text = base.replace('nstep = 10', 'nstep = 20').replace('delt = 0.01', 'delt = 0.005')
     d2 = _run_implicit_variant(d2_text, 'implicit_closure_d2', stella_version)
-    for label, a in (('dt', d1), ('dt/2', d2)):
-        gap = a[-1, 6] - a[-1, 7]
-        print(f'  implicit closure {label:5s}: gap = {gap:.6e}, '
-              f'gap/dedt = {gap/a[-1,6]:.6e}')
     gap1 = d1[-1, 6] - d1[-1, 7]
     gap2 = d2[-1, 6] - d2[-1, 7]
-    print(f'  implicit closure gap ratio (recorded, not asserted) = {gap1/gap2:.4f}')
+    rel1 = abs(gap1 / d1[-1, 6])
+    rel2 = abs(gap2 / d2[-1, 6])
+    ratio = gap1 / gap2
+    print(f'  implicit closure dt: gap = {gap1:.6e}, gap/dedt = {gap1/d1[-1,6]:.6e}')
+    print(f'  implicit closure dt/2: gap = {gap2:.6e}, gap/dedt = {gap2/d2[-1,6]:.6e}, '
+          f'ratio = {ratio:.4f}')
+    assert rel1 < 0.10, f'implicit closure gap/dedt = {rel1:.3e} is not below 10%'
+    assert 1.4 <= ratio <= 2.6, f'implicit closure gap ratio {ratio:.3f} is outside [1.4, 2.6]'
+
+#-------------------------------------------------------------------------------
+def test_implicit_driveoff_resolved_case(stella_version):
+    """Drive-off implicit streaming+mirror on a resolved grid. In the continuum
+    streaming+mirror conserves W; the coarse deck has a resolution-level
+    remainder. The resolved deck must keep |streaming+mirror|/W and
+    |dedt_total|/W below 2e-2 and improve on the coarse deck."""
+    resolved = run_case(SPECIAL_FILES['implicit_driveoff_resolved'], 'implicit_driveoff_resolved', stella_version)
+    a = np.loadtxt(resolved['energy'], comments='#')
+    W = a[:, 3]
+    sum_probe = a[:, 15] + a[:, 16]
+    assert np.all(np.isfinite(a))
+    assert np.allclose(a[:, 7], np.sum(a[:, 8:18], axis=1), atol=1e-12)
+    assert np.max(np.abs(sum_probe[1:] / W[1:])) <= 2e-2, \
+        f'resolved |streaming+mirror|/W = {np.max(np.abs(sum_probe[1:]/W[1:])):.3e} > 2e-2'
+    assert np.max(np.abs(a[1:, 6] / W[1:])) <= 2e-2, \
+        f'resolved |dedt_total|/W = {np.max(np.abs(a[1:, 6]/W[1:])):.3e} > 2e-2'
+
+    coarse_text = _implicit_deck_text().replace('include_drive = .true.', 'include_drive = .false.')
+    coarse_text = coarse_text.replace('nstep = 10', 'nstep = 12').replace('delt = 0.01', 'delt = 0.005')
+    coarse = run_generated_case(coarse_text, 'implicit_driveoff_coarse', stella_version)
+    b = np.loadtxt(coarse['energy'], comments='#')
+    coarse_metric = np.max(np.abs((b[1:, 15] + b[1:, 16]) / b[1:, 3]))
+    resolved_metric = np.max(np.abs(sum_probe[1:] / W[1:]))
+    assert resolved_metric < coarse_metric, \
+        f'resolved streaming+mirror/W ({resolved_metric:.3e}) is not below coarse ({coarse_metric:.3e})'
+    print(f'  drive-off streaming+mirror/W: coarse = {coarse_metric:.3e}, '
+          f'resolved = {resolved_metric:.3e}; resolved |dedt_total|/W = '
+          f'{np.max(np.abs(a[1:,6]/W[1:])):.3e}')
 
 #-------------------------------------------------------------------------------
 def _parse_implicit_lump(stdout):

@@ -135,15 +135,14 @@
 ! drift coefficients, wstar and the global vpa weights; the simulation state
 ! is not changed.
 !
-! The probe columns are signed dW_op/dt values, not guaranteed sinks. On a
-! drive-off deck the net streaming+mirror probe can be positive when the
-! actual W_total of that run grows; on the collisional decks tested here the
-! collision probe is positive as well. Do not assert a negative sign or a
-! universal dt ratio (~2) on an arbitrary implicit deck: the reversible
-! midpoint exchange can dominate the time-upwind damping. On the drive-off
-! energy_closure.in variants the probe is ~20x smaller than the old 1.7-H
-! mirror proxy and follows the actual dedt_total. The dt-ratio and sign are
-! recorded as diagnostics, not as closure assertions.
+! The probe columns are signed dW_op/dt values. On coarse velocity/z grids
+! the discrete streaming/mirror split does not conserve W: a drive-off deck
+! gives |streaming+mirror|/W = 7.85e-2 at nvgrid = 3, while the resolved grid
+! (nvgrid = 12, nmu = 8, nzed = 48) gives 8.9e-3, below the 2e-2 assertion.
+! The error is set by the grid and converges with resolution, not by dt. On
+! the collisional decks the Dougherty mu operator can add energy at
+! unresolved nmu (recorded; from nmu = 8 it is dissipative). Do not assert a
+! sign or a universal dt ratio (~2) on an arbitrary implicit deck.
 !
 ! Cost
 ! ----
