@@ -91,12 +91,15 @@
 ! The representation in use is recorded in the 'energy_kxkyz_convention'
 ! NetCDF attribute.
 !
-! Modified Boltzmann response: not supported when adiabatic electrons use the
-! field-line-average response and the grid contains a zonal mode (ky = 0). The
-! field solve then adds the denominator_fields_MBR correction, so the plain
-! denominator_fields field energy does not give W_total = 0.5<h|g>.
-! init_diagnostics warns and disables write_energy and its NetCDF outputs in
-! exactly that configuration.
+! Modified Boltzmann response: supported. On the zonal row (ky = 0) with
+! adiabatic electrons using the field-line-average response, the field-solve
+! operator is A phi_z = lambda_z phi_z - efac <phi>_w, with
+! <phi>_w = sum_z dl_over_b_z phi_z. E_chi uses 1/2 Re(phi, A phi)_dV/V,
+! i.e. 1/2 lambda |phi|^2 - 1/2 efac Re(conj(<phi>_dV) <phi>_w), so
+! W_total = 0.5<h|g> holds by construction. On non-zonal rows A phi is
+! lambda phi as before. The per-mode field_energy_kxkyz(z) stores
+! 1/2 mode_fac Re(conj(phi_z) (A phi)_z) without dVolume and can be negative
+! per z; its weighted sum is the energy. The real-space map transforms A phi.
 !
 ! Implicit terms
 ! --------------
@@ -897,12 +900,14 @@ contains
                                write_energy_xy, field_energy_xy_z, field_energy_kxkyz)
 
       use mp, only: proc0
-      use arrays, only: denominator_fields
-      use grids_kxky, only: naky, nakx, nx, ny, naky_all, ikx_max
+      use arrays, only: denominator_fields, efac
+      use grids_kxky, only: naky, nakx, nx, ny, naky_all, ikx_max, zonal_mode
       use grids_z, only: nzgrid, ntubes
       use grids_velocity, only: nvpa, nmu
+      use grids_species, only: spec, has_electron_species
+      use grids_species, only: adiabatic_option_switch, adiabatic_option_fieldlineavg
       use calculations_volume_averages, only: mode_fac
-      use geometry, only: dVolume
+      use geometry, only: dVolume, dl_over_b
       use calculations_volume_averages, only: volume_total
 
       implicit none
@@ -916,23 +921,38 @@ contains
 
       integer :: ikx, iky, iz, it, ia
       real :: tmp
-      complex, dimension(naky, nakx) :: lam_phi
-      real, dimension(ny, nx) :: phi_xy, lam_phi_xy
+      complex :: phi_w, aphi
+      logical :: mbr_zonal
+      complex, dimension(naky, nakx) :: am_phi
+      real, dimension(ny, nx) :: phi_xy, am_phi_xy
 
       ia = 1
       field_energy_sum = 0.
       if (present(field_energy_kxkyz)) field_energy_kxkyz = 0.
       if (write_vmu) field_energy_vmu = 0.
 
+      ! The MBR correction to the zonal field-solve operator is active exactly
+      ! when the field solve adds it: adiabatic electrons with the
+      ! field-line-average response and a zonal mode. For the main field solve
+      ! skip_fsa_local is false.
+      mbr_zonal = .not. has_electron_species(spec) .and. &
+                  adiabatic_option_switch == adiabatic_option_fieldlineavg .and. zonal_mode(1)
+
       do ikx = 1, nakx
          do iky = 1, naky
             do iz = -nzgrid, nzgrid
                do it = 1, ntubes
                   ! Per-mode value is stored WITHOUT the volume weight; the
-                  ! weight is applied only to the scalar below.
-                  tmp = 0.5 * mode_fac(iky) &
-                        * denominator_fields(iky, ikx, iz) &
-                        * (abs(phi(iky, ikx, iz, it))**2)
+                  ! weight is applied only to the scalar below. For the zonal
+                  ! row under MBR use (A phi)_z = lambda phi_z - efac <phi>_w;
+                  ! otherwise A phi = lambda phi.
+                  if (mbr_zonal .and. iky == 1) then
+                     phi_w = sum(dl_over_b(ia, :) * phi(1, ikx, :, it))
+                     aphi = denominator_fields(iky, ikx, iz) * phi(iky, ikx, iz, it) - efac * phi_w
+                  else
+                     aphi = denominator_fields(iky, ikx, iz) * phi(iky, ikx, iz, it)
+                  end if
+                  tmp = 0.5 * mode_fac(iky) * real(conjg(phi(iky, ikx, iz, it)) * aphi)
                   if (present(field_energy_kxkyz)) field_energy_kxkyz(iky, ikx, iz, it, 1) = tmp
                   field_energy_sum = field_energy_sum + tmp * dVolume(ia, ikx, iz)
                end do
@@ -945,11 +965,17 @@ contains
       if (write_energy_xy .and. proc0 .and. present(field_energy_xy_z)) then
          do it = 1, ntubes
             do iz = -nzgrid, nzgrid
-               lam_phi = denominator_fields(:, :, iz) * phi(:, :, iz, it)
+               am_phi = denominator_fields(:, :, iz) * phi(:, :, iz, it)
+               if (mbr_zonal) then
+                  do ikx = 1, nakx
+                     phi_w = sum(dl_over_b(ia, :) * phi(1, ikx, :, it))
+                     am_phi(1, ikx) = am_phi(1, ikx) - efac * phi_w
+                  end do
+               end if
                call transform_kxky_to_xy(phi(:, :, iz, it), phi_xy)
-               call transform_kxky_to_xy(lam_phi, lam_phi_xy)
+               call transform_kxky_to_xy(am_phi, am_phi_xy)
                ! Stored unfolded: no dVolume/volume_total and no 1/(nx*ny).
-               field_energy_xy_z(:, :, iz, it) = transpose(0.5 * phi_xy * lam_phi_xy)
+               field_energy_xy_z(:, :, iz, it) = transpose(0.5 * phi_xy * am_phi_xy)
             end do
          end do
       end if

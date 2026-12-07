@@ -344,11 +344,8 @@ contains
       use grids_z, only: read_parameters_z_grid
       use grids_kxky, only: init_grids_kxky
       use grids_kxky, only: read_parameters_kxky_grids
-      use grids_kxky, only: zonal_mode
       use grids_species, only: init_species
       use grids_species, only: read_parameters_species
-      use grids_species, only: spec, has_electron_species
-      use grids_species, only: adiabatic_option_switch, adiabatic_option_fieldlineavg
       use initialise_distribution_function, only: read_parameters_distribution_function
       use initialise_distribution_function, only: init_distribution_function
       use initialise_arrays, only: init_arrays_vperp_kperp
@@ -401,11 +398,7 @@ contains
       character(len=*), parameter :: rv_energy_warning = &
          'WARNING: the free-energy diagnostic assumes dVolume does not depend on kx; ' // &
          'disabling write_energy and its NetCDF outputs for this radial_variation run.'
-      ! Warning emitted when the closure is requested for adiabatic electrons with
-      ! the modified Boltzmann response and a zonal mode in the grid
-      character(len=*), parameter :: mbr_energy_warning = &
-         'WARNING: the free-energy diagnostic does not support the modified Boltzmann response with a zonal mode; ' // &
-         'disabling write_energy and its NetCDF outputs for this run.'
+
       
       !-------------------------------------------------------------------------
 
@@ -486,24 +479,6 @@ contains
          if (proc0) then
             write (*, '(A)') rv_energy_warning
             write (error_unit(), '(A)') rv_energy_warning
-         end if
-         write_energy = .false.
-         write_energy_kxkyz = .false.
-         write_energy_vmu = .false.
-         write_energy_species = .false.
-         write_energy_xy = .false.
-      end if
-
-      ! The field energy uses the plain denominator_fields. With adiabatic
-      ! electrons, the modified Boltzmann response (field-line-average term) and
-      ! a zonal mode, the field solve adds the denominator_fields_MBR correction
-      ! (field_equations_fluxtube::calculate_phi), so W_total != 0.5<h|g>.
-      ! Gate exactly on the flags that activate that correction.
-      if (write_energy .and. .not. has_electron_species(spec) .and. &
-          adiabatic_option_switch == adiabatic_option_fieldlineavg .and. zonal_mode(1)) then
-         if (proc0) then
-            write (*, '(A)') mbr_energy_warning
-            write (error_unit(), '(A)') mbr_energy_warning
          end if
          write_energy = .false.
          write_energy_kxkyz = .false.

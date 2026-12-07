@@ -253,9 +253,9 @@
 /
 
 &diagnostics_energy
-  ! Not supported with adiabatic electrons using the modified Boltzmann
-  ! response (field-line-average term) and a zonal mode in the grid: the
-  ! diagnostic then warns and disables write_energy and its NetCDF outputs.
+  ! The modified Boltzmann response is supported: on a zonal mode with
+  ! adiabatic electrons the field energy uses the field-solve MBR operator
+  ! A phi = lambda phi - efac <phi>_w instead of lambda phi.
   write_energy = .false.
   write_energy_kxkyz = .false.
   write_energy_vmu = .false.
