@@ -259,8 +259,8 @@
   ! Cost: five g-sized persistent work arrays; each active implicit term adds
   ! two more (g_probe, h_mid) and drifts_implicit adds three dg arrays. The
   ! default implicit streaming+mirror configuration runs two extra implicit
-  ! solves (plus a QN solve each) per output step; drifts_implicit adds two
-  ! reconstruction solves.
+  ! solves (plus a QN solve each) per output step; drifts_implicit adds three
+  ! z sweeps (no field solve) to split streaming, drifts and drive.
   ! Gated (write_energy disabled with a warning): full flux surface, EM,
   ! radial_variation, parallel nonlinearity, parallel flow shear, the
   ! perpendicular flow-shear remap, and the Krook source.

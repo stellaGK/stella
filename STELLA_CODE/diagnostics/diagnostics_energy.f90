@@ -123,17 +123,27 @@
 ! solver-probe dW/dt values, in the same full-rate h-kernel units as the
 ! explicit columns. This includes the field-energy change caused by the
 ! solver. The hyper columns use the same midpoint form on their advancer
-! increments. With drifts_implicit the probe first solves the full implicit
-! lump, then reconstructs it into streaming, drifts and drive with the same
-! response matrix and sweep (one streaming-only solve, one streaming+drifts
-! solve, and the full solve). The reconstruction residual
-! max|sum_i dg_i-(g_full-g_a)|/max|g_full-g_a| is ~5e-17 on the test decks;
-! the three columns sum to the lump, and the solver phi agrees with the
-! diagnostic QN phi to ~1e-15. The closure remains dedt_total ~ dedt_projected
+! increments. With drifts_implicit the single implicit solve contains
+! streaming, magnetic drifts and drive. Its final pass is g_b = Sweep[rhs],
+! with rhs = get_gke_rhs(g_a, phi_theta) and Sweep = L^{-1} the bidiagonal z
+! sweep. Both rhs and L are sums of linear term-wise pieces, so
+!
+!     g_b - g_a = Sweep[R_stream] + Sweep[R_drift] + Sweep[R_drive],
+!     R_i = (rhs part of term i) - (L part of term i) g_a,
+!
+! (split_implicit_increment in gk_implicit_terms). Each term's source goes
+! through the same implicit operator of the step; as dt -> 0 the columns tend
+! to the explicit columns (h, L_i g). No coefficient is changed and no extra
+! field solve is made. The split is checked against the solver's actual
+! increment: max|sum_i dg_i - (g_b - g_a)| / max|g_b - g_a| is ~3e-14 on the
+! test decks (also with zed_upwind = 0, flip_flop and periodic zonal chains),
+! and the solver phi agrees with the diagnostic QN phi to ~1e-13. On the
+! nzed = 24 test deck the implicit drive column differs from the explicit
+! one by ~2.6%, from the different z stencils; at nzed = 96 by 0.16%.
+! The closure remains dedt_total ~ dedt_projected
 ! to O(dt), with the operator-splitting cross terms ignored. The probes borrow
-! and restore the time-advance scratch (g1/g2, gvmu, fields_updated), the
-! drift coefficients, wstar and the global vpa weights; the simulation state
-! is not changed.
+! and restore the time-advance scratch (g1/g2, gvmu, fields_updated) and the
+! global vpa weights; the simulation state is not changed.
 !
 ! The probe columns are signed dW_op/dt values. On coarse velocity/z grids
 ! the discrete streaming/mirror split does not conserve W: a drive-off deck
@@ -149,11 +159,9 @@
 ! With write_energy on the diagnostic keeps five g-sized work arrays
 ! (g_work, h_work, rhs_work, product_work, g_increment_work). An active
 ! implicit probe adds g_probe and h_mid (two more); drifts_implicit adds
-! three dg arrays. The lump split reuses the probe/dg outputs and the probe's
-! save fields; only five real w-sized weight-save arrays are temporary. The
-! default implicit streaming+mirror configuration runs two extra implicit
-! solves (each followed by a QN solve) per output step; drifts_implicit adds
-! two reconstruction solves.
+! three dg arrays. The default implicit streaming+mirror configuration runs
+! two extra implicit solves (each followed by a QN solve) per output step;
+! drifts_implicit adds three z sweeps (no field solve) for the split.
 !
 ! Output representations
 ! -----------------------
@@ -444,8 +452,8 @@ contains
          end if
       end if
 
-      ! The streaming/drifts/drive lump reconstruction needs three owned
-      ! increment arrays and the solver phi for the diagnostic's QN cross-check.
+      ! The streaming/drifts/drive split needs three owned increment arrays and
+      ! the solver phi (phi^{n+1} of the split, and the QN cross-check).
       if (drifts_implicit .and. stream_implicit .and. include_parallel_streaming) then
          if (.not. allocated(energy_diag%dg_stream_work)) then
             allocate (energy_diag%dg_stream_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
@@ -1166,99 +1174,6 @@ contains
 
    end subroutine project_probe_delta
 
-   !> Split the implicit streaming/drifts/drive lump by reusing the diagnostic's
-   !> probe and save buffers. The three term-zeroed/full solves use the same
-   !> response matrix and sweep; the output arrays themselves serve as the
-   !> solve buffers.
-   subroutine reconstruct_implicit_lump(g_a, phi_a, apar_a, bpar_a, g_full, &
-                                        dg_stream, dg_drift, dg_drive, residual)
-
-      use mp, only: max_allreduce
-      use parallelisation_layouts, only: vmu_lo, kxkyz_lo
-      use grids_z, only: nzgrid, ntubes
-      use grids_kxky, only: naky, nakx, nalpha
-      use grids_velocity, only: nvpa, nmu
-      use arrays, only: wstar, wdriftx_g, wdrifty_g, wdriftx_phi, wdrifty_phi
-      use field_equations, only: fields_updated
-      use gk_implicit_terms, only: advance_implicit_terms
-      use timers, only: time_implicit_advance, time_field_solve
-
-      implicit none
-
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g_a, g_full
-      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi_a, apar_a, bpar_a
-      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(out) :: dg_stream, dg_drift, dg_drive
-      real, intent(out) :: residual
-
-      real, dimension(:, :, :), allocatable :: wxg_save, wyg_save, wxp_save, wyp_save, ws_save
-      real, dimension(2, 3) :: saved_time_implicit_advance
-      real, dimension(2, 5) :: saved_time_field_solve
-      logical :: fields_save
-
-      !--------------------------------------------------------------
-
-      allocate (wxg_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-      allocate (wyg_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-      allocate (wxp_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-      allocate (wyp_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-      allocate (ws_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-      wxg_save = wdriftx_g
-      wyg_save = wdrifty_g
-      wxp_save = wdriftx_phi
-      wyp_save = wdrifty_phi
-      ws_save = wstar
-      fields_save = fields_updated
-      saved_time_implicit_advance = time_implicit_advance
-      saved_time_field_solve = time_field_solve
-
-      ! Streaming only: zero the drift coefficients and wstar. The dg_stream
-      ! array is the solve buffer and then holds S_stream(g_a).
-      wdriftx_g = 0.
-      wdrifty_g = 0.
-      wdriftx_phi = 0.
-      wdrifty_phi = 0.
-      wstar = 0.
-      dg_stream = g_a
-      energy_diag%phi_probe = phi_a
-      energy_diag%apar_probe = apar_a
-      energy_diag%bpar_probe = bpar_a
-      fields_updated = .false.
-      call advance_implicit_terms(dg_stream, energy_diag%phi_probe, energy_diag%apar_probe, energy_diag%bpar_probe)
-
-      ! Streaming + drifts: restore the drift coefficients, keep wstar zero.
-      wdriftx_g = wxg_save
-      wdrifty_g = wyg_save
-      wdriftx_phi = wxp_save
-      wdrifty_phi = wyp_save
-      wstar = 0.
-      dg_drift = g_a
-      energy_diag%phi_probe = phi_a
-      energy_diag%apar_probe = apar_a
-      energy_diag%bpar_probe = bpar_a
-      fields_updated = .false.
-      call advance_implicit_terms(dg_drift, energy_diag%phi_probe, energy_diag%apar_probe, energy_diag%bpar_probe)
-
-      ! Restore the borrowed state.
-      wdriftx_g = wxg_save
-      wdrifty_g = wyg_save
-      wdriftx_phi = wxp_save
-      wdrifty_phi = wyp_save
-      wstar = ws_save
-      fields_updated = fields_save
-      time_implicit_advance = saved_time_implicit_advance
-      time_field_solve = saved_time_field_solve
-
-      dg_drive = g_full - dg_drift
-      dg_drift = dg_drift - dg_stream
-      dg_stream = dg_stream - g_a
-      residual = maxval(abs(dg_stream + dg_drift + dg_drive - (g_full - g_a))) / &
-                 max(maxval(abs(g_full - g_a)), 1.0e-30)
-      call max_allreduce(residual)
-
-      deallocate (wxg_save, wyg_save, wxp_save, wyp_save, ws_save)
-
-   end subroutine reconstruct_implicit_lump
-
    !> Calculate the full free-energy closure at the current time step.
    !>
    !> Arguments:
@@ -1272,9 +1187,10 @@ contains
    subroutine get_free_energy(g_in, phi_in, apar_in, bpar_in, istep, energy_unit, write_energy_vmu, write_energy_xy)
 
       use file_utils, only: flush_output_file
-      use mp, only: proc0, sum_allreduce
+      use mp, only: proc0, sum_allreduce, max_allreduce
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
+      use gk_implicit_terms, only: split_implicit_increment
       use grids_species, only: spec, nspec
       use grids_z, only: nzgrid, ntubes
       use grids_velocity, only: nmu, nvpa
@@ -1318,6 +1234,7 @@ contains
       real :: nonlinearity_sum, streaming_sum, mirror_sum, drifts_sum
       real :: heat_sources_sum, total_energy
       real :: lump_sum
+      real :: lump_dg_max, lump_rc_max, lump_rs_max, lump_inverse_error
       real, dimension(nspec) :: factor_rate_spec
       real, dimension(ny, nx) :: g_xy
       logical :: restart_time_step
@@ -1591,17 +1508,32 @@ contains
          if (include_parallel_streaming) then
             if (stream_implicit) then
                ! Probe the full implicit solve (lump). With drifts_implicit the
-               ! lump is split below using reconstruct_implicit_lump.
+               ! lump is split below using split_implicit_increment.
                call probe_implicit_operator(1, energy_diag%streaming_spec, streaming_sum, &
                                             energy_diag%streaming_kxkyz, energy_diag%streaming_vmu, &
                                             energy_diag%streaming_xy_z, write_energy_xy)
                if (drifts_implicit) then
                   lump_sum = streaming_sum
-                  call reconstruct_implicit_lump(energy_diag%g_work, energy_diag%phi_work, &
-                                                 energy_diag%apar_work, energy_diag%bpar_work, &
-                                                 energy_diag%g_probe, energy_diag%dg_stream_work, &
-                                                 energy_diag%dg_drift_work, energy_diag%dg_drive_work, &
-                                                 energy_diag%lump_residual)
+                  ! Split the solved step through the solver's own sweep
+                  ! (split_implicit_increment). phi_old is the QN field of g_a,
+                  ! phi_new the response-matrix field of the probe solve.
+                  call split_implicit_increment(energy_diag%g_work, energy_diag%phi_work, &
+                                                energy_diag%phi_solver_work, energy_diag%dg_stream_work, &
+                                                energy_diag%dg_drift_work, energy_diag%dg_drive_work, &
+                                                lump_rc_max, lump_rs_max, lump_inverse_error)
+                  ! Residual against the solver's actual increment g_b - g_a. This is
+                  ! not zero by construction: it tests the term-wise rhs parts, the
+                  ! forward implicit operator and the chain end points.
+                  energy_diag%lump_residual = maxval(abs(energy_diag%dg_stream_work + energy_diag%dg_drift_work &
+                                                         + energy_diag%dg_drive_work &
+                                                         - (energy_diag%g_probe - energy_diag%g_work)))
+                  lump_dg_max = maxval(abs(energy_diag%g_probe - energy_diag%g_work))
+                  call max_allreduce(energy_diag%lump_residual)
+                  call max_allreduce(lump_dg_max)
+                  call max_allreduce(lump_rc_max)
+                  call max_allreduce(lump_rs_max)
+                  call max_allreduce(lump_inverse_error)
+                  energy_diag%lump_residual = energy_diag%lump_residual / max(lump_dg_max, 1.0e-30)
                   call project_probe_delta(energy_diag%dg_stream_work, energy_diag%streaming_spec, streaming_sum, &
                                            energy_diag%streaming_kxkyz, energy_diag%streaming_vmu, &
                                            energy_diag%streaming_xy_z, write_energy_xy)
@@ -1616,6 +1548,8 @@ contains
                   if (energy_diagnostics_debug) then
                      write (*, '(A,3(ES16.8E3,1X))') 'IMPLICIT_LUMP residual/sum/dphi ', &
                         energy_diag%lump_residual, energy_diag%lump_sum_error, energy_diag%phi_solver_difference
+                     write (*, '(A,2(ES16.8E3,1X))') 'IMPLICIT_SPLIT rc_over_rstream/inverse ', &
+                        lump_rc_max / max(lump_rs_max, 1.0e-30), lump_inverse_error
                   end if
                end if
             else
