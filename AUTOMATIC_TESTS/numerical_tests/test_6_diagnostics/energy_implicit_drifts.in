@@ -1,8 +1,9 @@
 ! Implicit streaming + drifts + drive deck (drive on, hyper off).
 !
 ! Same as energy_implicit.in with drifts_implicit = .true. The implicit
-! streaming solve contains streaming, magnetic drifts and drive; Step 3b
-! reconstructs the three columns from the solved step. Metrics are printed
+! streaming solve contains streaming, magnetic drifts and drive; the
+! diagnostic splits the solved step into the three columns through the
+! solver's own z sweep. Metrics are printed
 ! under energy_diagnostics_debug as IMPLICIT_LUMP residual/sum/dphi.
 ! Used by test_6c for the lump residual, sum check, drive-off and
 ! implicit-vs-explicit drift comparisons, and the write_energy on/off pair.

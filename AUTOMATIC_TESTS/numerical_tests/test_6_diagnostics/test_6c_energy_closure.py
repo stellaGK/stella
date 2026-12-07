@@ -511,35 +511,60 @@ def _parse_implicit_lump(stdout):
     assert vals, 'no IMPLICIT_LUMP lines in stdout'
     return vals
 
+def _parse_implicit_split(stdout):
+    vals = []
+    for line in stdout.splitlines():
+        if line.startswith('IMPLICIT_SPLIT'):
+            parts = line.split()
+            vals.append((float(parts[-2]), float(parts[-1])))
+    assert vals, 'no IMPLICIT_SPLIT lines in stdout'
+    return vals
+
 #-------------------------------------------------------------------------------
 def test_implicit_lump_reconstruction(stella_version):
-    """Step 3b: the reconstructed deltas sum to the solved Delta g, and the
-    three split columns sum to the Step 3 lump. Metrics are printed under
+    """With drifts_implicit the solved step is split into streaming, drifts and
+    drive through the solver's own sweep (split_implicit_increment). The three
+    increments must add up to the solver's actual g_b - g_a; this residual is
+    not zero by construction, it tests the term-wise rhs parts, the forward
+    implicit operator and the chain end points. The box variants contain
+    zonal modes, i.e. periodic chains, also with zed_upwind = 0. The forward
+    operator must invert the sweep (inverse check), and the three columns must
+    add up to the full probe column. Metrics are printed under
     energy_diagnostics_debug. No sign assertion is made."""
     base = (pathlib.Path(__file__).parent / 'energy_implicit_drifts.in').read_text()
     base = base.replace('print_extra_info_to_terminal = .false.',
                         'print_extra_info_to_terminal = .false.\n  energy_diagnostics_debug = .true.')
-
-    def variant(key, text):
-        res = run_generated_case(text, key, stella_version)
-        return _parse_implicit_lump(res['stdout'])
+    box = base.replace("&kxky_grid_option\n  grid_option = 'range'\n/",
+                       "&kxky_grid_option\n  grid_option = 'box'\n/\n"
+                       "&kxky_grid_box\n  jtwist = 3\n  nx = 4\n  ny = 6\n  y0 = 6\n/")
+    assert box != base, 'box variant of energy_implicit_drifts.in was not generated'
 
     variants = {
         'implicit_lump_base': base,
         'implicit_lump_zed0': base.replace('zed_upwind = 0.02', 'zed_upwind = 0.0'),
         'implicit_lump_flipflop': base.replace('drifts_implicit = .true.',
                                                 'drifts_implicit = .true.\n  flip_flop = .true.'),
+        'implicit_lump_box': box,
+        'implicit_lump_box_zed0': box.replace('zed_upwind = 0.02', 'zed_upwind = 0.0'),
     }
     for key, text in variants.items():
-        vals = variant(key, text)
-        residual = max(v[0] for v in vals)
-        sum_error = max(v[1] for v in vals)
-        phi_diff = max(v[2] for v in vals)
-        print(f'  {key}: max residual = {residual:.3e}, max sum error = {sum_error:.3e}, '
-              f'max phi solver/QN diff = {phi_diff:.3e}')
-        assert residual <= 1e-10, f'{key}: lump reconstruction residual {residual:.3e} > 1e-10'
-        assert sum_error <= 1e-12, f'{key}: lump sum error {sum_error:.3e} > 1e-12'
+        res = run_generated_case(text, key, stella_version)
+        lump = _parse_implicit_lump(res['stdout'])
+        split = _parse_implicit_split(res['stdout'])
+        a = np.loadtxt(res['energy'], comments='#')
+        residual = max(v[0] for v in lump)
+        phi_diff = max(v[2] for v in lump)
+        inverse = max(v[1] for v in split)
+        # the three split columns against the full probe column, relative to W
+        rows = a[-len(lump):]
+        sum_error = np.max(np.array([v[1] for v in lump]) *
+                           np.abs(rows[:, 8] + rows[:, 14] + rows[:, 15]) / rows[:, 3])
+        print(f'  {key}: residual = {residual:.3e}, inverse = {inverse:.3e}, '
+              f'phi solver/QN = {phi_diff:.3e}, sum error/W = {sum_error:.3e}')
+        assert residual <= 1e-10, f'{key}: split residual {residual:.3e} > 1e-10'
+        assert inverse <= 1e-12, f'{key}: forward operator does not invert the sweep: {inverse:.3e}'
         assert phi_diff <= 1e-10, f'{key}: phi solver/QN difference {phi_diff:.3e} > 1e-10'
+        assert sum_error <= 1e-12, f'{key}: split columns do not add up to the probe: {sum_error:.3e}'
 
 #-------------------------------------------------------------------------------
 def test_implicit_drifts_drive_off(stella_version):
