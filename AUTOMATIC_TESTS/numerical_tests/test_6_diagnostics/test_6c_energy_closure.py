@@ -24,7 +24,7 @@
 #   mode_single_prec       : same as xy with energy_precision = 'single'
 #   per_species     : kinetic + write_energy_species on
 #   default_off     : write_energy off (diagnostic must be fully gated)
-#   adiabatic_mbt_zonal : MBR + zonal mode -> write_energy is gated with a warning
+#   adiabatic_mbt_zonal : MBR + zonal mode -> E_chi uses the MBR field-solve operator
 #   nonlinear_dtchange / _off : ExB CFL forces a time-step change; on/off must agree
 #   exact_zero      : drive/drifts/streaming/mirror/hyper off (columns = 0)
 #   ascii_only      : write_energy on, kxkyz/vmu NetCDF off
@@ -54,6 +54,7 @@ CASES = [
     ('kinetic',         'energy_closure.in',          10, 2, True),
     ('adiabatic_nombt', 'energy_adiabatic_nombt.in',  10, 1, True),
     ('adiabatic_mbt',   'energy_adiabatic_mbt.in',    10, 1, True),
+    ('adiabatic_mbt_zonal', 'energy_adiabatic_mbt_zonal.in', 10, 1, True),
     ('nonlinear',       'energy_nonlinear.in',         8, 1, True),
     ('nonlinear_explicit', 'energy_nonlinear_explicit.in', 12, 1, False),
     ('xy',              'energy_xy.in',               10, 2, True),
@@ -69,7 +70,6 @@ SPECIAL_FILES = {
     'exact_zero':  'energy_exact_zero.in',
     'ascii_only':  'energy_ascii_only.in',
     'xy_only':     'energy_xy_only.in',
-    'adiabatic_mbt_zonal': 'energy_adiabatic_mbt_zonal.in',
     'nonlinear_dtchange': 'energy_nonlinear_dtchange.in',
     'nonlinear_dtchange_off': 'energy_nonlinear_dtchange_off.in',
     'implicit': 'energy_implicit.in',
@@ -754,32 +754,46 @@ def test_default_off_gating(stella_version):
     ds.close()
 
 #-------------------------------------------------------------------------------
-def test_mbr_zonal_gating(stella_version):
-    """Adiabatic electrons with the modified Boltzmann response and a zonal mode
-    are not supported: the field solve adds the denominator_fields_MBR
-    correction, so W_total != 0.5<h|g>.
+def test_zonal_mbr_implicit_probe_record(stella_version):
+    """Zonal MBR with implicit streaming/mirror: the probe columns are recorded,
+    not sign-asserted. The MBR field-energy correction is in E_chi; the total
+    identity is checked by the same projection identity as every base case."""
+    res = run_case('energy_adiabatic_mbt_zonal.in', 'adiabatic_mbt_zonal', stella_version)
+    assert res['energy'].exists(), '.energy file not produced for zonal MBR.'
+    a = np.loadtxt(res['energy'], comments='#')
+    assert np.all(np.isfinite(a))
+    assert np.allclose(a[:, 7], np.sum(a[:, 8:18], axis=1), atol=1e-12)
+    W = a[-1, 3]
+    print(f'  zonal MBR implicit: streaming/W = {a[-1,15]/W:.3e}, '
+          f'mirror/W = {a[-1,16]/W:.3e}, W_total = {W:.6e}')
 
-    init_diagnostics must warn, disable write_energy and its NetCDF outputs,
-    write no '.energy' file and no '*_energy_*' variables, and the run must
-    still complete.
-    """
-    res = run_case_capture(SPECIAL_FILES['adiabatic_mbt_zonal'], 'adiabatic_mbt_zonal', stella_version)
-    warning = ('WARNING: the free-energy diagnostic does not support the modified '
-               'Boltzmann response with a zonal mode')
-    assert warning in res['stdout'], \
-        f'MBR-zonal gate warning missing from stdout:\n{res["stdout"][-2000:]}'
-    assert not res['energy'].exists(), \
-        '.energy file should not be produced for an MBR run with a zonal mode.'
-    assert res['out'].exists(), 'the gated run did not write its .out time trace.'
-    data = np.loadtxt(res['out'], skiprows=2)
-    assert np.all(np.isfinite(data[:, 2])), 'the gated run produced a non-finite |phi|^2.'
-    ds = xr.open_dataset(res['nc'])
-    energy_vars = [v for v in ds.variables if 'energy' in v or v.startswith(('particle_', 'dedt_proj', 'drive_', 'diss_', 'streaming_', 'mirror_', 'drifts_', 'nonlinearity_', 'collisions_', 'field_'))]
-    assert not any(('kxkyz' in v or 'vmu' in v) for v in energy_vars), \
-        f'free-energy NetCDF vars leaked past the MBR-zonal gate: {energy_vars}'
-    assert 'energy_kxkyz_convention' not in ds.attrs, \
-        'energy_kxkyz_convention attribute should be absent when the gate is active'
-    ds.close()
+#-------------------------------------------------------------------------------
+def test_zonal_mbr_explicit_endpoint_record(stella_version):
+    """Fully explicit zonal MBR: record the endpoint gap at dt and dt/2. No
+    dt-ratio assertion; only finiteness and the projection identity."""
+    deck = (pathlib.Path(__file__).parent / 'energy_adiabatic_mbt_zonal.in').read_text()
+    explicit = deck.replace("""  explicit_algorithm = 'rk2'
+  fully_explicit = .true.
+/""","""  explicit_algorithm = 'rk2'
+  fully_explicit = .true.
+  stream_implicit = .false.
+  mirror_implicit = .false.
+  drifts_implicit = .false.
+/""")
+    gaps = {}
+    for key, dt, nstep in (('mbr_zonal_d1', 0.005, 12), ('mbr_zonal_d2', 0.0025, 24)):
+        text = explicit.replace('nstep = 10', f'nstep = {nstep}').replace('delt = 0.01', f'delt = {dt}')
+        res = run_generated_case(text, key, stella_version)
+        a = np.loadtxt(res['energy'], comments='#')
+        assert np.all(np.isfinite(a)), f'{key}: non-finite .energy value'
+        assert np.allclose(a[:, 7], np.sum(a[:, 8:18], axis=1), atol=1e-12), \
+            f'{key}: dedt_projected is not the sum of the term columns'
+        gap = a[-1, 6] - a[-1, 7]
+        gaps[key] = gap
+        print(f'  {key}: t = {a[-1,0]:.3f}, gap = {gap:.6e}, '
+              f'gap/dedt = {gap/a[-1,6]:.6e}')
+    print(f'  zonal MBR endpoint gap ratio (recorded, not asserted) = '
+          f'{gaps["mbr_zonal_d1"]/gaps["mbr_zonal_d2"]:.4f}')
 
 #-------------------------------------------------------------------------------
 @pytest.mark.parametrize('on_key,on_file,off_key,off_file', NO_PERT_PAIRS, ids=[p[0] for p in NO_PERT_PAIRS])
