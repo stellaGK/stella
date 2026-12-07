@@ -78,6 +78,8 @@ SPECIAL_FILES = {
     'implicit_collisions_off': 'energy_implicit_collisions_off.in',
     'implicit_flipflop': 'energy_implicit_flipflop.in',
     'implicit_flipflop_off': 'energy_implicit_flipflop_off.in',
+    'implicit_drifts': 'energy_implicit_drifts.in',
+    'implicit_drifts_off': 'energy_implicit_drifts_off.in',
     'collisions_resolved': 'energy_implicit_collisions_resolved.in',
     'collisions_resolved_noconserve': 'energy_implicit_collisions_resolved_noconserve.in',
     'collisions_resolved_explicit': 'energy_implicit_collisions_resolved_explicit.in',
@@ -88,6 +90,7 @@ IMPLICIT_PAIRS = [
     ('implicit', 'energy_implicit.in', 'implicit_off', 'energy_implicit_off.in'),
     ('implicit_collisions', 'energy_implicit_collisions.in', 'implicit_collisions_off', 'energy_implicit_collisions_off.in'),
     ('implicit_flipflop', 'energy_implicit_flipflop.in', 'implicit_flipflop_off', 'energy_implicit_flipflop_off.in'),
+    ('implicit_drifts', 'energy_implicit_drifts.in', 'implicit_drifts_off', 'energy_implicit_drifts_off.in'),
 ]
 
 # Strict fully explicit decks for the endpoint-gap check (d1: dt, d2: dt/2).
@@ -448,6 +451,82 @@ def test_implicit_closure_gap_record(stella_version):
     gap1 = d1[-1, 6] - d1[-1, 7]
     gap2 = d2[-1, 6] - d2[-1, 7]
     print(f'  implicit closure gap ratio (recorded, not asserted) = {gap1/gap2:.4f}')
+
+#-------------------------------------------------------------------------------
+def _parse_implicit_lump(stdout):
+    vals = []
+    for line in stdout.splitlines():
+        if line.startswith('IMPLICIT_LUMP'):
+            parts = line.split()
+            vals.append((float(parts[-3]), float(parts[-2]), float(parts[-1])))
+    assert vals, 'no IMPLICIT_LUMP lines in stdout'
+    return vals
+
+#-------------------------------------------------------------------------------
+def test_implicit_lump_reconstruction(stella_version):
+    """Step 3b: the reconstructed deltas sum to the solved Delta g, and the
+    three split columns sum to the Step 3 lump. Metrics are printed under
+    energy_diagnostics_debug. No sign assertion is made."""
+    base = (pathlib.Path(__file__).parent / 'energy_implicit_drifts.in').read_text()
+    base = base.replace('print_extra_info_to_terminal = .false.',
+                        'print_extra_info_to_terminal = .false.\n  energy_diagnostics_debug = .true.')
+
+    def variant(key, text):
+        res = run_generated_case(text, key, stella_version)
+        return _parse_implicit_lump(res['stdout'])
+
+    variants = {
+        'implicit_lump_base': base,
+        'implicit_lump_zed0': base.replace('zed_upwind = 0.02', 'zed_upwind = 0.0'),
+        'implicit_lump_flipflop': base.replace('drifts_implicit = .true.',
+                                                'drifts_implicit = .true.\n  flip_flop = .true.'),
+    }
+    for key, text in variants.items():
+        vals = variant(key, text)
+        residual = max(v[0] for v in vals)
+        sum_error = max(v[1] for v in vals)
+        phi_diff = max(v[2] for v in vals)
+        print(f'  {key}: max residual = {residual:.3e}, max sum error = {sum_error:.3e}, '
+              f'max phi solver/QN diff = {phi_diff:.3e}')
+        assert residual <= 1e-10, f'{key}: lump reconstruction residual {residual:.3e} > 1e-10'
+        assert sum_error <= 1e-12, f'{key}: lump sum error {sum_error:.3e} > 1e-12'
+        assert phi_diff <= 1e-10, f'{key}: phi solver/QN difference {phi_diff:.3e} > 1e-10'
+
+#-------------------------------------------------------------------------------
+def test_implicit_drifts_drive_off(stella_version):
+    """With drifts_implicit the implicit drive is active even when
+    include_drive is false; zeroing fprim/tprim is what makes the reconstructed
+    drive column exactly zero."""
+    base = (pathlib.Path(__file__).parent / 'energy_implicit_drifts.in').read_text()
+    text = base.replace('include_drive = .true.', 'include_drive = .false.')
+    text = text.replace('fprim = 1.0', 'fprim = 0.0').replace('tprim = 3.0', 'tprim = 0.0')
+    res = run_generated_case(text, 'implicit_drifts_drive_off', stella_version)
+    a = np.loadtxt(res['energy'], comments='#')
+    assert np.all(a[:, 8] == 0.0), f'reconstructed drive is not zero: {a[:, 8]}'
+    print(f'  drive-off drifts deck: drifts/W = {a[-1,14]/a[-1,3]:.3e}, '
+          f'streaming/W = {a[-1,15]/a[-1,3]:.3e}')
+
+#-------------------------------------------------------------------------------
+def test_implicit_drifts_vs_explicit(stella_version):
+    """The implicit drifts/drive split is compared with the fully explicit
+    drift deck at small dt. The drive agrees to ~1.4% at the final row; the
+    explicit drift column is essentially zero on this deck, so it is recorded,
+    not asserted."""
+    base = (pathlib.Path(__file__).parent / 'energy_implicit_drifts.in').read_text()
+    small = base.replace('mirror_implicit = .true.', 'mirror_implicit = .false.')
+    small = small.replace('nstep = 10', 'nstep = 24').replace('delt = 0.01', 'delt = 0.0025')
+    explicit = small.replace('stream_implicit = .true.', 'stream_implicit = .false.')
+    explicit = explicit.replace('drifts_implicit = .true.', 'drifts_implicit = .false.')
+    imp = run_generated_case(small, 'implicit_drifts_small', stella_version)
+    exp = run_generated_case(explicit, 'explicit_drifts_small', stella_version)
+    a = np.loadtxt(imp['energy'], comments='#')
+    b = np.loadtxt(exp['energy'], comments='#')
+    assert np.allclose(a[:, 0], b[:, 0], atol=1e-12)
+    drive_rel = abs(a[-1, 8] - b[-1, 8]) / max(abs(a[-1, 8]), 1e-30)
+    assert drive_rel < 5e-2, f'implicit/explicit drive differ too much: {drive_rel:.3e}'
+    print(f'  implicit drifts/W = {a[-1,14]/a[-1,3]:.3e}, drive/W = {a[-1,8]/a[-1,3]:.3e}; '
+          f'explicit drifts/W = {b[-1,14]/b[-1,3]:.3e}, drive/W = {b[-1,8]/b[-1,3]:.3e}; '
+          f'final drive rel diff = {drive_rel:.3e}')
 
 #-------------------------------------------------------------------------------
 def test_resolved_collision_probe(stella_version):
