@@ -9,8 +9,8 @@
 ! nwrite = 1 and delt = 0.005 give 13 output rows at fixed dt; the run must not
 ! change the time step (no 'CHANGING TIME STEP' in stdout), otherwise the
 ! endpoint gap versus dt is not measurable. Used by test_6c for the endpoint
-! gap check, the projection identity and the bookkeeping checks; the one-off
-! C_hg check is recorded in the diagnostic regression record.
+! gap check, the projection identity and the bookkeeping checks; W_total
+! agrees with 0.5 (h,g)_K to round-off on this deck (1.1e-15).
 
 &geometry_options
   geometry_option = 'miller'

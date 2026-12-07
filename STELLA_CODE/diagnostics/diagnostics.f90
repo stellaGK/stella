@@ -395,7 +395,7 @@ contains
          'disabling write_energy and its NetCDF outputs for this run.'
       ! Warning emitted when the electrostatic-only closure is requested for an EM run
       character(len=*), parameter :: em_energy_warning = &
-         'WARNING: the free-energy diagnostic is electrostatic-only on this branch; ' // &
+         'WARNING: the free-energy diagnostic is electrostatic only; ' // &
          'disabling write_energy and its NetCDF outputs for this electromagnetic run.'
       ! Warning emitted when the closure is requested with radial variation
       character(len=*), parameter :: rv_energy_warning = &
@@ -459,8 +459,8 @@ contains
       call init_diagnostics_fluxes(restart)
       call init_diagnostics_potential(restart)
 
-      ! The free-energy closure is not implemented for a full flux surface on
-      ! this branch. Warn and disable it instead of writing an empty '.energy'
+      ! The free-energy closure is not implemented for a full flux surface.
+      ! Warn and disable it instead of writing an empty '.energy'
       ! file and unfilled per-mode arrays to the NetCDF file.
       if (write_energy .and. full_flux_surface) then
          if (proc0) then
@@ -474,7 +474,7 @@ contains
          write_energy_xy = .false.
       end if
 
-      ! The closure is electrostatic only on this branch. Warn and disable it
+      ! The closure is electrostatic only. Warn and disable it
       ! for an electromagnetic run instead of writing an incomplete budget.
       if (write_energy .and. (include_apar .or. include_bpar)) then
          if (proc0) then

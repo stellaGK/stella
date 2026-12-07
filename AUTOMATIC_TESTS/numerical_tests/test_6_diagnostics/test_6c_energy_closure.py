@@ -272,7 +272,7 @@ def test_first_row_derivatives_zero(result):
         f'first-row derivatives should be zero, got {data[0, 4:7]}'
 
 #-------------------------------------------------------------------------------
-def test_v1_first_row_totals(result):
+def test_first_row_reference_totals(result):
     """Row 0 on energy_closure.in matches the reference g-form totals.
 
     P_g = project(g,g) = 5.2442726427e-05, E_chi = 1.7391798808e-05 and

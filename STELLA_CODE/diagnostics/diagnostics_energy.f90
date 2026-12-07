@@ -20,8 +20,9 @@
 !
 ! The verification total is C_hg = 0.5 (h,g)_K. Under the discrete
 ! quasineutrality used by the field solve, W_total and C_hg agree to
-! round-off; the production-code check is part of the diagnostic regression
-! record.
+! round-off: the largest relative difference was 4.7e-16 on the linear test
+! decks, 1.1e-15 on the nonlinear box deck and 1.1e-15 on the zonal deck with
+! the modified Boltzmann response.
 ! E_chi is a decomposition piece of W_total, never an addend of (h,g).
 ! The legacy mixed total G4 = 0.5 P_h + E_chi is not used.
 !
@@ -106,10 +107,8 @@
 ! perpendicular flow-shear remap and the Krook source. init_diagnostics warns
 ! and disables write_energy and its NetCDF outputs for each.
 !
-! Full flux surface: disabled on this branch. The archived FFS branch used a
-! different (alpha-weighted) representation and is not part of this diagnostic.
-! The representation in use is recorded in the 'energy_kxkyz_convention'
-! NetCDF attribute.
+! Full flux surface: not supported (gated). The representation in use is
+! recorded in the 'energy_kxkyz_convention' NetCDF attribute.
 !
 ! Modified Boltzmann response: supported. On the zonal row (ky = 0) with
 ! adiabatic electrons using the field-line-average response, the field-solve
