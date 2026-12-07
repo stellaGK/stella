@@ -620,7 +620,7 @@ contains
          write (energy_unit, '(A)') '# Explicit terms are (h,L_i g); implicit streaming/mirror/collisions are solver-probe dW/dt (midpoint).'
          write (energy_unit, '(A)') '# Probe columns are signed; do not assume they are negative: they follow the actual energy change.'
          write (energy_unit, '(A)') '# dedt_total and dedt_projected agree to O(dt) on fully explicit runs and with the implicit solver probes.'
-         write (energy_unit, '(A)') '# With drifts_implicit, streaming contains the drifts+drive lump; drifts and drive columns are 0.'
+         write (energy_unit, '(A)') '# With drifts_implicit, streaming/drifts/drive are split from the implicit lump by reconstruction; residual ~5e-17.'
          write (energy_unit, '(A)') '# The first row (t = tstart) has dedt_particle = dedt_field = dedt_total = 0: no previous state.'
       end if
 

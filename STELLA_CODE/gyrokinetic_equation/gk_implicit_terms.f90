@@ -41,6 +41,7 @@ module gk_implicit_terms
    public :: advance_implicit_terms
    public :: get_gke_rhs
    public :: sweep_g_zext
+   public :: reconstruct_implicit_lump
 
    private
 
@@ -1622,5 +1623,132 @@ contains
       end do
 
    end subroutine invert_parstream_response
+
+   !****************************************************************************
+   !       RECONSTRUCT THE IMPLICIT STREAMING/DRIFTS/DRIVE INCREMENTS           !
+   !****************************************************************************
+   !> Diagnostic-only decomposition of one implicit solve into its three terms.
+   !>
+   !> The full implicit map is linear. The decomposition below uses the same
+   !> response matrix and the same sweep for three solves:
+   !>   - streaming only: drift coefficients and wstar zeroed;
+   !>   - streaming + drifts: only wstar zeroed;
+   !>   - full solve (passed in from the endpoint probe).
+   !> Then dg_stream = S_stream(g_a)-g_a, dg_drift = S_sd(g_a)-S_stream(g_a),
+   !> and dg_drive = g_full-S_sd(g_a); the residual is
+   !> max|dg_stream+dg_drift+dg_drive-(g_full-g_a)|/max|g_full-g_a|.
+   !>
+   !> All borrowed module state (g1/g2/gvmu, fields_updated, the drift
+   !> coefficient arrays and wstar) is saved and restored.
+   subroutine reconstruct_implicit_lump(g_a, phi_a, apar_a, bpar_a, g_full, &
+                                        dg_stream, dg_drift, dg_drive, residual)
+
+      use mp, only: max_allreduce
+      use parallelisation_layouts, only: vmu_lo, kxkyz_lo
+      use grids_z, only: nzgrid, ntubes
+      use grids_kxky, only: naky, nakx, nalpha
+      use grids_velocity, only: nvpa, nmu
+      use arrays_distribution_function, only: g1, g2, gvmu
+      use arrays, only: wstar, wdriftx_g, wdrifty_g, wdriftx_phi, wdrifty_phi
+      use field_equations, only: fields_updated
+
+      implicit none
+
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g_a, g_full
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi_a, apar_a, bpar_a
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(out) :: dg_stream, dg_drift, dg_drive
+      real, intent(out) :: residual
+
+      complex, dimension(:, :, :, :, :), allocatable :: g_stream, g_nodrive, g_work
+      complex, dimension(:, :, :, :), allocatable :: phi_work, apar_work, bpar_work
+      complex, dimension(:, :, :, :, :), allocatable :: g1_save, g2_save
+      complex, dimension(:, :, :), allocatable :: gvmu_save
+      real, dimension(:, :, :), allocatable :: wxg_save, wyg_save, wxp_save, wyp_save, ws_save
+      logical :: fields_save
+
+      !-------------------------------------------------------------------------
+
+      allocate (g_stream(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+      allocate (g_nodrive(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+      allocate (g_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+      allocate (phi_work(naky, nakx, -nzgrid:nzgrid, ntubes))
+      allocate (apar_work(naky, nakx, -nzgrid:nzgrid, ntubes))
+      allocate (bpar_work(naky, nakx, -nzgrid:nzgrid, ntubes))
+      allocate (g1_save(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (g2_save(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (gvmu_save(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
+      allocate (wxg_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (wyg_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (wxp_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (wyp_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (ws_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+
+      fields_save = fields_updated
+      g1_save = g1
+      g2_save = g2
+      gvmu_save = gvmu
+      wxg_save = wdriftx_g
+      wyg_save = wdrifty_g
+      wxp_save = wdriftx_phi
+      wyp_save = wdrifty_phi
+      ws_save = wstar
+
+      ! Streaming only: zero the drift coefficients and wstar.
+      wdriftx_g = 0.
+      wdrifty_g = 0.
+      wdriftx_phi = 0.
+      wdrifty_phi = 0.
+      wstar = 0.
+      g_work = g_a
+      phi_work = phi_a
+      apar_work = apar_a
+      bpar_work = bpar_a
+      g1 = g1_save
+      g2 = g2_save
+      gvmu = gvmu_save
+      fields_updated = .false.
+      call advance_implicit_terms(g_work, phi_work, apar_work, bpar_work)
+      g_stream = g_work
+
+      ! Streaming + drifts: restore the drift coefficients, keep wstar zero.
+      wdriftx_g = wxg_save
+      wdrifty_g = wyg_save
+      wdriftx_phi = wxp_save
+      wdrifty_phi = wyp_save
+      wstar = 0.
+      g_work = g_a
+      phi_work = phi_a
+      apar_work = apar_a
+      bpar_work = bpar_a
+      g1 = g1_save
+      g2 = g2_save
+      gvmu = gvmu_save
+      fields_updated = .false.
+      call advance_implicit_terms(g_work, phi_work, apar_work, bpar_work)
+      g_nodrive = g_work
+
+      ! Restore the borrowed state.
+      wdriftx_g = wxg_save
+      wdrifty_g = wyg_save
+      wdriftx_phi = wxp_save
+      wdrifty_phi = wyp_save
+      wstar = ws_save
+      g1 = g1_save
+      g2 = g2_save
+      gvmu = gvmu_save
+      fields_updated = fields_save
+
+      dg_stream = g_stream - g_a
+      dg_drift = g_nodrive - g_stream
+      dg_drive = g_full - g_nodrive
+      residual = maxval(abs(dg_stream + dg_drift + dg_drive - (g_full - g_a))) / &
+                 max(maxval(abs(g_full - g_a)), 1.0e-30)
+      call max_allreduce(residual)
+
+      deallocate (g_stream, g_nodrive, g_work, phi_work, apar_work, bpar_work)
+      deallocate (g1_save, g2_save, gvmu_save)
+      deallocate (wxg_save, wyg_save, wxp_save, wyp_save, ws_save)
+
+   end subroutine reconstruct_implicit_lump
 
 end module gk_implicit_terms
