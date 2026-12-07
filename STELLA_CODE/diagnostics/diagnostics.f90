@@ -178,7 +178,6 @@ contains
       ! Free-energy diagnostic (closure)
       use parameters_diagnostics, only: write_energy, write_energy_kxkyz, write_energy_vmu, write_energy_xy
       use diagnostics_energy, only: get_free_energy
-      use grids_velocity, only: set_vpa_weights
       use write_diagnostics_to_netcdf, only: write_energy_kxkyz_nc, write_energy_vmu_nc, write_energy_xy_nc
       use parameters_physics, only: full_flux_surface
 
@@ -258,12 +257,13 @@ contains
             if (debug) write (*, *) 'diagnostics::write_energy: full_flux_surface not supported'
          else
             ! The diagnostic works on its own copies of <g>, <phi> and <bpar>.
-            ! It needs the conservative vpa weights for its own integrals, but it
-            ! does not re-solve the fields or convert <gnew> in place.
-            call set_vpa_weights(.true.)
+            ! It uses the same default <wgts_vpa> as the field solve so that the
+            ! discrete quasineutrality and energy identities close; a
+            ! conservative-weight diagnostic would need a local phi solve and
+            ! recomputed denominators. It does not re-solve the fields or
+            ! convert <gnew> in place.
             call get_free_energy(gnew, phi, apar, bpar, istep, energy_unit, write_energy_vmu, &
                                  write_energy_xy .and. write_to_netcdf_file)
-            call set_vpa_weights(.false.)
          end if
 
          ! End the free-energy diagnostic timer.
@@ -589,7 +589,10 @@ contains
             'dedt_projected', 'drive', 'heat_sources', 'collisions', &
             'diss_vpa', 'diss_zed', 'diss_perp', 'drifts', 'streaming', &
             'mirror', 'nonlinearity'
-         write (energy_unit, '(A)') '# The first row (t = tstart) has dedt_* = 0: no previous state.'
+         write (energy_unit, '(A)') '# particle_energy = P_g = project(g,g); field_energy = E_chi = 0.5*lambda*|phi|^2.'
+         write (energy_unit, '(A)') '# total_energy = W_total = P_g + E_chi; term columns are full-rate h-kernel (h,L_i g).'
+         write (energy_unit, '(A)') '# dedt_total and dedt_projected agree only to O(dt) on fully explicit runs.'
+         write (energy_unit, '(A)') '# The first row (t = tstart) has dedt_particle = dedt_field = dedt_total = 0: no previous state.'
       end if
 
    end subroutine open_energy_ascii_file

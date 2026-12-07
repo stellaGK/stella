@@ -8,9 +8,11 @@
 #   time, particle_energy, field_energy, total_energy, dedt_particle,
 #   dedt_field, dedt_total, dedt_projected, drive, heat_sources, collisions,
 #   diss_vpa, diss_zed, diss_perp, drifts, streaming, mirror, nonlinearity
-# where dedt_projected = <c_f|RHS at t_n> (projection identity) and dedt_total =
-# (H(t_n)-H(t_{n-1}))/(t_n-t_{n-1}) is the exact two-level change, reported
-# SEPARATELY and not equated to the projection.
+# where particle_energy = P_g = project(g,g), field_energy = E_chi,
+# total_energy = W_total = P_g + E_chi, and the term columns are full-rate
+# h-kernel projections (h,L_i g)_K. dedt_projected is their sum (a projection
+# identity at t_n); dedt_total = dW_total/dt is the exact two-level change.
+# They agree only to O(dt) on a fully explicit deck, and are reported separately.
 #
 # Cases (each run once, results cached):
 #   kinetic         : linear, kinetic electrons (2 species)
@@ -63,6 +65,12 @@ SPECIAL_FILES = {
     'exact_zero':  'energy_exact_zero.in',
     'ascii_only':  'energy_ascii_only.in',
     'xy_only':     'energy_xy_only.in',
+}
+
+# Strict fully explicit decks for the endpoint-gap check (d1: dt, d2: dt/2).
+STRICT_ENDPOINT_FILES = {
+    'explicit_d1': 'energy_closure_explicit.in',
+    'explicit_d2': 'energy_closure_explicit_half.in',
 }
 
 # Cache of completed runs, shared across all tests
@@ -156,6 +164,51 @@ def test_first_row_derivatives_zero(result):
     assert np.all(np.isfinite(data[0, 1:4])), 'first row energies are not finite'
     assert np.allclose(data[0, 4:7], 0.0, rtol=0.0, atol=0.0), \
         f'first-row derivatives should be zero, got {data[0, 4:7]}'
+
+#-------------------------------------------------------------------------------
+def test_v1_first_row_totals(result):
+    """Row 0 on energy_closure.in matches the v1.0 g-form totals.
+
+    P_g = project(g,g) = 5.2442726427e-05, E_chi = 1.7391798808e-05 and
+    W_total = P_g + E_chi = 6.9834525235e-05 (N1 archive, default field-solve
+    velocity weights, one rank). This catches the extra 0.5, the h -> g switch
+    and any accidental conservative-weight switch.
+    """
+    if result['name'] != 'kinetic':
+        pytest.skip('v1.0 row-0 reference values are defined for energy_closure.in')
+    data = np.loadtxt(result['energy'], dtype='float', comments='#')
+    assert np.allclose(data[0, 1], 5.2442726427078935e-05, rtol=1e-7, atol=0.0), \
+        f"P_g row 0 = {data[0, 1]:.17e}, expected 5.2442726427e-05"
+    assert np.allclose(data[0, 2], 1.7391798807820068e-05, rtol=1e-7, atol=0.0), \
+        f"E_chi row 0 = {data[0, 2]:.17e}, expected 1.7391798808e-05"
+    assert np.allclose(data[0, 3], 6.9834525234898999e-05, rtol=1e-7, atol=0.0), \
+        f"W_total row 0 = {data[0, 3]:.17e}, expected 6.9834525235e-05"
+
+#-------------------------------------------------------------------------------
+def test_explicit_endpoint_closure(stella_version):
+    """Endpoint identity on the strict fully explicit deck.
+
+    The term columns are full-rate h-kernel projections, so dedt_projected
+    should match the exact dedt_total to O(dt). On the d1 deck (dt = 0.005)
+    N3 measured gap/dedt ~ 1.9%; halving dt should halve the gap.
+    """
+    gaps = {}
+    for key, input_file in STRICT_ENDPOINT_FILES.items():
+        res = run_case(input_file, key, stella_version)
+        data = np.loadtxt(res['energy'], dtype='float', comments='#')
+        assert np.isclose(data[-1, 0], 0.06, atol=1e-12), \
+            f'{input_file}: final time {data[-1, 0]} != 0.06'
+        dedt = data[-1, 6]       # exact two-level dW_total/dt
+        projected = data[-1, 7]  # full-rate h-kernel term sum
+        gap = dedt - projected
+        assert dedt > 0.0, f'{input_file}: dedt_total <= 0'
+        assert gap < 0.0, f'{input_file}: endpoint gap is not negative'
+        assert abs(gap) / abs(dedt) < 0.05, \
+            f'{input_file}: |gap|/dedt = {abs(gap)/abs(dedt):.3e} is too large'
+        gaps[key] = gap
+    ratio = gaps['explicit_d1'] / gaps['explicit_d2']
+    assert 1.5 < ratio < 2.5, \
+        f'endpoint gap does not halve with dt: d1/d2 = {ratio:.3f}'
 
 #-------------------------------------------------------------------------------
 def test_netcdf_energy_variables(result):
@@ -261,22 +314,20 @@ def test_kxkyz_normalisation_attribute(result):
 
 #-------------------------------------------------------------------------------
 def test_vmu_consistency(result):
-    """Sum of per-mode particle_energy_vmu weighted by wgts_mu_bare * wgts_vpa_energy
-    equals the ASCII particle_energy. The vpa weight used by the free-energy
-    quadrature is the CONSERVATIVE one (dvpa/sqrt(pi)) set by
-    set_vpa_weights(.true.); the stored `wgts_vpa` is the default (Simpson) weight,
-    which is why the diagnostic also writes `wgts_vpa_energy`. Matches to ~1e-8,
-    confirming kxkyz and vmu give the same H_p."""
+    """Sum of per-mode particle_energy_vmu weighted by wgts_mu_bare * wgts_vpa
+    equals the ASCII particle_energy P_g. The diagnostic uses the same default
+    field-solve <wgts_vpa> as the kxkyz projection; there is no separate
+    conservative energy weight. Matches to ~1e-8 (round-off in double
+    precision), confirming kxkyz and vmu give the same P_g."""
     if not result['has_nc']:
         pytest.skip('NetCDF energy output not enabled for this case')
     ds = xr.open_dataset(result['nc'])
     fv = ds['particle_energy_vmu'].values   # (nt, nspec, nmu, nvpa)
     wm = ds['wgts_mu_bare'].values      # (nmu,)
-    vpa = ds['vpa'].values
-    assert 'wgts_vpa_energy' in ds, 'missing the energy-diagnostic vpa weight'
-    wv = ds['wgts_vpa_energy'].values
-    # It must be the conservative dvpa/sqrt(pi) weight.
-    assert np.allclose(wv, np.gradient(vpa) / np.sqrt(np.pi), rtol=1e-12, atol=0.0)
+    assert 'wgts_vpa_energy' not in ds, \
+        'legacy wgts_vpa_energy must not be written by the g-form diagnostic'
+    assert 'wgts_vpa' in ds, 'missing the field-solve vpa weight'
+    wv = ds['wgts_vpa'].values
     nt = fv.shape[0]
     integ = np.zeros(nt)
     for t in range(nt):
@@ -471,8 +522,8 @@ def test_real_space_energy_density(result):
         )
         # The field density is 0.5*Re[phi* Lambda phi] with a k-dependent
         # Lambda, so it is not guaranteed non-negative pointwise; its volume
-        # integral is the invariant. The particle density is a sum of |h|^2
-        # and must be non-negative.
+        # integral is the invariant. The g-form particle density is a sum of
+        # |g|^2 and must be non-negative.
         assert np.nanmin(pxy.values) >= -1e-12
     finally:
         ds.close()

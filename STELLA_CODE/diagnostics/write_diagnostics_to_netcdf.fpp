@@ -537,7 +537,7 @@ contains
                'ffs: alpha-weighted transform; scalar is the plain mode sum (not yet volume-normalised)')
          else
             status = nf90_put_att(ncid, NF90_GLOBAL, 'energy_kxkyz_convention', &
-               'flux_tube: per-mode without dVolume; scalar = sum(array*dVolume)/volume_total')
+               'flux_tube: per-mode without dVolume; scalar = sum(array*dVolume)/volume_total; term arrays are full-rate h-kernel projections')
          end if
          if (status /= nf90_noerr) call netcdf_error(status, ncid, NF90_GLOBAL, att='energy_kxkyz_convention')
 
@@ -763,27 +763,18 @@ contains
    subroutine nc_vmu(file_id)
 
       ! Velocity-space grid weights
-      use grids_velocity, only: wgts_mu_bare, wgts_vpa, dvpa, nvpa
-      use constants, only: pi
+      use grids_velocity, only: wgts_mu_bare, wgts_vpa
 
       implicit none
 
       ! NetCDF ID of the file to write to
       integer, intent(in) :: file_id
 
-      ! Conservative parallel-velocity weight used by the free-energy diagnostic
-      ! (it calls set_vpa_weights(.true.) internally, then restores the default).
-      real, dimension(:), allocatable :: wgts_vpa_energy
-
-      ! Velocity-space weights
+      ! Velocity-space weights. <wgts_vpa> is the measure used by the field
+      ! solve and the free-energy diagnostic; the diagnostic no longer writes
+      ! a separate conservative-weight array.
       call neasyf_write(file_id, "wgts_mu_bare", wgts_mu_bare, dim_names=[character(len=5) :: "mu"], long_name="Velocity-space weight in mu (bare)")
-      call neasyf_write(file_id, "wgts_vpa", wgts_vpa, dim_names=[character(len=5) :: "vpa"], long_name="Velocity-space weight in vpar (default Simpson weights)")
-
-      allocate (wgts_vpa_energy(nvpa))
-      wgts_vpa_energy = dvpa / sqrt(pi)
-      call neasyf_write(file_id, "wgts_vpa_energy", wgts_vpa_energy, dim_names=[character(len=5) :: "vpa"], &
-                        long_name="Conservative parallel-velocity weight used by the energy diagnostic (dvpa/sqrt(pi))")
-      deallocate (wgts_vpa_energy)
+      call neasyf_write(file_id, "wgts_vpa", wgts_vpa, dim_names=[character(len=5) :: "vpa"], long_name="Velocity-space weight in vpar (field-solve measure)")
 
    end subroutine nc_vmu
 #endif
@@ -1706,15 +1697,15 @@ contains
       call write_energy_var(ncid, "particle_energy_kxkyz", energy_diag%particle_energy_kxkyz, &
          dim_names=[character(len=7)::"ky", "kx", "zed", "tube", "species", "t"], &
          start=[1, 1, 1, 1, 1, nout], &
-         long_name="Particle energy H_p per mode (see global attribute energy_kxkyz_convention)")
+         long_name="G-form particle energy P_g per mode (see global attribute energy_kxkyz_convention)")
       call write_energy_var(ncid, "field_energy_kxkyz", energy_diag%field_energy_kxkyz(:, :, :, :, 1), &
          dim_names=[character(len=7)::"ky", "kx", "zed", "tube", "t"], &
          start=[1, 1, 1, 1, nout], &
-         long_name="Electrostatic field energy H_chi per mode (see global attribute energy_kxkyz_convention)")
+         long_name="Electrostatic field energy E_chi per mode (see global attribute energy_kxkyz_convention)")
       call write_energy_var(ncid, "dedt_projected_kxkyz", energy_diag%dedt_proj_kxkyz, &
          dim_names=[character(len=7)::"ky", "kx", "zed", "tube", "species", "t"], &
          start=[1, 1, 1, 1, 1, nout], &
-         long_name="Projected dH/dt = <c_f|RHS>")
+         long_name="Projected dH/dt = <h|RHS> (full-rate h-kernel)")
       call write_energy_var(ncid, "drive_kxkyz", energy_diag%drive_kxkyz, &
          dim_names=[character(len=7)::"ky", "kx", "zed", "tube", "species", "t"], &
          start=[1, 1, 1, 1, 1, nout], &
@@ -1769,11 +1760,11 @@ contains
       call write_energy_var(ncid, "particle_energy_xy_z", energy_diag%particle_energy_xy_z, &
          dim_names=[character(len=7)::"x", "y", "zed", "tube", "species", "t"], &
          start=[1, 1, 1, 1, 1, nout], &
-         long_name="Particle energy density 0.5*sum_s n_s T_s int dv w/F0 |h|^2 (unfolded; apply dV/V and 1/(nx*ny))")
+         long_name="G-form particle energy density 0.5*sum_s n_s T_s int dv w/F0 |g|^2 (unfolded; apply dV/V and 1/(nx*ny))")
       call write_energy_var(ncid, "dedt_projected_xy_z", energy_diag%dedt_proj_xy_z, &
          dim_names=[character(len=7)::"x", "y", "zed", "tube", "species", "t"], &
          start=[1, 1, 1, 1, 1, nout], &
-         long_name="Projected dH/dt density <c_f|RHS>, sum of the term maps (unfolded; apply dV/V and 1/(nx*ny))")
+         long_name="Projected dH/dt density <h|RHS> (full-rate h-kernel), sum of the term maps (unfolded; apply dV/V and 1/(nx*ny))")
       call write_energy_var(ncid, "drive_xy_z", energy_diag%drive_xy_z, &
          dim_names=[character(len=7)::"x", "y", "zed", "tube", "species", "t"], &
          start=[1, 1, 1, 1, 1, nout], &
@@ -1824,15 +1815,15 @@ contains
       call write_energy_var(ncid, "particle_energy_vmu", energy_diag%particle_energy_vmu, &
          dim_names=[character(len=7)::"vpa", "mu", "species", "t"], &
          start=[1, 1, 1, nout], &
-         long_name="Particle energy H_p averaged over real space (volume-averaged)")
+         long_name="G-form particle energy P_g averaged over real space (volume-averaged)")
       call write_energy_var(ncid, "field_energy_vmu", energy_diag%field_energy_vmu(:, :, 1), &
          dim_names=[character(len=7)::"vpa", "mu", "t"], &
          start=[1, 1, nout], &
-         long_name="Electrostatic field energy H_chi (constant over vpa,mu; equals H_chi)")
+         long_name="Electrostatic field energy E_chi (constant over vpa,mu; equals E_chi)")
       call write_energy_var(ncid, "dedt_projected_vmu", energy_diag%dedt_proj_vmu, &
          dim_names=[character(len=7)::"vpa", "mu", "species", "t"], &
          start=[1, 1, 1, nout], &
-         long_name="Projected dH/dt averaged over real space")
+         long_name="Projected dH/dt = <h|RHS> averaged over real space (full-rate h-kernel)")
       call write_energy_var(ncid, "drive_vmu", energy_diag%drive_vmu, &
          dim_names=[character(len=7)::"vpa", "mu", "species", "t"], &
          start=[1, 1, 1, nout], &

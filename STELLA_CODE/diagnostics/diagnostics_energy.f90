@@ -11,15 +11,27 @@
 !
 ! Closure layout
 ! --------------
-! The total free energy is H = H_p + H_chi. The diagnostic writes, per saved step:
+! The working total is the g-form free energy
+!
+!     W_total = P_g + E_chi,
+!     P_g     = project(g,g) = 0.5 (g,g)_K,
+!     E_chi   = 0.5 lambda |phi|^2,   lambda = denominator_fields.
+!
+! The verification total is C_hg = 0.5 (h,g)_K. Under the discrete
+! quasineutrality used by the field solve, W_total and C_hg agree to
+! round-off; the one-off production-code check is recorded in PR_reviews.md.
+! E_chi is a decomposition piece of W_total, never an addend of (h,g).
+! The legacy mixed total G4 = 0.5 P_h + E_chi is not used.
+!
+! The diagnostic writes, per saved step:
 !   col  1  time
-!   col  2  particle energy H_p
-!   col  3  field energy H_chi (electrostatic; EM deferred)
-!   col  4  total energy H = H_p + H_chi
-!   col  5  dedt_particle = (H_p(t_n) - H_p(t_{n-1}))/(t_n - t_{n-1})
-!   col  6  dedt_field    = (H_chi(t_n) - H_chi(t_{n-1}))/(t_n - t_{n-1})
+!   col  2  particle energy P_g
+!   col  3  field energy E_chi (electrostatic; EM deferred)
+!   col  4  total energy W_total = P_g + E_chi
+!   col  5  dedt_particle = (P_g(t_n) - P_g(t_{n-1}))/(t_n - t_{n-1})
+!   col  6  dedt_field    = (E_chi(t_n) - E_chi(t_{n-1}))/(t_n - t_{n-1})
 !   col  7  dedt_total    = dedt_particle + dedt_field
-!   col  8  dedt_projected = <c_f | RHS(t_n)>  (projection identity, at t_n)
+!   col  8  dedt_projected = <h | RHS(t_n)>_K = sum(cols 9..18)
 !   col  9  drive (wstar / background-gradient source)
 !   col 10  heat sources (nonlocal) -> 0 in the local flux-tube limit
 !   col 11  collisions
@@ -31,44 +43,48 @@
 !   col 17  mirror
 !   col 18  nonlinearity (ExB)
 !
-! The projection identity col 8 = sum(cols 9..18) holds to round-off BY
-! CONSTRUCTION because dedt_projected is defined as that sum; the drifts column
-! is computed directly, not as a remainder. The physically meaningful outputs
-! are the individual term projections (cols 9..18) and the exact change
-! (col 7), which is deliberately different from col 8 for fast-evolving fields.
-! On a fully explicit deck the meaningful closure to test is dedt_total against
-! the trapezoidal mean of the projected term sum over the output interval.
+! The term columns are the full h-kernel projections (h,L_i g)_K:
+!     P_i = 0.5 (h,L_i g)_K,   full rate = 2 P_i = (h,L_i g)_K.
+! The columns store the full rate 2 P_i. The projection identity
+! col 8 = sum(cols 9..18) holds BY CONSTRUCTION because dedt_projected is
+! defined as that sum; the drifts column is computed directly, not as a
+! remainder. The physically meaningful closure check is the endpoint identity
+! dedt_total = dedt_projected + O(dt) on a fully explicit deck; it is not a
+! round-off closure. The trapezoidal average is not used as a gate.
 !
 ! Normalisation
 ! -------------
-! The particle energy is
-!     H_p = 0.5 * sum_s < h_s * h_s* / F_{0,s} >
-! and the field energy is
-!     H_chi = sum_k 0.5 * mode_fac(ky) * dVolume * lambda(k) * |phi_k|^2
-! with lambda = denominator_fields (the quasineutrality coefficient). All
-! scalars are volume averages over the (kx,zed) grid. The drive term is
+! P_g and the term columns use the same discrete measure as the field solve:
+! the default <wgts_vpa> (Simpson unless conservative_wgts_vpa is selected),
+! <wgts_mu>, <maxwell_*>, mode_fac and dVolume/volume_total. The diagnostic
+! does not switch <wgts_vpa>. P_g is
+!     P_g = 0.5 * sum_s < (T_s/F0) |g_s|^2 >
+! and E_chi is
+!     E_chi = sum_k 0.5 * mode_fac(ky) * dVolume * lambda(k) * |phi_k|^2
+! with lambda = denominator_fields (the discrete quasineutrality coefficient).
+! All scalars are volume averages over the (kx,zed) grid. The drive term is
 ! projected onto the same h* kernel as all other terms.
 !
 ! Per-mode array normalisation
 ! ----------------------------
-! This is the single, normative convention for EVERY <*_kxkyz> energy array
-! (particle energy, field energy, and each per-term array):
+! Every <*_kxkyz> energy array stores NO dVolume; the consumer applies
 !
-!     array  = 0.5 * mode_fac(ky) * <integrand>          (NO dVolume inside)
-!     scalar = sum_{kx,ky,zed,tube} array * dVolume(kx,zed) / volume_total
+!     scalar = sum_{kx,ky,zed,tube} array * dVolume(kx,zed) / volume_total.
 !
-! with volume_total = sum_{kx,zed} dVolume in a flux tube. This mirrors
-! qflux_vs_kxkyz: the volume weight is applied by the consumer, not stored.
+! This mirrors qflux_vs_kxkyz. Energy arrays (particle, field) carry the
+! 0.5*mode_fac factor:
+!
+!     array = 0.5 * mode_fac(ky) * <integrand>.
+!
+! Term arrays carry the FULL-RATE factor (twice the half-rate projection):
+!
+!     array = mode_fac(ky) * <integrand> = 2 * [0.5*mode_fac*<integrand>].
+!
 ! The vmu arrays are already volume-averaged and reproduce the scalar through
 !     scalar = sum_{vpa,mu} wgts_vpa * wgts_mu_bare * array,
-! where wgts_vpa is the CONSERVATIVE parallel-velocity weight dvpa/sqrt(pi)
-! that this diagnostic switches to internally. That weight is written to the
-! NetCDF file as <wgts_vpa_energy>; the stored <wgts_vpa> is the default
-! (Simpson) weight and does NOT reproduce the scalars.
-! field_energy_vmu / field_energy_em_vmu are constant over (vpa,mu) and equal
-! to the scalar. They are a plotting convenience, NOT an integral density: a
-! velocity-weighted sum returns the scalar times
-! sum(wgts_vpa)*sum(wgts_mu_bare), which is not 1.
+! with the same default <wgts_vpa> as the field solve. field_energy_vmu is
+! the scalar broadcast: a plotting convenience, NOT an integral density.
+! The global attribute energy_kxkyz_convention records the volume convention.
 !
 ! Full flux surface: disabled on this branch. The archived FFS branch used a
 ! different (alpha-weighted) representation and is not part of this diagnostic.
@@ -116,12 +132,12 @@ module diagnostics_energy
    type :: energy_diagnostics_type
 
       !> Closure scalars (combined over all species).
-      !> - particle_energy_sum: H_p at t_n (particle energy)
-      !> - field_energy_sum:    H_chi at t_n (electrostatic + electromagnetic field energy)
-      !> - total_energy_sum:    H_p + H_chi (col 4; used for dedt_total)
-      !> - dedt_proj_sum:       <c_f|RHS> at t_n
+      !> - particle_energy_sum: P_g at t_n (g-form particle energy)
+      !> - field_energy_sum:    E_chi at t_n (electrostatic field energy)
+      !> - total_energy_sum:    P_g + E_chi (col 4; used for dedt_total)
+      !> - dedt_proj_sum:       <h|RHS> at t_n (full-rate h-kernel)
       !> - drive/coll/diss_vpa/diss_zed/diss_perp/nonlinearity/streaming/mirror/
-      !>   drifts:           the per-term projections
+      !>   drifts:           the full-rate per-term projections 2 P_i
       real :: particle_energy_sum
       real :: field_energy_sum
       real :: total_energy_sum
@@ -212,12 +228,10 @@ contains
       use grids_kxky, only: nakx, naky, nx, ny, grid_option_switch, grid_option_box
       use grids_z, only: nzgrid, ntubes
       use grids_velocity, only: nmu, nvpa
-      use parameters_physics, only: radial_variation, fphi
-      use calculations_tofrom_ghf, only: g_to_h
+      use parameters_physics, only: radial_variation
       use parallelisation_layouts, only: vmu_lo, kxkyz_lo
       use arrays_distribution_function, only: gnew
       use arrays_fields, only: phi
-      use grids_velocity, only: set_vpa_weights
       use initialise_distribution_function, only: tstart
       use file_utils, only: open_output_file, flush_output_file
 
@@ -432,34 +446,29 @@ contains
       energy_diag%last_time = -1.0
       energy_diag%first_energy_call = .true.
 
-      ! On a restart, reconstruct the energy baseline from the restored g and
-      ! phi so that the first post-restart derivative is a genuine finite
-      ! difference from tstart instead of (H - 0)/(t + 1).
+      ! On a restart, reconstruct the P_g and E_chi baseline from the restored
+      ! g and phi so that the first post-restart derivative is a genuine finite
+      ! difference from tstart instead of (H - 0)/(t + 1). The diagnostic uses
+      ! the same default velocity weights as the field solve; it does not
+      ! switch <wgts_vpa>.
       if (restart) then
-         call set_vpa_weights(.true.)
          energy_diag%factor_spec = spec%dens * spec%temp
          energy_diag%g_work = gnew
          energy_diag%phi_work = phi
          energy_diag%bpar_work = 0.
-         energy_diag%h_work = energy_diag%g_work
-         call g_to_h(energy_diag%h_work, energy_diag%phi_work, energy_diag%bpar_work, fphi)
          if (allocated(energy_diag%particle_energy_kxkyz)) then
-            call project_energy_term(energy_diag%h_work, energy_diag%h_work, energy_diag%factor_spec, energy_diag%energy_spec, &
+            call project_energy_term(energy_diag%g_work, energy_diag%g_work, energy_diag%factor_spec, energy_diag%energy_spec, &
                                            energy_diag%particle_energy_sum, energy_diag%particle_energy_kxkyz)
          else
-            call project_energy_term(energy_diag%h_work, energy_diag%h_work, energy_diag%factor_spec, energy_diag%energy_spec, &
+            call project_energy_term(energy_diag%g_work, energy_diag%g_work, energy_diag%factor_spec, energy_diag%energy_spec, &
                                            energy_diag%particle_energy_sum)
          end if
-         energy_diag%particle_energy_sum = 0.5 * energy_diag%particle_energy_sum
-         energy_diag%energy_spec = 0.5 * energy_diag%energy_spec
-         if (allocated(energy_diag%particle_energy_kxkyz)) energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
          if (allocated(energy_diag%field_energy_kxkyz)) then
-            call get_field_energy(phi, energy_diag%field_energy_sum, .false., vmu_dummy, .false., &
+            call get_field_energy(energy_diag%phi_work, energy_diag%field_energy_sum, .false., vmu_dummy, .false., &
                                   field_energy_kxkyz=energy_diag%field_energy_kxkyz)
          else
-            call get_field_energy(phi, energy_diag%field_energy_sum, .false., vmu_dummy, .false.)
+            call get_field_energy(energy_diag%phi_work, energy_diag%field_energy_sum, .false., vmu_dummy, .false.)
          end if
-         call set_vpa_weights(.false.)
          energy_diag%last_particle_energy = energy_diag%particle_energy_sum
          energy_diag%last_field_energy = energy_diag%field_energy_sum
          energy_diag%last_total_energy = energy_diag%particle_energy_sum + energy_diag%field_energy_sum
@@ -474,7 +483,9 @@ contains
    !> Projects < term * h* / F0 >, integrated over velocity space. The per-mode
    !> array (term_kxkyz) stores 0.5*mode_fac(ky)*Re[factor*velocity_integral]
    !> WITHOUT the dVolume weight; the per-species scalars (sum_spec) apply
-   !> dVolume/volume_total. See the module header for the convention.
+   !> dVolume/volume_total. For the term columns the caller passes
+   !> factor_spec = 2*dens*temp, so the stored result is the full-rate
+   !> h-kernel projection (h,L_i g)_K = 2 P_i. See the module header.
    !>
    !> When <write_xy> is true, the true real-space density of the term is also
    !> accumulated in <term_xy_z>: the local product term(x,y) * h*(x,y), summed
@@ -640,7 +651,9 @@ contains
    !> Compute one GKE RHS energy term on the (vpa,mu,species) grid.
    !> Same as get_one_energy_term_kxkyz but the spatial integral is done in the
    !> vmu representation (scatter to vmu, integrate over (vpa,mu) with the bmag
-   !> factor from the 2*pi*B_0/m_nu Jacobian).
+   !> factor from the 2*pi*B_0/m_nu Jacobian). As in the kxkyz routine, the
+   !> caller passes 2*dens*temp for term columns to get the full-rate
+   !> projection.
    subroutine get_one_energy_term_vmu(h, term, factor_spec, term_vmu)
       use mp, only: proc0, sum_allreduce
       use parallelisation_layouts, only: kxkyz_lo
@@ -700,7 +713,7 @@ contains
                ! The vmu integral carries the explicit bmag (= B_0) factor from the
                ! 2*pi*B_0/m_nu Jacobian; the kxkyz/ASCII form instead folds B_0 into
                ! the velocity weight wgts_mu = 2*bmag*wgts_mu_bare. Both give the same
-               ! total H_p: 0.5*mode_fac*2*bmag (kxkyz, with the 0.5 from the +-ky
+               ! total P_g: 0.5*mode_fac*2*bmag (kxkyz, with the 0.5 from the +-ky
                ! convention) equals mode_fac*bmag (vmu).
                energy_diag%vmu_spatial_integral(iv, imu, is) = energy_diag%vmu_spatial_integral(iv, imu, is) + mode_fac(iky) * bmag(ia, iz) * &
                factor_spec(is) * energy_diag%vmu_work(iv, imu, ikxkyz) * dVolume(ia, ikx, iz) / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is))
@@ -750,7 +763,7 @@ contains
 
    end subroutine transform_kxky_to_xy
 
-   !> Calculate the electrostatic field energy H_chi = sum_k 0.5*mode_fac*dVolume*lambda*|phi_k|^2.
+   !> Calculate the electrostatic field energy E_chi = sum_k 0.5*mode_fac*dVolume*lambda*|phi_k|^2.
    !> lambda = denominator_fields is the k-dependent quasineutrality coefficient
    !> (1-Gamma_0 for kinetic species; already includes the Boltzmann efac for
    !> adiabatic electrons).
@@ -825,9 +838,10 @@ contains
    !> Calculate the full free-energy closure at the current time step.
    !>
    !> Arguments:
-   !>   h            - non-adiabatic response at t_n (ky,kx,z,tube,vmu) [in]
-   !>   g            - full distribution at t_n (the pristine pre-conversion copy) [in]
-   !>   phi          - electrostatic potential at t_n [in]
+   !>   g_in         - full distribution at t_n (pristine copy; used for P_g) [in]
+   !>   phi_in       - electrostatic potential at t_n [in]
+   !>   apar_in      - parallel vector potential (EM deferred) [in]
+   !>   bpar_in      - parallel magnetic fluctuation (EM deferred) [in]
    !>   istep        - current time step (for the ExB nonlinearity restart flag)
    !>   energy_unit  - ascii unit number for the combined .energy file
    !>   write_energy_vmu - if .true., also compute the vmu-representation terms
@@ -878,7 +892,8 @@ contains
       real :: drive_sum, coll_sum, diss_vpa_sum, diss_zed_sum, diss_perp_sum
       real :: nonlinearity_sum, streaming_sum, mirror_sum, drifts_sum
       real :: heat_sources_sum, total_energy
-      real, dimension(ny, nx) :: h_xy
+      real, dimension(nspec) :: factor_rate_spec
+      real, dimension(ny, nx) :: g_xy
       logical :: restart_time_step
       logical :: add_wdrifty, add_wdriftx
       logical :: do_hyp_vpa, do_hyp_zed, do_hyp_perp
@@ -979,17 +994,13 @@ contains
       if (fphi > epsilon(0.0)) then
 
          !--------------------------------------------------------------------
-         ! Particle energy H_p(t_n) = 0.5 * <h* | h>
+         ! Particle energy P_g(t_n) = project(g,g) = 0.5 * <g* | g>
          !--------------------------------------------------------------------
          energy_diag%factor_spec = spec%dens * spec%temp
-         call project_energy_term(h, h, energy_diag%factor_spec, energy_diag%energy_spec, particle_energy, energy_diag%particle_energy_kxkyz)
-         particle_energy = 0.5 * particle_energy
-         energy_diag%energy_spec = 0.5 * energy_diag%energy_spec
-         if (allocated(energy_diag%particle_energy_kxkyz)) energy_diag%particle_energy_kxkyz = 0.5 * energy_diag%particle_energy_kxkyz
+         call project_energy_term(g, g, energy_diag%factor_spec, energy_diag%energy_spec, particle_energy, energy_diag%particle_energy_kxkyz)
 
          if (write_energy_vmu) then
-            call get_one_energy_term_vmu(h, h, energy_diag%factor_spec, energy_diag%particle_energy_vmu)
-            energy_diag%particle_energy_vmu = 0.5 * energy_diag%particle_energy_vmu
+            call get_one_energy_term_vmu(g, g, energy_diag%factor_spec, energy_diag%particle_energy_vmu)
          end if
 
          ! Real-space particle-energy density (unfolded: no dVolume/volume_total
@@ -1002,22 +1013,22 @@ contains
                is = is_idx(vmu_lo, ivmu)
                do it = 1, ntubes
                   do iz = -nzgrid, nzgrid
-                     call transform_kxky_to_xy(h(:, :, iz, it, ivmu), h_xy)
-                     ! 0.25 = 0.5 from the 0.5*<h|h> energy norm times the 0.5
-                     ! mode-counting factor used by get_one_energy_term_kxkyz.
+                     call transform_kxky_to_xy(g(:, :, iz, it, ivmu), g_xy)
+                     ! 0.5 = the 0.5 free-energy norm; the full +-ky transform
+                     ! already counts both signs.
                      energy_diag%particle_energy_xy_z(:, :, iz, it, is) = &
                         energy_diag%particle_energy_xy_z(:, :, iz, it, is) + &
-                        transpose(0.25 * energy_diag%factor_spec(is) &
+                        transpose(0.5 * energy_diag%factor_spec(is) &
                            * wgts_vpa(iv) * wgts_mu(ia, iz, imu) &
                            / (maxwell_fac(is) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, imu, is)) &
-                           * h_xy**2)
+                           * g_xy**2)
                   end do
                end do
             end do
             call sum_allreduce(energy_diag%particle_energy_xy_z)
          end if
 
-         ! Field energy H_chi (electrostatic) and total energy H = H_p + H_chi
+         ! Field energy E_chi (electrostatic) and total W_total = P_g + E_chi
          if (write_energy_xy) then
             if (allocated(energy_diag%field_energy_kxkyz)) then
                call get_field_energy(phi, energy_diag%field_energy_sum, write_energy_vmu, energy_diag%field_energy_vmu, &
@@ -1038,19 +1049,23 @@ contains
          energy_diag%particle_energy_sum = particle_energy
          energy_diag%total_energy_sum = total_energy
 
+         ! The projection routines return P_i = 0.5 (h,L_i g)_K. The term
+         ! columns store the full physical rate 2 P_i = (h,L_i g)_K, so the
+         ! term calls use twice the energy prefactor.
+         factor_rate_spec = 2.0 * energy_diag%factor_spec
+
          !--------------------------------------------------------------------
          ! col 9: drive (project the wstar rate onto h)
          !--------------------------------------------------------------------
-         energy_diag%factor_spec = spec%dens * spec%temp
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 1), 'energy drive')
          if (include_drive) then
             g1 = 0.
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
                                                              mod_bpar, g1, term='drive', time_it=.false.)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%drive_spec, drive_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%drive_spec, drive_sum, &
                                            energy_diag%drive_kxkyz, write_energy_xy, energy_diag%drive_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%drive_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%drive_vmu)
          else
             drive_sum = 0.
             energy_diag%drive_spec = 0.
@@ -1062,13 +1077,12 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 2), 'energy collisions')
          if (include_collisions) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_collisions_explicit(g, phi, mod_bpar, g1)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%coll_spec, coll_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%coll_spec, coll_sum, &
                                            energy_diag%coll_kxkyz, write_energy_xy, energy_diag%coll_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%coll_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%coll_vmu)
          else
             coll_sum = 0.
             energy_diag%coll_spec = 0.
@@ -1080,13 +1094,12 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 3), 'energy diss_vpa')
          if (do_hyp_vpa) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_hyper_vpa(g, g1)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%diss_vpa_spec, diss_vpa_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%diss_vpa_spec, diss_vpa_sum, &
                                            energy_diag%diss_vpa_kxkyz, write_energy_xy, energy_diag%diss_vpa_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_vpa_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%diss_vpa_vmu)
          else
             diss_vpa_sum = 0.
             energy_diag%diss_vpa_spec = 0.
@@ -1098,13 +1111,12 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 4), 'energy diss_zed')
          if (do_hyp_zed) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_hyper_zed(g, g1)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%diss_zed_spec, diss_zed_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%diss_zed_spec, diss_zed_sum, &
                                            energy_diag%diss_zed_kxkyz, write_energy_xy, energy_diag%diss_zed_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_zed_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%diss_zed_vmu)
          else
             diss_zed_sum = 0.
             energy_diag%diss_zed_spec = 0.
@@ -1123,10 +1135,9 @@ contains
             energy_diag%g_increment_work = energy_diag%g_work
             call advance_hyper_dissipation(energy_diag%g_increment_work)
             g1 = (energy_diag%g_increment_work - energy_diag%g_work) / code_dt
-            energy_diag%factor_spec = spec%dens * spec%temp
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_spec, diss_perp_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%diss_perp_spec, diss_perp_sum, &
                                            energy_diag%diss_perp_kxkyz, write_energy_xy, energy_diag%diss_perp_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%diss_perp_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%diss_perp_vmu)
          else
             diss_perp_sum = 0.
             energy_diag%diss_perp_spec = 0.
@@ -1138,13 +1149,12 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 6), 'energy nonlinearity')
          if (include_nonlinear) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_ExB_nonlinearity(g, g1, restart_time_step, istep, phi, mod_bpar, adjust_time_step=.false.)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
                                            energy_diag%nonlinearity_kxkyz, write_energy_xy, energy_diag%nonlinearity_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%nonlinearity_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%nonlinearity_vmu)
          else
             nonlinearity_sum = 0.
             energy_diag%nonlinearity_spec = 0.
@@ -1156,13 +1166,12 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 7), 'energy streaming')
          if (include_parallel_streaming) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_parallel_streaming_explicit(g, phi, mod_bpar, g1)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%streaming_spec, streaming_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%streaming_spec, streaming_sum, &
                                            energy_diag%streaming_kxkyz, write_energy_xy, energy_diag%streaming_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%streaming_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%streaming_vmu)
          else
             streaming_sum = 0.
             energy_diag%streaming_spec = 0.
@@ -1174,13 +1183,12 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 8), 'energy mirror')
          if (include_mirror) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_mirror_explicit(g, g1)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%mirror_spec, mirror_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%mirror_spec, mirror_sum, &
                                            energy_diag%mirror_kxkyz, write_energy_xy, energy_diag%mirror_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%mirror_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%mirror_vmu)
          else
             mirror_sum = 0.
             energy_diag%mirror_spec = 0.
@@ -1197,14 +1205,13 @@ contains
          add_wdrifty = abs(ydriftknob) > epsilon(0.0)
          add_wdriftx = abs(xdriftknob) > epsilon(0.0) .and. maxval(abs(akx)) > epsilon(0.0)
          if (add_wdrifty .or. add_wdriftx) then
-            energy_diag%factor_spec = spec%dens * spec%temp
             g1 = 0.
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
                                                              mod_bpar, g1, term='drift', time_it=.false.)
             g1 = g1 / code_dt
-            call project_energy_term(h, g1, energy_diag%factor_spec, energy_diag%drifts_spec, drifts_sum, &
+            call project_energy_term(h, g1, factor_rate_spec, energy_diag%drifts_spec, drifts_sum, &
                                            energy_diag%drifts_kxkyz, write_energy_xy, energy_diag%drifts_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, energy_diag%factor_spec, energy_diag%drifts_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%drifts_vmu)
          else
             drifts_sum = 0.
             energy_diag%drifts_spec = 0.
@@ -1212,10 +1219,9 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 9), 'energy drifts')
 
          !--------------------------------------------------------------------
-         ! col 8: dedt_projected = <c_f | RHS(t_n)> = sum of all per-term projections
-         ! (col 10 heat_sources = 0 in the local flux-tube limit)
-         !--------------------------------------------------------------------
-         ! dedt_projected = <c_f | RHS(t_n)> = sum of all per-term projections
+         ! col 8: dedt_projected = <h | RHS(t_n)>_K = sum of the full-rate
+         ! per-term columns (col 10 heat_sources = 0 in the flux-tube limit).
+         ! This is a projection identity, not a closure claim.
          !--------------------------------------------------------------------
          dedt_proj_sum = drive_sum + heat_sources_sum + coll_sum + diss_vpa_sum + diss_zed_sum + diss_perp_sum + &
                           nonlinearity_sum + streaming_sum + mirror_sum + drifts_sum
@@ -1251,12 +1257,14 @@ contains
       end associate
 
       !--------------------------------------------------------------------
-      ! exact change in energy, kept SEPARATE from dedt_projected: the two
-      ! differ for fast-evolving fields, so dedt_total is reported but never
-      ! equated to the projection.
+      ! Exact two-level change of W_total = P_g + E_chi, kept SEPARATE from
+      ! dedt_projected. The exact rate dedt_total = dW_total/dt and the endpoint
+      ! projection dedt_projected = <h|RHS> agree only to O(dt) on a fully
+      ! explicit deck; this is not a round-off closure and no implicit-term
+      ! closure is claimed.
       !
-      ! The first row has no previous state: write zero derivatives and seed
-      ! the baseline. On a restart the baseline is seeded in
+      ! The first row has no previous state: write zero exact derivatives and
+      ! seed the baseline. On a restart the baseline is seeded in
       ! init_energy_diagnostic from tstart, so the first post-restart row is a
       ! genuine finite difference (or zero if it is still at tstart).
       !--------------------------------------------------------------------
@@ -1290,6 +1298,11 @@ contains
       !   dedt_field, dedt_total, dedt_projected, drive, heat_sources,
       !   collisions, diss_vpa, diss_zed, diss_perp, drifts, streaming,
       !   mirror, nonlinearity
+      !
+      ! particle_energy = P_g, field_energy = E_chi, total_energy = W_total.
+      ! dedt_total is the exact two-level change of W_total. dedt_projected and
+      ! every term column are full-rate h-kernel projections (h,L_i g)_K; they
+      ! agree with dedt_total only to O(dt) on a fully explicit deck.
       !--------------------------------------------------------------------
       if (proc0) then
          write (energy_unit, '(18e20.8E3)') code_time, particle_energy, energy_diag%field_energy_sum, total_energy, &
