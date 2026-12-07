@@ -25,6 +25,7 @@
 #   per_species     : kinetic + write_energy_species on
 #   default_off     : write_energy off (diagnostic must be fully gated)
 #   adiabatic_mbt_zonal : MBR + zonal mode -> write_energy is gated with a warning
+#   nonlinear_dtchange / _off : ExB CFL forces a time-step change; on/off must agree
 #   exact_zero      : drive/drifts/streaming/mirror/hyper off (columns = 0)
 #   ascii_only      : write_energy on, kxkyz/vmu NetCDF off
 #
@@ -69,6 +70,8 @@ SPECIAL_FILES = {
     'ascii_only':  'energy_ascii_only.in',
     'xy_only':     'energy_xy_only.in',
     'adiabatic_mbt_zonal': 'energy_adiabatic_mbt_zonal.in',
+    'nonlinear_dtchange': 'energy_nonlinear_dtchange.in',
+    'nonlinear_dtchange_off': 'energy_nonlinear_dtchange_off.in',
 }
 
 # Strict fully explicit decks for the endpoint-gap check (d1: dt, d2: dt/2).
@@ -290,6 +293,36 @@ def test_nonlinear_endpoint_columns(stella_version):
     print(f'    gap(dt)/gap(dt/2) = {gap1/gap2:.4f}')
     print(f'    max |nonlinearity| / |dedt_total|: '
           f'{max(np.max(np.abs(d1[1:, 17]) / np.maximum(np.abs(d1[1:, 6]), 1e-30)), np.max(np.abs(d2[1:, 17]) / np.maximum(np.abs(d2[1:, 6]), 1e-30))):.3e}')
+
+#-------------------------------------------------------------------------------
+def _changing_time_step_istep(stdout, label):
+    """Return the istep of the first CHANGING TIME STEP line; fail if absent."""
+    match = re.search(r'CHANGING TIME STEP: \(istep = (\d+)\)', stdout)
+    assert match is not None, \
+        f'{label}: no "CHANGING TIME STEP" in stdout; the on/off test would check nothing.\n' \
+        f'{stdout[-2000:]}'
+    return int(match.group(1))
+
+#-------------------------------------------------------------------------------
+def test_write_energy_across_time_step_change(stella_version):
+    """write_energy on/off across a forced ExB CFL time-step change.
+
+    Both runs must raise the time step at the same istep (otherwise the test
+    checks nothing), and the full `.out` trace and |phi|^2 must be identical.
+    """
+    on = run_case_capture(SPECIAL_FILES['nonlinear_dtchange'], 'nonlinear_dtchange', stella_version)
+    off = run_case_capture(SPECIAL_FILES['nonlinear_dtchange_off'], 'nonlinear_dtchange_off', stella_version)
+    on_step = _changing_time_step_istep(on['stdout'], 'write_energy on')
+    off_step = _changing_time_step_istep(off['stdout'], 'write_energy off')
+    assert on_step == off_step, \
+        f'the time step changed at different steps: on {on_step}, off {off_step}'
+    assert on['energy'].exists(), 'write_energy on did not produce the .energy file'
+    assert on['out'].read_bytes() == off['out'].read_bytes(), \
+        'write_energy on/off changed the .out trace across a time-step change'
+    a = np.loadtxt(on['out'], skiprows=2)
+    b = np.loadtxt(off['out'], skiprows=2)
+    assert np.array_equal(a[:, 2], b[:, 2]), \
+        'write_energy on/off changed |phi|^2 across a time-step change'
 
 #-------------------------------------------------------------------------------
 def test_netcdf_energy_variables(result):
