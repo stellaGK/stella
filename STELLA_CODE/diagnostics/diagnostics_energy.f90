@@ -86,6 +86,11 @@
 ! the scalar broadcast: a plotting convenience, NOT an integral density.
 ! The global attribute energy_kxkyz_convention records the volume convention.
 !
+! Gated configurations: full flux surface, electromagnetic runs,
+! radial_variation, parallel nonlinearity, parallel flow shear, the
+! perpendicular flow-shear remap and the Krook source. init_diagnostics warns
+! and disables write_energy and its NetCDF outputs for each.
+!
 ! Full flux surface: disabled on this branch. The archived FFS branch used a
 ! different (alpha-weighted) representation and is not part of this diagnostic.
 ! The representation in use is recorded in the 'energy_kxkyz_convention'

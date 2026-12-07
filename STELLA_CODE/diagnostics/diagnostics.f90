@@ -361,6 +361,9 @@ contains
       use parameters_diagnostics, only: write_energy, write_energy_kxkyz, write_energy_vmu, write_energy_species, write_energy_xy
       use diagnostics_energy, only: init_energy_diagnostic
       use parameters_physics, only: full_flux_surface, include_apar, include_bpar, radial_variation
+      use parameters_physics, only: include_parallel_nonlinearity
+      use gk_flow_shear, only: g_exb, prp_shear_enabled
+      use gk_sources, only: source_option_switch, source_option_krook
       use file_utils, only: open_output_file, close_output_file, error_unit
 
       use dissipation_and_collisions, only: ecoll_zeff
@@ -398,6 +401,18 @@ contains
       character(len=*), parameter :: rv_energy_warning = &
          'WARNING: the free-energy diagnostic assumes dVolume does not depend on kx; ' // &
          'disabling write_energy and its NetCDF outputs for this radial_variation run.'
+      character(len=*), parameter :: pnl_energy_warning = &
+         'WARNING: the free-energy diagnostic does not include parallel nonlinearity; ' // &
+         'disabling write_energy and its NetCDF outputs for this run.'
+      character(len=*), parameter :: prl_shear_energy_warning = &
+         'WARNING: the free-energy diagnostic does not include parallel flow shear; ' // &
+         'disabling write_energy and its NetCDF outputs for this run.'
+      character(len=*), parameter :: prp_shear_energy_warning = &
+         'WARNING: the free-energy diagnostic does not include the perpendicular flow-shear remap; ' // &
+         'disabling write_energy and its NetCDF outputs for this run.'
+      character(len=*), parameter :: krook_energy_warning = &
+         'WARNING: the free-energy diagnostic does not include the Krook source; ' // &
+         'disabling write_energy and its NetCDF outputs for this run.'
 
       
       !-------------------------------------------------------------------------
@@ -479,6 +494,52 @@ contains
          if (proc0) then
             write (*, '(A)') rv_energy_warning
             write (error_unit(), '(A)') rv_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+
+      ! Terms present in the time advance but absent from the budget.
+      if (write_energy .and. include_parallel_nonlinearity) then
+         if (proc0) then
+            write (*, '(A)') pnl_energy_warning
+            write (error_unit(), '(A)') pnl_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+      if (write_energy .and. abs(g_exb) > epsilon(0.0)) then
+         if (proc0) then
+            write (*, '(A)') prl_shear_energy_warning
+            write (error_unit(), '(A)') prl_shear_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+      if (write_energy .and. prp_shear_enabled) then
+         if (proc0) then
+            write (*, '(A)') prp_shear_energy_warning
+            write (error_unit(), '(A)') prp_shear_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+      if (write_energy .and. source_option_switch == source_option_krook) then
+         if (proc0) then
+            write (*, '(A)') krook_energy_warning
+            write (error_unit(), '(A)') krook_energy_warning
          end if
          write_energy = .false.
          write_energy_kxkyz = .false.

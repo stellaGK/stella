@@ -261,6 +261,9 @@
   ! default implicit streaming+mirror configuration runs two extra implicit
   ! solves (plus a QN solve each) per output step; drifts_implicit adds two
   ! reconstruction solves.
+  ! Gated (write_energy disabled with a warning): full flux surface, EM,
+  ! radial_variation, parallel nonlinearity, parallel flow shear, the
+  ! perpendicular flow-shear remap, and the Krook source.
   write_energy = .false.
   write_energy_kxkyz = .false.
   write_energy_vmu = .false.

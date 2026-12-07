@@ -93,6 +93,15 @@ NO_PERT_PAIRS = [
     ('collisions_explicit', 'energy_collisions_explicit.in', 'collisions_explicit_off', 'energy_collisions_explicit_off.in'),
 ]
 
+# Terms present in the time advance but absent from the budget: write_energy
+# must be disabled with a warning for each.
+GATE_TERMS = [
+    ('energy_parallel_nonlinearity_gate.in', 'parallel nonlinearity'),
+    ('energy_parallel_shear_gate.in', 'parallel flow shear'),
+    ('energy_perp_shear_gate.in', 'the perpendicular flow-shear remap'),
+    ('energy_krook_gate.in', 'the Krook source'),
+]
+
 # (on key, on file, off key, off file) pairs for the write_energy on/off check.
 IMPLICIT_PAIRS = [
     ('implicit', 'energy_implicit.in', 'implicit_off', 'energy_implicit_off.in'),
@@ -751,6 +760,27 @@ def test_default_off_gating(stella_version):
     energy_vars = [v for v in ds.variables if 'energy' in v or v.startswith(('particle_', 'dedt_proj', 'drive_', 'diss_', 'streaming_', 'mirror_', 'drifts_', 'nonlinearity_', 'collisions_', 'field_'))]
     assert not any(('kxkyz' in v or 'vmu' in v) for v in energy_vars), \
         f'free-energy NetCDF vars leaked when off: {energy_vars}'
+    ds.close()
+
+#-------------------------------------------------------------------------------
+@pytest.mark.parametrize('input_file,term', GATE_TERMS, ids=[g[0].replace('energy_', '').replace('_gate.in', '') for g in GATE_TERMS])
+def test_missing_term_gating(input_file, term, stella_version):
+    """A term in the time advance but absent from the budget disables the
+    diagnostic with a warning, writes no .energy file or energy NetCDF
+    variables, and the run completes."""
+    res = run_case_capture(input_file, input_file.replace('.in', ''), stella_version)
+    warning = f'WARNING: the free-energy diagnostic does not include {term}'
+    assert warning in res['stdout'], \
+        f'gate warning for {term!r} missing from stdout:\n{res["stdout"][-2000:]}'
+    assert not res['energy'].exists(), \
+        f'.energy file should not be produced for the {term} gate.'
+    assert res['out'].exists(), 'the gated run did not write its .out time trace.'
+    data = np.loadtxt(res['out'], skiprows=2)
+    assert np.all(np.isfinite(data[:, 2])), 'the gated run produced a non-finite |phi|^2.'
+    ds = xr.open_dataset(res['nc'])
+    energy_vars = [v for v in ds.variables if 'energy' in v or v.startswith(('particle_', 'dedt_proj', 'drive_', 'diss_', 'streaming_', 'mirror_', 'drifts_', 'nonlinearity_', 'collisions_', 'field_'))]
+    assert not any(('kxkyz' in v or 'vmu' in v) for v in energy_vars), \
+        f'free-energy NetCDF vars leaked past the {term} gate: {energy_vars}'
     ds.close()
 
 #-------------------------------------------------------------------------------
