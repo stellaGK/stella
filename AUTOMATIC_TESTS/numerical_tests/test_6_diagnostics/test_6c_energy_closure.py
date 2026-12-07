@@ -18,7 +18,8 @@
 #   kinetic         : linear, kinetic electrons (2 species)
 #   adiabatic_nombt : linear, adiabatic electrons (periodic / no MBR)
 #   adiabatic_mbt   : linear, adiabatic electrons (field-line average / MBR)
-#   nonlinear       : nonlinear, adiabatic electrons (small box)
+#   nonlinear       : nonlinear, adiabatic electrons (small box, implicit streaming/mirror)
+#   nonlinear_explicit : nonlinear, adiabatic electrons, fully explicit, hyper off
 #   xy              : box grid + write_energy_xy (term maps, double NetCDF)
 #   mode_single_prec       : same as xy with energy_precision = 'single'
 #   per_species     : kinetic + write_energy_species on
@@ -36,7 +37,7 @@
 
 # Python modules
 import pytest
-import os, sys
+import os, sys, re
 import pathlib
 import subprocess
 import numpy as np
@@ -53,6 +54,7 @@ CASES = [
     ('adiabatic_nombt', 'energy_adiabatic_nombt.in',  10, 1, True),
     ('adiabatic_mbt',   'energy_adiabatic_mbt.in',    10, 1, True),
     ('nonlinear',       'energy_nonlinear.in',         8, 1, True),
+    ('nonlinear_explicit', 'energy_nonlinear_explicit.in', 12, 1, False),
     ('xy',              'energy_xy.in',               10, 2, True),
     ('mode_single_prec',       'energy_single.in',           10, 2, True),
     ('hyper',           'energy_hyper.in',            10, 2, True),
@@ -73,6 +75,13 @@ SPECIAL_FILES = {
 STRICT_ENDPOINT_FILES = {
     'explicit_d1': 'energy_closure_explicit.in',
     'explicit_d2': 'energy_closure_explicit_half.in',
+}
+
+# Fully explicit nonlinear decks for the recorded endpoint-gap check. Both use
+# nwrite = 1 so dedt_total spans one time step; compare the common times.
+NONLINEAR_ENDPOINT_FILES = {
+    'nonlinear_explicit': 'energy_nonlinear_explicit.in',
+    'nonlinear_explicit_half': 'energy_nonlinear_explicit_half.in',
 }
 
 # Cache of completed runs, shared across all tests
@@ -240,6 +249,47 @@ def test_explicit_endpoint_closure(stella_version):
     ratio = gaps['explicit_d1'] / gaps['explicit_d2']
     assert 1.5 < ratio < 2.5, \
         f'endpoint gap does not halve with dt: d1/d2 = {ratio:.3f}'
+
+#-------------------------------------------------------------------------------
+def test_nonlinear_endpoint_columns(stella_version):
+    """Fully explicit nonlinear decks: all columns finite, the projection
+    identity holds, and the runtime flag is fully explicit.
+
+    The endpoint gap (dedt_total - dedt_projected) and its ratio with dt are
+    printed and recorded in PR_reviews.md. They are deliberately NOT asserted
+    here until the user has reviewed the numbers.
+    """
+    data = {}
+    for key, input_file in NONLINEAR_ENDPOINT_FILES.items():
+        res = run_case(input_file, key, stella_version)
+        stem = input_file.replace('.in', '')
+        runtime = (res['dir'] / f'{stem}.input').read_text()
+        assert 'fully_explicit = T' in runtime, \
+            f'{input_file}: check_numerical_inputs did not set fully_explicit'
+        a = np.loadtxt(res['energy'], comments='#')
+        assert np.all(np.isfinite(a)), f'{input_file}: non-finite .energy value'
+        assert np.allclose(a[:, 7], np.sum(a[:, 8:18], axis=1), atol=1e-12), \
+            f'{input_file}: dedt_projected is not the sum of the term columns'
+        data[key] = a
+
+    d1 = data['nonlinear_explicit']
+    d2 = data['nonlinear_explicit_half']
+    common = []
+    for i in range(1, len(d1)):
+        t = d1[i, 0]
+        j = int(np.argmin(np.abs(d2[:, 0] - t)))
+        if abs(d2[j, 0] - t) < 1e-12:
+            common.append((i, j))
+    assert len(common) == 12, f'expected 12 common output times, got {len(common)}'
+    i, j = common[-1]
+    gap1 = d1[i, 6] - d1[i, 7]
+    gap2 = d2[j, 6] - d2[j, 7]
+    print(f'\n  nonlinear endpoint gap at t = {d1[i, 0]:.3f}:')
+    print(f'    dt   : gap = {gap1:.6e}, gap/dedt_total = {gap1/d1[i, 6]:.6e}')
+    print(f'    dt/2 : gap = {gap2:.6e}, gap/dedt_total = {gap2/d2[j, 6]:.6e}')
+    print(f'    gap(dt)/gap(dt/2) = {gap1/gap2:.4f}')
+    print(f'    max |nonlinearity| / |dedt_total|: '
+          f'{max(np.max(np.abs(d1[1:, 17]) / np.maximum(np.abs(d1[1:, 6]), 1e-30)), np.max(np.abs(d2[1:, 17]) / np.maximum(np.abs(d2[1:, 6]), 1e-30))):.3e}')
 
 #-------------------------------------------------------------------------------
 def test_netcdf_energy_variables(result):
