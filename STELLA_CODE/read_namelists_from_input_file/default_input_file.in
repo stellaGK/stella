@@ -256,6 +256,11 @@
   ! The modified Boltzmann response is supported: on a zonal mode with
   ! adiabatic electrons the field energy uses the field-solve MBR operator
   ! A phi = lambda phi - efac <phi>_w instead of lambda phi.
+  ! Cost: five g-sized persistent work arrays; each active implicit term adds
+  ! two more (g_probe, h_mid) and drifts_implicit adds three dg arrays. The
+  ! default implicit streaming+mirror configuration runs two extra implicit
+  ! solves (plus a QN solve each) per output step; drifts_implicit adds two
+  ! reconstruction solves.
   write_energy = .false.
   write_energy_kxkyz = .false.
   write_energy_vmu = .false.

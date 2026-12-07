@@ -110,7 +110,7 @@
 !
 !     dW_op = (h_mid, Delta g)_K,  Delta g = g_b - g_a,
 !
-! with h_mid = g_mid + a(phi_mid), g_mid = (g_a+g_b)/2 and
+! with h_mid = (g_a+g_b)/2 + a(phi_mid) and
 ! phi_mid = (phi_a+phi_b)/2. The columns of implicit terms are therefore
 ! solver-probe dW/dt values, in the same full-rate h-kernel units as the
 ! explicit columns. This includes the field-energy change caused by the
@@ -136,6 +136,17 @@
 ! energy_closure.in variants the probe is ~20x smaller than the old 1.7-H
 ! mirror proxy and follows the actual dedt_total. The dt-ratio and sign are
 ! recorded as diagnostics, not as closure assertions.
+!
+! Cost
+! ----
+! With write_energy on the diagnostic keeps five g-sized work arrays
+! (g_work, h_work, rhs_work, product_work, g_increment_work). An active
+! implicit probe adds g_probe and h_mid (two more); drifts_implicit adds
+! three dg arrays. The lump split reuses the probe/dg outputs and the probe's
+! save fields; only five real w-sized weight-save arrays are temporary. The
+! default implicit streaming+mirror configuration runs two extra implicit
+! solves (each followed by a QN solve) per output step; drifts_implicit adds
+! two reconstruction solves.
 !
 ! Output representations
 ! -----------------------
@@ -206,14 +217,12 @@ module diagnostics_energy
       complex, dimension(:, :, :), allocatable :: vmu_work
 
       !> Owned state for the endpoint probes of the implicit operators. g_probe
-      !> is S_op(g_work); g_mid/h_mid are the midpoint states; g_increment_work
+      !> is S_op(g_work); h_mid is the midpoint h state; g_increment_work
       !> holds Delta g / code_dt. The <*_save> arrays restore the borrowed
       !> time-advance scratch and the global velocity weights after each probe.
-      complex, dimension(:, :, :, :, :), allocatable :: g_probe, g_mid, h_mid
+      complex, dimension(:, :, :, :, :), allocatable :: g_probe, h_mid
       complex, dimension(:, :, :, :, :), allocatable :: dg_stream_work, dg_drift_work, dg_drive_work
       complex, dimension(:, :, :, :), allocatable :: phi_probe, apar_probe, bpar_probe, phi_solver_work
-      complex, dimension(:, :, :, :, :), allocatable :: g1_save, g2_save
-      complex, dimension(:, :, :), allocatable :: gvmu_save
       real, dimension(:), allocatable :: wgts_vpa_save
       real :: lump_residual, lump_sum_error, phi_solver_difference
 
@@ -368,6 +377,9 @@ contains
          allocate (energy_diag%rhs_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
          energy_diag%rhs_work = 0.
       end if
+      ! product_work is the per-mode product scratch used by both the kxkyz
+      ! scalar projection and the vmu scatter; it cannot be gated on
+      ! write_energy_vmu.
       if (.not. allocated(energy_diag%product_work)) then
          allocate (energy_diag%product_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
          energy_diag%product_work = 0.
@@ -403,10 +415,6 @@ contains
             allocate (energy_diag%g_probe(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
             energy_diag%g_probe = 0.
          end if
-         if (.not. allocated(energy_diag%g_mid)) then
-            allocate (energy_diag%g_mid(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
-            energy_diag%g_mid = 0.
-         end if
          if (.not. allocated(energy_diag%h_mid)) then
             allocate (energy_diag%h_mid(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
             energy_diag%h_mid = 0.
@@ -422,18 +430,6 @@ contains
          if (.not. allocated(energy_diag%bpar_probe)) then
             allocate (energy_diag%bpar_probe(naky, nakx, -nzgrid:nzgrid, ntubes))
             energy_diag%bpar_probe = 0.
-         end if
-         if (.not. allocated(energy_diag%g1_save)) then
-            allocate (energy_diag%g1_save(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-            energy_diag%g1_save = 0.
-         end if
-         if (.not. allocated(energy_diag%g2_save)) then
-            allocate (energy_diag%g2_save(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-            energy_diag%g2_save = 0.
-         end if
-         if (.not. allocated(energy_diag%gvmu_save)) then
-            allocate (energy_diag%gvmu_save(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
-            energy_diag%gvmu_save = 0.
          end if
          if (.not. allocated(energy_diag%wgts_vpa_save)) then
             allocate (energy_diag%wgts_vpa_save(nvpa))
@@ -1011,7 +1007,6 @@ contains
       use parameters_physics, only: fphi
       use parameters_numerical, only: drifts_implicit
       use grids_velocity, only: wgts_vpa
-      use arrays_distribution_function, only: g1, g2, gvmu
       use field_equations, only: advance_fields, fields_updated
       use calculations_tofrom_ghf, only: g_to_h
       use gk_implicit_terms, only: advance_implicit_terms
@@ -1034,13 +1029,13 @@ contains
 
       !-------------------------------------------------------------------------
 
-      ! The probes borrow g1/g2, gvmu, fields_updated and the global vpa
-      ! weights. Save their incoming state and restore it before returning.
+      ! The probes borrow fields_updated and the global vpa weights. Save their
+      ! incoming state and restore it before returning. g1/g2 are scratch arrays
+      ! (advance_implicit_terms and the FFS diagnostics set them before use),
+      ! and gvmu is scattered before every use (advance_fields, mirror and
+      ! collision routines); neither carries state across time steps.
       saved_fields_updated = fields_updated
       fields_updated = .false.
-      energy_diag%g1_save = g1
-      energy_diag%g2_save = g2
-      energy_diag%gvmu_save = gvmu
       energy_diag%wgts_vpa_save = wgts_vpa
 
       select case (op_id)
@@ -1099,11 +1094,10 @@ contains
          call max_allreduce(energy_diag%phi_solver_difference)
       end if
 
-      ! Midpoint state; h_mid = g_mid + a(phi_mid) with the same discrete QN.
-      energy_diag%g_mid = 0.5 * (energy_diag%g_work + energy_diag%g_probe)
+      ! Midpoint state; h_mid = (g_a+g_b)/2 + a(phi_mid) with the same discrete QN.
+      energy_diag%h_mid = 0.5 * (energy_diag%g_work + energy_diag%g_probe)
       energy_diag%phi_probe = 0.5 * (energy_diag%phi_work + energy_diag%phi_probe)
       energy_diag%bpar_probe = 0.5 * (energy_diag%bpar_work + energy_diag%bpar_probe)
-      energy_diag%h_mid = energy_diag%g_mid
       call g_to_h(energy_diag%h_mid, energy_diag%phi_probe, energy_diag%bpar_probe, fphi)
 
       energy_diag%g_increment_work = (energy_diag%g_probe - energy_diag%g_work) / code_dt
@@ -1116,9 +1110,6 @@ contains
       end if
 
       ! Restore the borrowed module state.
-      g1 = energy_diag%g1_save
-      g2 = energy_diag%g2_save
-      gvmu = energy_diag%gvmu_save
       wgts_vpa = energy_diag%wgts_vpa_save
       fields_updated = saved_fields_updated
 
@@ -1155,6 +1146,92 @@ contains
 
    end subroutine project_probe_delta
 
+   !> Split the implicit streaming/drifts/drive lump by reusing the diagnostic's
+   !> probe and save buffers. The three term-zeroed/full solves use the same
+   !> response matrix and sweep; the output arrays themselves serve as the
+   !> solve buffers.
+   subroutine reconstruct_implicit_lump(g_a, phi_a, apar_a, bpar_a, g_full, &
+                                        dg_stream, dg_drift, dg_drive, residual)
+
+      use mp, only: max_allreduce
+      use parallelisation_layouts, only: vmu_lo, kxkyz_lo
+      use grids_z, only: nzgrid, ntubes
+      use grids_kxky, only: naky, nakx, nalpha
+      use grids_velocity, only: nvpa, nmu
+      use arrays, only: wstar, wdriftx_g, wdrifty_g, wdriftx_phi, wdrifty_phi
+      use field_equations, only: fields_updated
+      use gk_implicit_terms, only: advance_implicit_terms
+
+      implicit none
+
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g_a, g_full
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi_a, apar_a, bpar_a
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(out) :: dg_stream, dg_drift, dg_drive
+      real, intent(out) :: residual
+
+      real, dimension(:, :, :), allocatable :: wxg_save, wyg_save, wxp_save, wyp_save, ws_save
+      logical :: fields_save
+
+      !--------------------------------------------------------------
+
+      allocate (wxg_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (wyg_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (wxp_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (wyp_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      allocate (ws_save(nalpha, -nzgrid:nzgrid, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+      wxg_save = wdriftx_g
+      wyg_save = wdrifty_g
+      wxp_save = wdriftx_phi
+      wyp_save = wdrifty_phi
+      ws_save = wstar
+      fields_save = fields_updated
+
+      ! Streaming only: zero the drift coefficients and wstar. The dg_stream
+      ! array is the solve buffer and then holds S_stream(g_a).
+      wdriftx_g = 0.
+      wdrifty_g = 0.
+      wdriftx_phi = 0.
+      wdrifty_phi = 0.
+      wstar = 0.
+      dg_stream = g_a
+      energy_diag%phi_probe = phi_a
+      energy_diag%apar_probe = apar_a
+      energy_diag%bpar_probe = bpar_a
+      fields_updated = .false.
+      call advance_implicit_terms(dg_stream, energy_diag%phi_probe, energy_diag%apar_probe, energy_diag%bpar_probe)
+
+      ! Streaming + drifts: restore the drift coefficients, keep wstar zero.
+      wdriftx_g = wxg_save
+      wdrifty_g = wyg_save
+      wdriftx_phi = wxp_save
+      wdrifty_phi = wyp_save
+      wstar = 0.
+      dg_drift = g_a
+      energy_diag%phi_probe = phi_a
+      energy_diag%apar_probe = apar_a
+      energy_diag%bpar_probe = bpar_a
+      fields_updated = .false.
+      call advance_implicit_terms(dg_drift, energy_diag%phi_probe, energy_diag%apar_probe, energy_diag%bpar_probe)
+
+      ! Restore the borrowed state.
+      wdriftx_g = wxg_save
+      wdrifty_g = wyg_save
+      wdriftx_phi = wxp_save
+      wdrifty_phi = wyp_save
+      wstar = ws_save
+      fields_updated = fields_save
+
+      dg_drive = g_full - dg_drift
+      dg_drift = dg_drift - dg_stream
+      dg_stream = dg_stream - g_a
+      residual = maxval(abs(dg_stream + dg_drift + dg_drive - (g_full - g_a))) / &
+                 max(maxval(abs(g_full - g_a)), 1.0e-30)
+      call max_allreduce(residual)
+
+      deallocate (wxg_save, wyg_save, wxp_save, wyp_save, ws_save)
+
+   end subroutine reconstruct_implicit_lump
+
    !> Calculate the full free-energy closure at the current time step.
    !>
    !> Arguments:
@@ -1183,7 +1260,6 @@ contains
       use dissipation_hyper, only: hyp_perp, advance_hyper_dissipation, advance_hyper_zed, advance_hyper_vpa, hyp_vpa, hyp_zed
       use gyrokinetic_equation_explicit, only: advance_wdrift_and_wstar_explicit_flux_tube
       use gk_parallel_streaming, only: advance_parallel_streaming_explicit
-      use gk_implicit_terms, only: reconstruct_implicit_lump
       use gk_mirror, only: advance_mirror_explicit
       use gk_ExB_nonlinearity, only: advance_ExB_nonlinearity
       use dissipation_and_collisions, only: advance_collisions_explicit, include_collisions, collisions_implicit, hyper_dissipation
@@ -1752,14 +1828,10 @@ contains
       if (allocated(energy_diag%vmu_spatial_integral)) deallocate (energy_diag%vmu_spatial_integral)
 
       if (allocated(energy_diag%g_probe)) deallocate (energy_diag%g_probe)
-      if (allocated(energy_diag%g_mid)) deallocate (energy_diag%g_mid)
       if (allocated(energy_diag%h_mid)) deallocate (energy_diag%h_mid)
       if (allocated(energy_diag%phi_probe)) deallocate (energy_diag%phi_probe)
       if (allocated(energy_diag%apar_probe)) deallocate (energy_diag%apar_probe)
       if (allocated(energy_diag%bpar_probe)) deallocate (energy_diag%bpar_probe)
-      if (allocated(energy_diag%g1_save)) deallocate (energy_diag%g1_save)
-      if (allocated(energy_diag%g2_save)) deallocate (energy_diag%g2_save)
-      if (allocated(energy_diag%gvmu_save)) deallocate (energy_diag%gvmu_save)
       if (allocated(energy_diag%wgts_vpa_save)) deallocate (energy_diag%wgts_vpa_save)
       if (allocated(energy_diag%dg_stream_work)) deallocate (energy_diag%dg_stream_work)
       if (allocated(energy_diag%dg_drift_work)) deallocate (energy_diag%dg_drift_work)
