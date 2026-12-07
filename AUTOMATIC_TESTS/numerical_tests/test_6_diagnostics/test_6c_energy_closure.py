@@ -72,7 +72,23 @@ SPECIAL_FILES = {
     'adiabatic_mbt_zonal': 'energy_adiabatic_mbt_zonal.in',
     'nonlinear_dtchange': 'energy_nonlinear_dtchange.in',
     'nonlinear_dtchange_off': 'energy_nonlinear_dtchange_off.in',
+    'implicit': 'energy_implicit.in',
+    'implicit_off': 'energy_implicit_off.in',
+    'implicit_collisions': 'energy_implicit_collisions.in',
+    'implicit_collisions_off': 'energy_implicit_collisions_off.in',
+    'implicit_flipflop': 'energy_implicit_flipflop.in',
+    'implicit_flipflop_off': 'energy_implicit_flipflop_off.in',
+    'collisions_resolved': 'energy_implicit_collisions_resolved.in',
+    'collisions_resolved_noconserve': 'energy_implicit_collisions_resolved_noconserve.in',
+    'collisions_resolved_explicit': 'energy_implicit_collisions_resolved_explicit.in',
 }
+
+# (on key, on file, off key, off file) pairs for the write_energy on/off check.
+IMPLICIT_PAIRS = [
+    ('implicit', 'energy_implicit.in', 'implicit_off', 'energy_implicit_off.in'),
+    ('implicit_collisions', 'energy_implicit_collisions.in', 'implicit_collisions_off', 'energy_implicit_collisions_off.in'),
+    ('implicit_flipflop', 'energy_implicit_flipflop.in', 'implicit_flipflop_off', 'energy_implicit_flipflop_off.in'),
+]
 
 # Strict fully explicit decks for the endpoint-gap check (d1: dt, d2: dt/2).
 STRICT_ENDPOINT_FILES = {
@@ -139,6 +155,32 @@ def run_case_capture(input_file, key, stella_version):
         'energy': tmp_dir / f'{stem}.energy',
         'nc': tmp_dir / f'{stem}.out.nc',
         'out': tmp_dir / f'{stem}.out',
+        'stdout': proc.stdout,
+        'stderr': proc.stderr,
+    }
+    _run_cache[key] = res
+    return res
+
+#-------------------------------------------------------------------------------
+#       Run a generated (temporary) input text once, with captured stdout
+#-------------------------------------------------------------------------------
+def run_generated_case(text, key, stella_version):
+    """Run a deck generated in a temp folder; used for the record-only implicit
+    reviewer/closure variants and resolution claims."""
+    if key in _run_cache:
+        return _run_cache[key]
+    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'energy_{key}_'))
+    input_file = 'generated.in'
+    (tmp_dir / input_file).write_text(text)
+    proc = subprocess.run(
+        ['mpirun', '--oversubscribe', '-np', '1', str(get_stella_path(stella_version)), input_file],
+        cwd=tmp_dir, capture_output=True, text=True, check=True)
+    print(proc.stdout)
+    res = {
+        'dir': tmp_dir,
+        'energy': tmp_dir / 'generated.energy',
+        'nc': tmp_dir / 'generated.out.nc',
+        'out': tmp_dir / 'generated.out',
         'stdout': proc.stdout,
         'stderr': proc.stderr,
     }
@@ -323,6 +365,125 @@ def test_write_energy_across_time_step_change(stella_version):
     b = np.loadtxt(off['out'], skiprows=2)
     assert np.array_equal(a[:, 2], b[:, 2]), \
         'write_energy on/off changed |phi|^2 across a time-step change'
+
+#-------------------------------------------------------------------------------
+#              Implicit solver-probe checks (record-only by default)
+#-------------------------------------------------------------------------------
+@pytest.mark.parametrize('on_key,on_file,off_key,off_file', IMPLICIT_PAIRS, ids=[p[0] for p in IMPLICIT_PAIRS])
+def test_implicit_probe_does_not_change_simulation(on_key, on_file, off_key, off_file, stella_version):
+    """write_energy on/off must not perturb implicit streaming/mirror,
+    implicit collisions, or an implicit flip_flop run."""
+    on = run_case(on_file, on_key, stella_version)
+    off = run_case(off_file, off_key, stella_version)
+    on_out = pathlib.Path(str(on['dir'])) / on_file.replace('.in', '.out')
+    off_out = pathlib.Path(str(off['dir'])) / off_file.replace('.in', '.out')
+    assert on_out.exists() and off_out.exists(), 'missing .out time traces'
+    assert on_out.read_bytes() == off_out.read_bytes(), \
+        f'write_energy on/off changed the .out trace ({on_file})'
+    a = np.loadtxt(on_out, skiprows=2)
+    b = np.loadtxt(off_out, skiprows=2)
+    assert np.array_equal(a[:, 2], b[:, 2]), \
+        f'write_energy on/off changed |phi|^2 ({on_file})'
+
+#-------------------------------------------------------------------------------
+def _implicit_deck_text():
+    return (pathlib.Path(__file__).parent / 'energy_implicit.in').read_text()
+
+#-------------------------------------------------------------------------------
+def _run_implicit_variant(text, key, stella_version):
+    res = run_generated_case(text, key, stella_version)
+    a = np.loadtxt(res['energy'], comments='#')
+    assert np.all(np.isfinite(a)), f'{key}: non-finite .energy value'
+    assert np.allclose(a[:, 7], np.sum(a[:, 8:18], axis=1), atol=1e-12), \
+        f'{key}: dedt_projected is not the sum of the term columns'
+    return a
+
+#-------------------------------------------------------------------------------
+def test_implicit_reviewer_record_and_refinement(stella_version):
+    """Drive-off implicit streaming+mirror: record the probe signs and the dt
+    behaviour only. The probe is signed, so no sign/ratio assertion is made.
+    The one confirmed claim is that |streaming+mirror|/W drops from nvgrid=3
+    to nvgrid=6 on this deck.
+    """
+    base = _implicit_deck_text()
+
+    def variant(key, dt, nstep, zed, nvgrid=None):
+        text = base.replace('include_drive = .true.', 'include_drive = .false.')
+        text = text.replace('nstep = 10', f'nstep = {nstep}')
+        text = text.replace('delt = 0.01', f'delt = {dt}')
+        text = text.replace('zed_upwind = 0.02', f'zed_upwind = {zed}')
+        if nvgrid is not None:
+            text = text.replace('nvgrid = 3', f'nvgrid = {nvgrid}')
+        return _run_implicit_variant(text, key, stella_version)
+
+    d1 = variant('implicit_review_d1', 0.005, 12, 0.02)
+    d2 = variant('implicit_review_d2', 0.0025, 24, 0.02)
+    z1 = variant('implicit_review_z1', 0.005, 12, 0.0)
+    z2 = variant('implicit_review_z2', 0.0025, 24, 0.0)
+    for label, a in (('dt', d1), ('dt/2', d2), ('zed0 dt', z1), ('zed0 dt/2', z2)):
+        W = a[-1, 3]
+        sum_probe = a[-1, 15] + a[-1, 16]
+        print(f'  implicit reviewer {label:9s}: streaming/W = {a[-1,15]/W: .3e}, '
+              f'mirror/W = {a[-1,16]/W: .3e}, sum/W = {sum_probe/W: .3e}, '
+              f'dedt/W = {a[-1,6]/W: .3e}')
+    # Confirmed resolution claim: the nvgrid=6 sum/W is smaller than nvgrid=3.
+    hi = variant('implicit_review_nvgrid6', 0.005, 12, 0.02, nvgrid=6)
+    def sum_norm(a):
+        return abs(a[-1, 15] + a[-1, 16]) / abs(a[-1, 3])
+    assert sum_norm(hi) < sum_norm(d1), \
+        'streaming+mirror/W did not decrease from nvgrid 3 to 6'
+
+#-------------------------------------------------------------------------------
+def test_implicit_closure_gap_record(stella_version):
+    """Drive-on implicit streaming+mirror: record the endpoint gap and its dt
+    behaviour. No dt-ratio assertion is made."""
+    base = _implicit_deck_text()
+    d1 = _run_implicit_variant(base, 'implicit_closure_d1', stella_version)
+    d2_text = base.replace('nstep = 10', 'nstep = 20').replace('delt = 0.01', 'delt = 0.005')
+    d2 = _run_implicit_variant(d2_text, 'implicit_closure_d2', stella_version)
+    for label, a in (('dt', d1), ('dt/2', d2)):
+        gap = a[-1, 6] - a[-1, 7]
+        print(f'  implicit closure {label:5s}: gap = {gap:.6e}, '
+              f'gap/dedt = {gap/a[-1,6]:.6e}')
+    gap1 = d1[-1, 6] - d1[-1, 7]
+    gap2 = d2[-1, 6] - d2[-1, 7]
+    print(f'  implicit closure gap ratio (recorded, not asserted) = {gap1/gap2:.4f}')
+
+#-------------------------------------------------------------------------------
+def test_resolved_collision_probe(stella_version):
+    """Resolved collisions-only deck (nmu=16, nvgrid=12): the probe must be
+    dissipative with the conserving terms both on and off."""
+    for key in ('collisions_resolved', 'collisions_resolved_noconserve'):
+        res = run_case(SPECIAL_FILES[key], key, stella_version)
+        a = np.loadtxt(res['energy'], comments='#')
+        assert np.all(np.isfinite(a)), f'{key}: non-finite .energy value'
+        assert np.allclose(a[:, 7], np.sum(a[:, 8:18], axis=1), atol=1e-12), \
+            f'{key}: dedt_projected is not the sum of the term columns'
+        assert np.all(a[:, 10] <= 0.0), \
+            f'{key}: resolved collision probe is not dissipative: {a[:, 10]}'
+        print(f'  {key}: final coll/W = {a[-1,10]/a[-1,3]:.3e}')
+
+#-------------------------------------------------------------------------------
+def test_implicit_explicit_collision_agreement(stella_version):
+    """Resolved implicit and explicit collision columns agree to O(dt); the
+    measured relative difference is ~1.5e-3, asserted with a loose 2e-2 band."""
+    imp = run_case(SPECIAL_FILES['collisions_resolved'], 'collisions_resolved', stella_version)
+    exp = run_case(SPECIAL_FILES['collisions_resolved_explicit'], 'collisions_resolved_explicit', stella_version)
+    a = np.loadtxt(imp['energy'], comments='#')
+    b = np.loadtxt(exp['energy'], comments='#')
+    assert np.allclose(a[:, 0], b[:, 0], atol=1e-12), 'implicit/explicit times differ'
+    rel = np.abs(a[:, 10] - b[:, 10]) / np.maximum(np.abs(a[:, 10]), 1e-30)
+    assert np.max(rel) < 2e-2, f'collision implicit/explicit difference is too large: {np.max(rel):.3e}'
+    print(f'  implicit/explicit collision max relative difference = {np.max(rel):.3e}')
+
+#-------------------------------------------------------------------------------
+def test_collision_nmu2_probe_record(stella_version):
+    """The unresolved nmu=2 collision deck is kept for the no-perturbation
+    pair. Record its (positive) probe column; do not assert a sign."""
+    res = run_case(SPECIAL_FILES['implicit_collisions'], 'implicit_collisions', stella_version)
+    a = np.loadtxt(res['energy'], comments='#')
+    assert np.all(np.isfinite(a))
+    print(f'  nmu=2 collision probe (recorded): final coll/W = {a[-1,10]/a[-1,3]:.3e}')
 
 #-------------------------------------------------------------------------------
 def test_netcdf_energy_variables(result):
