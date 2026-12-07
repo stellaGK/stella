@@ -101,7 +101,9 @@ contains
       integer :: ivmu, iz, it, imu, is
       real :: zero, cfl_dt
       logical :: yfirst
-      complex, dimension(:, :, :, :), allocatable :: phi_use, bpar_use
+      complex, dimension(:, :, :, :), pointer :: phi_use, bpar_use
+      complex, dimension(:, :, :, :), allocatable, target :: phi_copy, bpar_copy
+      logical :: copied_phi, copied_bpar
       logical :: adjust_dt
       real :: cfl_dt_eb_local
 
@@ -123,23 +125,27 @@ contains
       zero = 100.*epsilon(0.)
 
       ! Diagnostic calls pass their own phi/bpar copies and disable the time-step
-      ! update so the diagnostic cannot change code_dt or cfl_dt_ExB.
+      ! update so the diagnostic cannot change code_dt or cfl_dt_ExB. The normal
+      ! time-advance path points directly at the module fields and does not copy
+      ! them on every stage.
       adjust_dt = .true.
       if (present(adjust_time_step)) adjust_dt = adjust_time_step
+      copied_phi = .false.
+      copied_bpar = .false.
+      nullify (phi_use, bpar_use)
       if (present(phi_in)) then
-         allocate (phi_use, source=phi_in)
+         allocate (phi_copy, source=phi_in)
+         phi_use => phi_copy
+         copied_phi = .true.
       else
-         allocate (phi_use, source=phi)
+         phi_use => phi
       end if
       if (present(bpar_in)) then
-         allocate (bpar_use, source=bpar_in)
+         allocate (bpar_copy, source=bpar_in)
+         bpar_use => bpar_copy
+         copied_bpar = .true.
       else if (allocated(bpar)) then
-         allocate (bpar_use, source=bpar)
-      else
-         ! Electrostatic runs do not allocate bpar; a small placeholder is fine
-         ! because the body only reads bpar_use when include_bpar is true.
-         allocate (bpar_use(1, 1, 1, 1))
-         bpar_use = 0.
+         bpar_use => bpar
       end if
 
       ! Initialize the local CFL estimate and restart_time_step
@@ -438,13 +444,13 @@ contains
 
       ! Check estimated cfl_dt to see if the time step size needs to be changed
       if (adjust_dt) then
-      cfl_dt = min(cfl_dt_eb_local, cfl_dt_linear)
-      if (code_dt > cfl_dt * cfl_cushion_upper) then
-         if (proc0) then
+         cfl_dt = min(cfl_dt_eb_local, cfl_dt_linear)
+         if (code_dt > cfl_dt * cfl_cushion_upper) then
+            if (proc0) then
                write (*, *) ' '
                write (*, '(A30,I0,A1)') 'CHANGING TIME STEP: (istep = ', istep, ')'
                write (*, '(A22, ES10.2E2)') "   code_dt:"//REPEAT(' ', 50), code_dt
-               write (*, '(A22, ES10.2E2)') "   cfl_dt_eb_local:"//REPEAT(' ', 50), cfl_dt_eb_local
+               write (*, '(A22, ES10.2E2)') "   cfl_dt_ExB:"//REPEAT(' ', 50), cfl_dt_eb_local
                write (*, '(A22, ES10.2E2)') "   cfl_dt_linear:"//REPEAT(' ', 50), cfl_dt_linear
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_upper:"//REPEAT(' ', 50), cfl_cushion_upper
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_middle:"//REPEAT(' ', 50), cfl_cushion_middle
@@ -452,16 +458,16 @@ contains
                write (*, '(A62)') '     ==> The code_dt is larger than cfl_dt*cfl_cushion_upper.'
                write (*, '(A59,ES11.4)') '      ==> Decreasing code_dt to cfl_dt*cfl_cushion_middle =', cfl_dt * cfl_cushion_middle
                write (*, *) ' '
-         end if
-         code_dt = cfl_dt * cfl_cushion_middle
-         call reset_dt
-         restart_time_step = .true.
-      else if (code_dt < min(cfl_dt * cfl_cushion_lower, code_dt_max)) then
-         if (proc0) then
+            end if
+            code_dt = cfl_dt * cfl_cushion_middle
+            call reset_dt
+            restart_time_step = .true.
+         else if (code_dt < min(cfl_dt * cfl_cushion_lower, code_dt_max)) then
+            if (proc0) then
                write (*, *) ' '
                write (*, '(A30,I0,A1)') 'CHANGING TIME STEP: (istep = ', istep, ')'
                write (*, '(A22, ES10.2E2)') "   code_dt:"//REPEAT(' ', 50), code_dt
-               write (*, '(A22, ES10.2E2)') "   cfl_dt_eb_local:"//REPEAT(' ', 50), cfl_dt_eb_local
+               write (*, '(A22, ES10.2E2)') "   cfl_dt_ExB:"//REPEAT(' ', 50), cfl_dt_eb_local
                write (*, '(A22, ES10.2E2)') "   cfl_dt_linear:"//REPEAT(' ', 50), cfl_dt_linear
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_upper:"//REPEAT(' ', 50), cfl_cushion_upper
                write (*, '(A22, ES10.2E2)') "   cfl_cushion_middle:"//REPEAT(' ', 50), cfl_cushion_middle
@@ -469,15 +475,21 @@ contains
                write (*, '(A63)') '     ==> The code_dt is smaller than cfl_dt*cfl_cushion_lower.'
                write (*, '(A59,ES11.4)') '      ==> Increasing code_dt to cfl_dt*cfl_cushion_middle =', cfl_dt * cfl_cushion_middle
                write (*, *) ' '
+            end if
+            code_dt = min(cfl_dt * cfl_cushion_middle, code_dt_max)
+            call reset_dt
+            restart_time_step = .true.
          end if
-         code_dt = min(cfl_dt * cfl_cushion_middle, code_dt_max)
-         call reset_dt
-         restart_time_step = .true.
-      end if
       end if
 
-      if (allocated(phi_use)) deallocate (phi_use)
-      if (allocated(bpar_use)) deallocate (bpar_use)
+      if (copied_phi) then
+         deallocate (phi_copy)
+         nullify (phi_use)
+      end if
+      if (copied_bpar) then
+         deallocate (bpar_copy)
+         nullify (bpar_use)
+      end if
 
       if (proc0) call time_message(.false., time_gke(:, 7), ' ExB nonlinear advance')
 
