@@ -2,6 +2,9 @@
 ! Same small linear Miller run as energy_closure.in, but nspec=1 (ion only)
 ! and adiabatic_option = 'field-line-average-term'. Exercised so the field-energy
 ! path is tested for a third electron model.
+! NOTE: aky = 1.5 only (naky = 1), so this deck does not exercise the MBR
+! correction, which needs a zonal mode. That case is covered by
+! energy_adiabatic_mbt_zonal.in and gated in test_6c.
 
 &geometry_options
   geometry_option = 'miller'

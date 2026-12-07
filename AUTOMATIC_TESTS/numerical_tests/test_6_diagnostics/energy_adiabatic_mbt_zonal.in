@@ -1,0 +1,118 @@
+! Adiabatic electrons with the modified Boltzmann response (field-line-average term)
+! and a zonal mode in the grid.
+!
+! Same short linear Miller run as energy_adiabatic_mbt.in, but the (kx,ky) grid is
+! a small box (nx = 4, ny = 6) so it contains the zonal mode (aky = 0) with finite
+! kx. This is the configuration in which the field solve adds the MBR correction
+! through denominator_fields_MBR (field_equations_fluxtube.f90, the
+! adia_elec .and. zonal_mode(1) branch). The diagnostic uses the plain
+! denominator_fields, so the discrete identity W_total = 0.5<h|g> is expected to
+! fail here. The deck is used by the MBR gate test in test_6c.
+!
+! Note: energy_adiabatic_mbt.in has aky = 1.5 only (naky = 1), so it never
+! exercises the MBR correction.
+
+&geometry_options
+  geometry_option = 'miller'
+/
+&geometry_miller
+  betadbprim = 0.0
+  betaprim = 0.058
+  d2psidr2 = 0.0
+  d2qdr2 = 0.0
+  kappa = 1.5504
+  kapprim = 0.94963
+  nzed_local = 128
+  qinp = 5.0848
+  rgeo = 3.1191
+  rhoc = 0.97427
+  rmaj = 3.134
+  shat = 3.3594
+  shift = -0.34508
+  tri = 0.26253
+  triprim = 0.7368
+/
+
+&gyrokinetic_terms
+  include_nonlinear = .false.
+/
+
+&species_options
+  nspec = 1
+/
+&species_parameters_1
+  dens = 1.0
+  fprim = 1.0
+  mass = 1.0
+  temp = 1.0
+  tprim = 3.0
+  type = 'ion'
+  z = 1.0
+/
+
+&adiabatic_electron_response
+  adiabatic_option = 'field-line-average-term'
+  tite = 1.0
+  nine = 1.0
+/
+
+&kxky_grid_option
+  grid_option = 'box'
+/
+&kxky_grid_box
+  jtwist = 3
+  nx = 4
+  ny = 6
+  y0 = 6
+/
+&z_grid
+  nzed = 24
+/
+&z_boundary_condition
+  boundary_option = 'linked'
+/
+&velocity_grids
+  nmu = 2
+  nvgrid = 3
+/
+
+&diagnostics
+  nsave = 10
+  nwrite = 1
+/
+
+&diagnostics_energy
+  write_energy = .true.
+  write_energy_kxkyz = .true.
+  write_energy_vmu = .true.
+/
+
+&initialise_distribution
+  initialise_distribution_option = 'default'
+  phiinit = 0.01
+/
+
+&initialise_distribution_maxwellian
+  width0 = 1.0
+/
+
+&time_trace_options
+  nstep = 10
+/
+
+&time_step
+  delt = 0.01
+/
+
+&numerical_algorithms
+  explicit_algorithm = 'rk2'
+  fully_explicit = .true.
+/
+
+&debug_flags
+  print_extra_info_to_terminal = .false.
+/
+
+&dissipation_and_collisions_options
+  hyper_dissipation = .true.
+/

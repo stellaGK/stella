@@ -23,6 +23,7 @@
 #   mode_single_prec       : same as xy with energy_precision = 'single'
 #   per_species     : kinetic + write_energy_species on
 #   default_off     : write_energy off (diagnostic must be fully gated)
+#   adiabatic_mbt_zonal : MBR + zonal mode -> write_energy is gated with a warning
 #   exact_zero      : drive/drifts/streaming/mirror/hyper off (columns = 0)
 #   ascii_only      : write_energy on, kxkyz/vmu NetCDF off
 #
@@ -65,6 +66,7 @@ SPECIAL_FILES = {
     'exact_zero':  'energy_exact_zero.in',
     'ascii_only':  'energy_ascii_only.in',
     'xy_only':     'energy_xy_only.in',
+    'adiabatic_mbt_zonal': 'energy_adiabatic_mbt_zonal.in',
 }
 
 # Strict fully explicit decks for the endpoint-gap check (d1: dt, d2: dt/2).
@@ -98,6 +100,35 @@ def run_case(input_file, key, stella_version):
         'dir': tmp_dir,
         'energy': tmp_dir / f'{stem}.energy',
         'nc': tmp_dir / f'{stem}.out.nc',
+    }
+    _run_cache[key] = res
+    return res
+
+#-------------------------------------------------------------------------------
+#       Run a case once (cached) and keep the captured stdout/stderr
+#-------------------------------------------------------------------------------
+def run_case_capture(input_file, key, stella_version):
+    """Like run_case, but captures stdout/stderr and the `.out` trace.
+
+    Used by the MBR-zonal gate test, which must check the warning printed by
+    init_diagnostics. The run must succeed; otherwise subprocess raises.
+    """
+    if key in _run_cache:
+        return _run_cache[key]
+    stem = input_file.replace('.in', '')
+    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'energy_{key}_'))
+    copy_input_file(input_file, tmp_dir)
+    proc = subprocess.run(
+        ['mpirun', '--oversubscribe', '-np', '1', str(get_stella_path(stella_version)), input_file],
+        cwd=tmp_dir, capture_output=True, text=True, check=True)
+    print(proc.stdout)
+    res = {
+        'dir': tmp_dir,
+        'energy': tmp_dir / f'{stem}.energy',
+        'nc': tmp_dir / f'{stem}.out.nc',
+        'out': tmp_dir / f'{stem}.out',
+        'stdout': proc.stdout,
+        'stderr': proc.stderr,
     }
     _run_cache[key] = res
     return res
@@ -389,6 +420,34 @@ def test_default_off_gating(stella_version):
     energy_vars = [v for v in ds.variables if 'energy' in v or v.startswith(('particle_', 'dedt_proj', 'drive_', 'diss_', 'streaming_', 'mirror_', 'drifts_', 'nonlinearity_', 'collisions_', 'field_'))]
     assert not any(('kxkyz' in v or 'vmu' in v) for v in energy_vars), \
         f'free-energy NetCDF vars leaked when off: {energy_vars}'
+    ds.close()
+
+#-------------------------------------------------------------------------------
+def test_mbr_zonal_gating(stella_version):
+    """Adiabatic electrons with the modified Boltzmann response and a zonal mode
+    are not supported: the field solve adds the denominator_fields_MBR
+    correction, so W_total != 0.5<h|g>.
+
+    init_diagnostics must warn, disable write_energy and its NetCDF outputs,
+    write no '.energy' file and no '*_energy_*' variables, and the run must
+    still complete.
+    """
+    res = run_case_capture(SPECIAL_FILES['adiabatic_mbt_zonal'], 'adiabatic_mbt_zonal', stella_version)
+    warning = ('WARNING: the free-energy diagnostic does not support the modified '
+               'Boltzmann response with a zonal mode')
+    assert warning in res['stdout'], \
+        f'MBR-zonal gate warning missing from stdout:\n{res["stdout"][-2000:]}'
+    assert not res['energy'].exists(), \
+        '.energy file should not be produced for an MBR run with a zonal mode.'
+    assert res['out'].exists(), 'the gated run did not write its .out time trace.'
+    data = np.loadtxt(res['out'], skiprows=2)
+    assert np.all(np.isfinite(data[:, 2])), 'the gated run produced a non-finite |phi|^2.'
+    ds = xr.open_dataset(res['nc'])
+    energy_vars = [v for v in ds.variables if 'energy' in v or v.startswith(('particle_', 'dedt_proj', 'drive_', 'diss_', 'streaming_', 'mirror_', 'drifts_', 'nonlinearity_', 'collisions_', 'field_'))]
+    assert not any(('kxkyz' in v or 'vmu' in v) for v in energy_vars), \
+        f'free-energy NetCDF vars leaked past the MBR-zonal gate: {energy_vars}'
+    assert 'energy_kxkyz_convention' not in ds.attrs, \
+        'energy_kxkyz_convention attribute should be absent when the gate is active'
     ds.close()
 
 #-------------------------------------------------------------------------------

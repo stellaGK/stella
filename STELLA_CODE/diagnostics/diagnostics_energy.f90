@@ -91,6 +91,13 @@
 ! The representation in use is recorded in the 'energy_kxkyz_convention'
 ! NetCDF attribute.
 !
+! Modified Boltzmann response: not supported when adiabatic electrons use the
+! field-line-average response and the grid contains a zonal mode (ky = 0). The
+! field solve then adds the denominator_fields_MBR correction, so the plain
+! denominator_fields field energy does not give W_total = 0.5<h|g>.
+! init_diagnostics warns and disables write_energy and its NetCDF outputs in
+! exactly that configuration.
+!
 ! Implicit terms
 ! --------------
 ! The diagnostic evaluates the explicit-operator routines even when the time
