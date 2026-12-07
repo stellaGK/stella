@@ -1018,6 +1018,7 @@ contains
       use gk_mirror, only: advance_mirror_implicit
       use dissipation_and_collisions, only: advance_collisions_implicit
       use dissipation_hyper, only: advance_hyper_dissipation, advance_hyper_zed, advance_hyper_vpa
+      use timers, only: time_implicit_advance, time_field_solve, time_mirror, time_collisions
 
       implicit none
 
@@ -1031,6 +1032,9 @@ contains
 
       real, dimension(nspec) :: factor_rate_spec
       logical :: saved_fields_updated
+      real, dimension(2, 3) :: saved_time_implicit_advance
+      real, dimension(2, 5) :: saved_time_field_solve
+      real, dimension(2, 2) :: saved_time_mirror, saved_time_collisions
 
       !-------------------------------------------------------------------------
 
@@ -1042,6 +1046,10 @@ contains
       saved_fields_updated = fields_updated
       fields_updated = .false.
       energy_diag%wgts_vpa_save = wgts_vpa
+      saved_time_implicit_advance = time_implicit_advance
+      saved_time_field_solve = time_field_solve
+      saved_time_mirror = time_mirror
+      saved_time_collisions = time_collisions
 
       select case (op_id)
       case (1)
@@ -1114,9 +1122,14 @@ contains
                                                                factor_rate_spec, term_vmu)
       end if
 
-      ! Restore the borrowed module state.
+      ! Restore the borrowed module state and keep the probe time out of the
+      ! implicit-advance and field-solve timers.
       wgts_vpa = energy_diag%wgts_vpa_save
       fields_updated = saved_fields_updated
+      time_implicit_advance = saved_time_implicit_advance
+      time_field_solve = saved_time_field_solve
+      time_mirror = saved_time_mirror
+      time_collisions = saved_time_collisions
 
    end subroutine probe_implicit_operator
 
@@ -1166,6 +1179,7 @@ contains
       use arrays, only: wstar, wdriftx_g, wdrifty_g, wdriftx_phi, wdrifty_phi
       use field_equations, only: fields_updated
       use gk_implicit_terms, only: advance_implicit_terms
+      use timers, only: time_implicit_advance, time_field_solve
 
       implicit none
 
@@ -1175,6 +1189,8 @@ contains
       real, intent(out) :: residual
 
       real, dimension(:, :, :), allocatable :: wxg_save, wyg_save, wxp_save, wyp_save, ws_save
+      real, dimension(2, 3) :: saved_time_implicit_advance
+      real, dimension(2, 5) :: saved_time_field_solve
       logical :: fields_save
 
       !--------------------------------------------------------------
@@ -1190,6 +1206,8 @@ contains
       wyp_save = wdrifty_phi
       ws_save = wstar
       fields_save = fields_updated
+      saved_time_implicit_advance = time_implicit_advance
+      saved_time_field_solve = time_field_solve
 
       ! Streaming only: zero the drift coefficients and wstar. The dg_stream
       ! array is the solve buffer and then holds S_stream(g_a).
@@ -1225,6 +1243,8 @@ contains
       wdrifty_phi = wyp_save
       wstar = ws_save
       fields_updated = fields_save
+      time_implicit_advance = saved_time_implicit_advance
+      time_field_solve = saved_time_field_solve
 
       dg_drive = g_full - dg_drift
       dg_drift = dg_drift - dg_stream
