@@ -3,13 +3,12 @@
 !###############################################################################
 !
 ! This module implements a free-energy closure diagnostic for the gyrokinetic
-! equation (GKE): the free-energy change dH/dt is obtained as the projection of
-! the GKE RHS onto the free-energy kernel at the single time t_n, and the
-! individual RHS terms are projected separately. The exact two-level free-energy
-! change is kept as a SEPARATE column. On fully explicit decks the endpoint
-! closure dedt_total ~ dedt_projected is first order in dt; on implicit decks
-! the columns are solver-probe midpoint values and the closure is also O(dt).
-! The exact two-level change is not equal to the projection at finite dt.
+! equation (GKE): the rate of change of the free energy W is obtained term by
+! term, as the projection of each GKE RHS term onto the free-energy kernel at
+! t_n (explicit terms) or as the measured change of one application of the
+! implicit solver (implicit terms, see below). The exact change of W over the
+! output interval is kept as a SEPARATE column (dedt_total). See "Closure
+! check" below for how the two are compared.
 !
 ! Closure layout
 ! --------------
@@ -51,9 +50,22 @@
 ! The columns store the full rate 2 P_i. The projection identity
 ! col 8 = sum(cols 9..18) holds BY CONSTRUCTION because dedt_projected is
 ! defined as that sum; the drifts column is computed directly, not as a
-! remainder. The physically meaningful closure check is the endpoint identity
-! dedt_total = dedt_projected + O(dt) on a fully explicit deck; it is not a
-! round-off closure. The trapezoidal average is not used as a gate.
+! remainder.
+!
+! Closure check
+! -------------
+! dedt_total is the backward difference of W over the output interval
+! [t_{n-1}, t_n], i.e. the mean rate over that interval, while dedt_projected
+! is a rate at t_n. Comparing the two directly (endpoint) is therefore off by
+! O(interval) even when every column is exact. The meaningful check compares
+! dedt_total with the trapezoid 0.5 (dedt_projected(t_{n-1}) + dedt_projected(t_n)),
+! which both rows of the file provide. On the test decks the trapezoid
+! residual is second order in dt on fully explicit decks (7.3e-4 -> 1.6e-4 of
+! dedt_total, linear; 4.2e-6 -> 1.0e-6, nonlinear) and first order on
+! implicit decks (-1.7% -> -1.0% -> -0.55% at a fixed output interval), from
+! the operator splitting: every implicit probe starts from g^n. It is not a
+! round-off closure. On the first row after a restart the previous projection
+! is not available.
 !
 ! Normalisation
 ! -------------

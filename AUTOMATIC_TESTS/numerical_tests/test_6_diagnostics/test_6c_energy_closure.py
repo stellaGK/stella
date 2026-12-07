@@ -473,6 +473,71 @@ def test_implicit_closure_gap_record(stella_version):
     assert 1.4 <= ratio <= 2.6, f'implicit closure gap ratio {ratio:.3f} is outside [1.4, 2.6]'
 
 #-------------------------------------------------------------------------------
+def _trapezoid_gap(a, i):
+    """Relative closure residual of row i with the trapezoid rule.
+
+    dedt_total (col 7) is the backward difference of W over the output
+    interval [t_{i-1}, t_i], i.e. the mean rate over that interval. The term
+    columns are rates at one instant, so comparing with dedt_projected
+    (col 8) at t_i alone is off by O(interval) even if every column is exact.
+    The mean of dedt_projected at both ends matches the mean rate to second
+    order, so the remaining residual measures the term columns themselves.
+    """
+    return (a[i, 6] - 0.5 * (a[i, 7] + a[i - 1, 7])) / a[i, 6]
+
+#-------------------------------------------------------------------------------
+def test_explicit_trapezoid_closure(stella_version):
+    """Fully explicit decks close with the trapezoid rule, at second order.
+
+    Linear (dt 0.005 / 0.0025, one step per row): measured 7.3e-4 / 1.6e-4,
+    ratio 4.6. Nonlinear (same dt): 4.2e-6 / 1.0e-6, ratio 4.1. The endpoint
+    gaps of the same rows are ~1.9% / 1.0% and ~0.19% / 0.095% (first order).
+    """
+    for label, files, bound in (('linear', STRICT_ENDPOINT_FILES, 2e-3),
+                                ('nonlinear', NONLINEAR_ENDPOINT_FILES, 1e-4)):
+        rel = []
+        for key, input_file in files.items():
+            a = np.loadtxt(run_case(input_file, key, stella_version)['energy'], comments='#')
+            assert np.isclose(a[-1, 0], 0.06, atol=1e-12), f'{input_file}: final time {a[-1, 0]} != 0.06'
+            rel.append(_trapezoid_gap(a, len(a) - 1))
+        ratio = abs(rel[0] / rel[1])
+        print(f'  {label} explicit trapezoid residual: dt = {rel[0]:+.3e}, dt/2 = {rel[1]:+.3e}, ratio = {ratio:.3f}')
+        assert abs(rel[0]) < bound, f'{label}: trapezoid residual {rel[0]:.3e} >= {bound:.0e}'
+        assert 3.0 <= ratio <= 6.0, f'{label}: trapezoid residual is not second order in dt (ratio {ratio:.3f})'
+
+#-------------------------------------------------------------------------------
+def test_implicit_trapezoid_closure(stella_version):
+    """Implicit decks close with the trapezoid rule, at first order in dt.
+
+    The output interval is kept at 0.01 (nwrite = 1, 2, 4 for dt = 0.01,
+    0.005, 0.0025), so only dt changes. The remaining residual is the operator
+    splitting: every probe starts from g^n. Measured: streaming + mirror
+    -1.70% / -1.04% / -0.55%; with drifts_implicit -6.54% / -3.48% / -1.78%.
+    """
+    decks = {
+        'implicit': ('energy_implicit.in', 0.03),
+        'implicit_drifts': ('energy_implicit_drifts.in', 0.10),
+    }
+    for label, (input_file, bound) in decks.items():
+        base = (pathlib.Path(__file__).parent / input_file).read_text()
+        for token in ('nstep = 10', 'delt = 0.01', 'nwrite = 1'):
+            assert token in base, f'{input_file}: "{token}" not found'
+        rel = []
+        for n, dt, nwrite in ((10, '0.01', 1), (20, '0.005', 2), (40, '0.0025', 4)):
+            text = base.replace('nstep = 10', f'nstep = {n}').replace('delt = 0.01', f'delt = {dt}')
+            text = text.replace('nwrite = 1', f'nwrite = {nwrite}')
+            a = _run_implicit_variant(text, f'trapezoid_{label}_{n}', stella_version)
+            assert np.isclose(a[-1, 0], 0.1, atol=1e-12), f'{label} dt={dt}: final time {a[-1, 0]} != 0.1'
+            assert np.isclose(a[-1, 0] - a[-2, 0], 0.01, atol=1e-12), f'{label} dt={dt}: output interval is not 0.01'
+            rel.append(_trapezoid_gap(a, len(a) - 1))
+        ratios = [rel[0] / rel[1], rel[1] / rel[2]]
+        print(f'  {label} trapezoid residual: ' + ' / '.join(f'{r:+.3e}' for r in rel) +
+              f'; ratios {ratios[0]:.3f}, {ratios[1]:.3f}')
+        assert abs(rel[0]) < bound, f'{label}: trapezoid residual {rel[0]:.3e} >= {bound}'
+        for r in ratios:
+            assert 1.4 <= r <= 2.6, f'{label}: trapezoid residual is not first order in dt (ratio {r:.3f})'
+
+#-------------------------------------------------------------------------------
 def test_implicit_driveoff_resolved_case(stella_version):
     """Drive-off implicit streaming+mirror on a resolved grid. In the continuum
     streaming+mirror conserves W; the coarse deck has a resolution-level
