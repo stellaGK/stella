@@ -199,7 +199,7 @@ module diagnostics_energy
       complex, dimension(:, :, :), allocatable :: vmu_spatial_integral
 
       !> Diagnostic-owned work arrays. The diagnostic must not borrow the
-      !> time-advance scratch (g0..g4, gvmu0) and must not mutate the simulation
+      !> time-advance scratch (g0..g4) and must not mutate the simulation
       !> arrays (gnew, phi, apar, bpar, fields_updated, wgts_vpa).
       complex, dimension(:, :, :, :, :), allocatable :: g_work, h_work, rhs_work, product_work, g_increment_work
       complex, dimension(:, :, :, :), allocatable :: phi_work, apar_work, bpar_work
@@ -350,7 +350,7 @@ contains
       end if
 
       ! Diagnostic-owned work copies. These replace the borrowed time-advance
-      ! scratch (g0..g4, gvmu0); the diagnostic only reads its intent(in)
+      ! scratch (g0..g4); the diagnostic only reads its intent(in)
       ! arguments and works on these copies.
       if (.not. allocated(energy_diag%g_work)) then
          allocate (energy_diag%g_work(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
