@@ -83,7 +83,15 @@ SPECIAL_FILES = {
     'collisions_resolved': 'energy_implicit_collisions_resolved.in',
     'collisions_resolved_noconserve': 'energy_implicit_collisions_resolved_noconserve.in',
     'collisions_resolved_explicit': 'energy_implicit_collisions_resolved_explicit.in',
+    'collisions_explicit': 'energy_collisions_explicit.in',
+    'collisions_explicit_off': 'energy_collisions_explicit_off.in',
 }
+
+# (on key, on file, off key, off file) pairs for the no-perturbation check.
+NO_PERT_PAIRS = [
+    ('kinetic', 'energy_closure.in', 'default_off', 'energy_default_off.in'),
+    ('collisions_explicit', 'energy_collisions_explicit.in', 'collisions_explicit_off', 'energy_collisions_explicit_off.in'),
+]
 
 # (on key, on file, off key, off file) pairs for the write_energy on/off check.
 IMPLICIT_PAIRS = [
@@ -774,25 +782,27 @@ def test_mbr_zonal_gating(stella_version):
     ds.close()
 
 #-------------------------------------------------------------------------------
-def test_write_energy_does_not_change_simulation(stella_version):
+@pytest.mark.parametrize('on_key,on_file,off_key,off_file', NO_PERT_PAIRS, ids=[p[0] for p in NO_PERT_PAIRS])
+def test_write_energy_does_not_change_simulation(on_key, on_file, off_key, off_file, stella_version):
     """Turning the free-energy diagnostic on must not change the simulation.
 
-    `energy_default_off.in` is `energy_closure.in` without the
-    &diagnostics_energy namelist, so the two runs differ only in write_energy.
-    The full `.out` time trace must be byte-identical, and in particular the
-    |phi|^2 column must match exactly.
+    The off twin has no &diagnostics_energy namelist, so the two runs differ
+    only in write_energy. The full `.out` time trace must be byte-identical,
+    and the |phi|^2 column must match exactly. Covers kinetic/default_off and
+    the explicit-collision pair; the nonlinear dt-change pair has its own test.
     """
-    on = run_case('energy_closure.in', 'kinetic', stella_version)
-    off = run_case(SPECIAL_FILES['default_off'], 'default_off', stella_version)
-    on_out = pathlib.Path(str(on['dir'])) / 'energy_closure.out'
-    off_out = pathlib.Path(str(off['dir'])) / 'energy_default_off.out'
+    on = run_case(on_file, on_key, stella_version)
+    off = run_case(off_file, off_key, stella_version)
+    on_out = pathlib.Path(str(on['dir'])) / on_file.replace('.in', '.out')
+    off_out = pathlib.Path(str(off['dir'])) / off_file.replace('.in', '.out')
     assert on_out.exists() and off_out.exists(), 'missing .out time traces'
     assert on_out.read_bytes() == off_out.read_bytes(), \
-        'write_energy on/off changed the .out time trace'
+        f'write_energy on/off changed the .out time trace ({on_file})'
 
     a = np.loadtxt(on_out, skiprows=2)
     b = np.loadtxt(off_out, skiprows=2)
-    assert np.array_equal(a[:, 2], b[:, 2]), 'write_energy on/off changed |phi|^2'
+    assert np.array_equal(a[:, 2], b[:, 2]), \
+        f'write_energy on/off changed |phi|^2 ({on_file})'
 
 #-------------------------------------------------------------------------------
 def test_hyper_terms_nonzero(result):
