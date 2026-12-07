@@ -41,8 +41,13 @@ module gk_implicit_terms
    public :: advance_implicit_terms
    public :: get_gke_rhs
    public :: sweep_g_zext
+   public :: split_implicit_increment
 
    private
+
+   ! Term selectors for the diagnostic split of the implicit step
+   ! (split_implicit_increment). The solver never passes them.
+   integer, parameter :: part_center = 1, part_stream = 2, part_drift = 3, part_drive = 4
 
    ! Work arrays of get_gke_rhs, sweep_g_zext and the routines they call, which are called for every chain of the
    ! extended z-grid; allocated by get_chain_work_arrays at the length of the longest chain, so that they are
@@ -512,7 +517,7 @@ contains
    ! electrostatic potential phi and returns in rhs the sum of the source terms
    ! involving phi that appear on the RHS of the GK equation when g is the pdf
    !****************************************************************************
-   subroutine get_contributions_from_phi(phi, ivmu, iky, iz_from_izext, ikx_from_izext, scratch, rhs)
+   subroutine get_contributions_from_phi(phi, ivmu, iky, iz_from_izext, ikx_from_izext, scratch, rhs, part)
 
       use grids_time, only: code_dt
       use grids_species, only: spec
@@ -531,12 +536,19 @@ contains
       integer, intent(in) :: ivmu, iky
       integer, dimension(:), intent(in) :: iz_from_izext, ikx_from_izext
       complex, dimension(:), intent(out) :: scratch, rhs
+      ! Optional term selector (part_stream, part_drift or part_drive) for the
+      ! diagnostic split; absent means all terms, as used by the solver.
+      integer, intent(in), optional :: part
 
       real, dimension(-nzgrid:nzgrid) :: z_scratch
       integer :: ia, iz, iv, imu, is
       integer :: nz_ext
+      integer :: phi_part
 
       !-------------------------------------------------------------------------
+
+      phi_part = 0
+      if (present(part)) phi_part = part
 
       ia = 1
       iv = iv_idx(vmu_lo, ivmu)
@@ -556,8 +568,18 @@ contains
          call gyro_average_zext(iky, ivmu, ikx_from_izext, iz_from_izext, phi, scratch)
       end if
 
-      call add_streaming_contribution_phi
-      if (drifts_implicit) call add_drifts_contribution_phi
+      select case (phi_part)
+      case (0)
+         call add_streaming_contribution_phi
+         if (drifts_implicit) call add_drifts_contribution_phi
+      case (part_stream)
+         call add_streaming_contribution_phi
+      case (part_drift, part_drive)
+         rhs = 0.
+         if (drifts_implicit) call add_drifts_contribution_phi
+      case default
+         rhs = 0.
+      end select
 
 
    contains
@@ -659,12 +681,29 @@ contains
          if (debug) write (*, *) 'implicit_solve::add_drifts_contribution_phi'
 
          ! 'scratch' starts out as the gyro-average of phi, evaluated at zed grid points
-         do izext = 1, nz_ext
-            ikx = ikx_from_izext(izext)
-            iz = iz_from_izext(izext)
-            scratch(izext) = zi * scratch(izext) * ((akx(ikx) + kx_shift(iky, iz)) * wdriftx_phi(ia, iz, ivmu) &
-                           + aky(iky) * (wdrifty_phi(ia, iz, ivmu) + wstar(ia, iz, ivmu)))
-         end do
+         select case (phi_part)
+         case (part_drift)
+            ! Diagnostic split: the magnetic-drift coefficients only
+            do izext = 1, nz_ext
+               ikx = ikx_from_izext(izext)
+               iz = iz_from_izext(izext)
+               scratch(izext) = zi * scratch(izext) * ((akx(ikx) + kx_shift(iky, iz)) * wdriftx_phi(ia, iz, ivmu) &
+                              + aky(iky) * wdrifty_phi(ia, iz, ivmu))
+            end do
+         case (part_drive)
+            ! Diagnostic split: the drive (wstar) coefficient only
+            do izext = 1, nz_ext
+               iz = iz_from_izext(izext)
+               scratch(izext) = zi * scratch(izext) * aky(iky) * wstar(ia, iz, ivmu)
+            end do
+         case default
+            do izext = 1, nz_ext
+               ikx = ikx_from_izext(izext)
+               iz = iz_from_izext(izext)
+               scratch(izext) = zi * scratch(izext) * ((akx(ikx) + kx_shift(iky, iz)) * wdriftx_phi(ia, iz, ivmu) &
+                              + aky(iky) * (wdrifty_phi(ia, iz, ivmu) + wstar(ia, iz, ivmu)))
+            end do
+         end select
          call center_zed(iv, scratch, 1, periodic(iky))
 
          rhs = rhs + scratch
@@ -1102,7 +1141,7 @@ contains
    ! and the scratch array RHS, and returns the source terms that depend on 
    ! the distribtion function on the RHS of the GK equation
    !****************************************************************************
-   subroutine get_contributions_from_pdf(pdf, apar, ivmu, iky, ie, rhs, source_ffs)
+   subroutine get_contributions_from_pdf(pdf, apar, ivmu, iky, ie, rhs, source_ffs, part)
 
       use constants, only: zi
       use grids_time, only: code_dt
@@ -1136,8 +1175,16 @@ contains
       complex :: pdf_left, pdf_right
 
       complex, dimension(:), optional, intent(in) :: source_ffs
+      ! Optional term selector (part_center, part_stream or part_drift) for the
+      ! diagnostic split; absent means all terms, as used by the solver.
+      integer, intent(in), optional :: part
+
+      integer :: pdf_part
 
       !-------------------------------------------------------------------------
+
+      pdf_part = 0
+      if (present(part)) pdf_part = part
 
       ia = 1
       iv = iv_idx(vmu_lo, ivmu)
@@ -1164,6 +1211,11 @@ contains
          b_dot_gradz_fac = b_dot_gradz_centeredinz(:, -1) * constant_factor
       else
          b_dot_gradz_fac = b_dot_gradz_centeredinz(:, 1) * constant_factor
+      end if
+
+      if (pdf_part /= 0) then
+         call get_pdf_part
+         return
       end if
 
       rhs = pdf
@@ -1200,6 +1252,41 @@ contains
          end do
       end if
 
+   contains
+
+      !*************************************************************************
+      ! One linear piece of the pdf contribution, for the diagnostic split of
+      ! the implicit step (electrostatic flux tube only). The pieces add up to
+      ! the full contribution above: part_center is the centred pdf,
+      ! part_drift the centred time_upwind_minus drift term, and part_stream
+      ! the time_upwind_minus streaming term.
+      !*************************************************************************
+      subroutine get_pdf_part
+
+         select case (pdf_part)
+         case (part_center)
+            rhs = pdf
+            call center_zed(iv, rhs, 1, periodic(iky))
+         case (part_drift)
+            rhs = 0.
+            if (drifts_implicit) then
+               do izext = 1, nz_ext
+                  ikx = work_ikx_from_izext(izext)
+                  iz = work_iz_from_izext(izext)
+                  rhs(izext) = pdf(izext) * zi * time_upwind_minus &
+                               * (wdriftx_g(ia, iz, ivmu) * (akx(ikx) + kx_shift(iky, iz)) + wdrifty_g(ia, iz, ivmu) * aky(iky))
+               end do
+               call center_zed(iv, rhs, 1, periodic(iky))
+            end if
+         case (part_stream)
+            do izext = 1, nz_ext
+               rhs(izext) = b_dot_gradz_fac(work_iz_from_izext(izext)) * work_dpdf_dz(izext)
+            end do
+         case default
+            rhs = 0.
+         end select
+
+      end subroutine get_pdf_part
 
    end subroutine get_contributions_from_pdf
 
@@ -1386,6 +1473,254 @@ contains
       end do
 
    end subroutine get_updated_pdf
+
+   !****************************************************************************
+   !              FORWARD IMPLICIT OPERATOR (FOR THE DIAGNOSTIC SPLIT)
+   !****************************************************************************
+   ! sweep_g_zext solves L pdf = rhs on one chain of the extended zed grid, with
+   !     (L x)_j = 1/2 [ fac1_j x_j + fac2_j x_u ],   u = j + sgn (upwind point),
+   ! and fac1, fac2 as in sweep_g_zext / get_updated_pdf. This routine applies L
+   ! to x, split into the centring part (lc), the implicit streaming of g (ls)
+   ! and the implicit drifts of g (ld), so that lc + ls + ld = L x and
+   ! sweep_g_zext(lc + ls + ld) = x. It mirrors the coefficients and the zed
+   ! stepping of sweep_g_zext and get_updated_pdf; the two must change together.
+   ! On periodic chains there is no equation at the most upwind point, so the
+   ! output there is zero (sweep_g_zext ignores the rhs at that point).
+   !****************************************************************************
+   subroutine apply_implicit_lhs_zext(iky, ie, ivmu, x, lc, ls, ld)
+
+      use constants, only: zi
+      use grids_z, only: nzgrid, delzed
+      use parameters_numerical, only: drifts_implicit
+      use parameters_numerical, only: zed_upwind_plus, zed_upwind_minus
+      use parameters_numerical, only: time_upwind_plus
+      use grids_kxky, only: akx, aky, kx_shift
+      use arrays, only: wdriftx_g, wdrifty_g
+      use grids_extended_zgrid, only: map_to_iz_ikx_from_izext, izext_iz
+      use grids_kxky, only: non_twisting
+      use grids_extended_zgrid, only: periodic
+      use gk_parallel_streaming, only: stream_sign, stream_c
+      use parallelisation_layouts, only: vmu_lo, iv_idx, is_idx
+
+      implicit none
+
+      integer, intent(in) :: iky, ie, ivmu
+      complex, dimension(:), intent(in) :: x
+      complex, dimension(:), intent(out) :: lc, ls, ld
+
+      complex, dimension(:), allocatable :: w
+      complex :: wdf, wdf_up, x_up
+      real :: zupwnd_p, zupwnd_m, tupwnd_p
+      real :: stream_term
+      integer :: iz, ikx, ia, iv, is
+      integer :: sgn, iz1, iz2, izext, nz_ext
+
+      !-------------------------------------------------------------------------
+
+      iv = iv_idx(vmu_lo, ivmu)
+      is = is_idx(vmu_lo, ivmu)
+      ia = 1
+      nz_ext = size(x)
+      call get_chain_work_arrays(nz_ext)
+
+      sgn = stream_sign(iv)
+      zupwnd_p = 2.0 * zed_upwind_plus
+      zupwnd_m = 2.0 * zed_upwind_minus
+      tupwnd_p = 2.0 * time_upwind_plus
+
+      ! Drift frequency on the chain, as in sweep_g_zext (zero without implicit drifts)
+      allocate (w(nz_ext)); w = 0.
+      if (drifts_implicit) then
+         call map_to_iz_ikx_from_izext(iky, ie, work_iz_from_izext(:nz_ext), work_ikx_from_izext(:nz_ext))
+         do izext = 1, nz_ext
+            iz = work_iz_from_izext(izext)
+            ikx = work_ikx_from_izext(izext)
+            w(izext) = -zi * (wdriftx_g(ia, iz, ivmu) * (akx(ikx) + kx_shift(iky, iz)) + wdrifty_g(ia, iz, ivmu) * aky(iky))
+         end do
+      end if
+
+      if (sgn < 0) then
+         iz1 = 1; iz2 = nz_ext
+      else
+         iz1 = nz_ext; iz2 = 1
+      end if
+      if (non_twisting) then
+         do izext = 1, nz_ext
+            work_iz_ext(izext) = izext_iz(izext, ie, iky)
+         end do
+      end if
+
+      lc = 0.; ls = 0.; ld = 0.
+
+      ! Most upwind point
+      iz = sgn * nzgrid
+      if (.not. periodic(iky)) then
+         ! zero incoming boundary: pdf(iz1) = 2 rhs(iz1) / fac1
+         if (non_twisting) iz = work_iz_ext(iz1)
+         wdf = 0.5 * tupwnd_p * w(iz1)
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
+         lc(iz1) = 0.5 * zupwnd_p * x(iz1)
+         ld(iz1) = 0.5 * zupwnd_p * wdf * x(iz1)
+         ls(iz1) = 0.5 * sgn * stream_term * x(iz1)
+      end if
+
+      ! Remaining points, with the zed stepping of get_updated_pdf
+      do izext = iz1 - sgn, iz2, -sgn
+         if (non_twisting) then
+            iz = work_iz_ext(izext)
+         else if (iz == -sgn * nzgrid) then
+            iz = sgn * nzgrid - sgn
+         else
+            iz = iz - sgn
+         end if
+         wdf = 0.5 * tupwnd_p * w(izext)
+         wdf_up = 0.5 * tupwnd_p * w(izext + sgn)
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
+         x_up = x(izext + sgn)
+         lc(izext) = 0.5 * (zupwnd_p * x(izext) + zupwnd_m * x_up)
+         ld(izext) = 0.5 * (zupwnd_p * wdf * x(izext) + zupwnd_m * wdf_up * x_up)
+         ls(izext) = 0.5 * sgn * stream_term * (x(izext) - x_up)
+      end do
+
+      deallocate (w)
+
+   end subroutine apply_implicit_lhs_zext
+
+   !****************************************************************************
+   !             SPLIT ONE IMPLICIT STEP INTO STREAMING, DRIFTS, DRIVE
+   !****************************************************************************
+   ! For the free-energy diagnostic (electrostatic flux tube, nitt = 1).
+   ! The final pass of advance_implicit_terms computes, on every chain,
+   !     g_b = Sweep[ rhs(g_a, phi_theta) ],
+   !     phi_theta = time_upwind_minus * phi_old + time_upwind_plus * phi_new,
+   ! where Sweep = sweep_g_zext = L^{-1} and rhs = get_gke_rhs. Both L and rhs
+   ! are sums of linear pieces, and Sweep is linear, so
+   !     g_b - g_a = Sweep[rhs - L g_a] = Sweep[R_stream] + Sweep[R_drift] + Sweep[R_drive],
+   !     R_stream = Q_s g_a + F_s phi_theta - L_s g_a + (Q_c g_a - L_c g_a),
+   !     R_drift  = Q_d g_a + F_d phi_theta - L_d g_a,
+   !     R_drive  = F_w phi_theta,
+   ! with Q_* the pdf parts of rhs, F_* the phi parts, and L_c, L_s, L_d the
+   ! parts of L (apply_implicit_lhs_zext). Q_c g_a - L_c g_a vanishes inside a
+   ! chain and can differ from zero only at chain ends; it is added to the
+   ! streaming part and its size is returned in rc_max (rs_max is max|R_stream|).
+   ! Nothing here changes module state other than the chain work arrays.
+   ! inverse_error = max|Sweep[L g_a] - g_a| / max|g_a| checks that
+   ! apply_implicit_lhs_zext inverts sweep_g_zext.
+   !****************************************************************************
+   subroutine split_implicit_increment(g_a, phi_old, phi_new, dg_stream, dg_drift, dg_drive, &
+                                       rc_max, rs_max, inverse_error)
+
+      use parallelisation_layouts, only: vmu_lo
+      use grids_extended_zgrid, only: map_to_extended_zgrid, map_from_extended_zgrid
+      use grids_extended_zgrid, only: map_to_iz_ikx_from_izext
+      use grids_extended_zgrid, only: nzext, neigen, periodic
+      use grids_z, only: nzgrid, ntubes
+      use grids_kxky, only: naky, nakx
+      use parameters_numerical, only: tupwnd_m => time_upwind_minus
+      use parameters_numerical, only: tupwnd_p => time_upwind_plus
+      use parallelisation_layouts, only: iv_idx
+      use gk_parallel_streaming, only: stream_sign
+
+      implicit none
+
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g_a
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi_old, phi_new
+      complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(out) :: dg_stream, dg_drift, dg_drive
+      real, intent(out) :: rc_max, rs_max, inverse_error
+
+      complex, dimension(:, :, :, :), allocatable :: phi_theta
+      complex, dimension(:), allocatable :: xa, phiext, zero_ext, scr
+      complex, dimension(:), allocatable :: lc, ls, ld, qc, qs, qd, fs, fd, fw
+      complex, dimension(:), allocatable :: r_stream, r_drift, r_drive
+      integer, dimension(:), allocatable :: iz_from, ikx_from
+      real :: xa_max, inv_max
+      integer :: ivmu, iky, it, ie, nz_ext, nz_max, ulim, iz1, iv
+
+      !-------------------------------------------------------------------------
+
+      allocate (phi_theta(naky, nakx, -nzgrid:nzgrid, ntubes))
+      phi_theta = tupwnd_m * phi_old + tupwnd_p * phi_new
+
+      nz_max = maxval(nzext)
+      allocate (xa(nz_max), phiext(nz_max), zero_ext(nz_max), scr(nz_max))
+      allocate (lc(nz_max), ls(nz_max), ld(nz_max), qc(nz_max), qs(nz_max), qd(nz_max))
+      allocate (fs(nz_max), fd(nz_max), fw(nz_max))
+      allocate (r_stream(nz_max), r_drift(nz_max), r_drive(nz_max))
+      allocate (iz_from(nz_max), ikx_from(nz_max))
+      zero_ext = 0.
+
+      rc_max = 0.; rs_max = 0.; xa_max = 0.; inv_max = 0.
+      dg_stream = 0.; dg_drift = 0.; dg_drive = 0.
+
+      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+         iv = iv_idx(vmu_lo, ivmu)
+         do iky = 1, naky
+            do it = 1, ntubes
+               do ie = 1, neigen(iky)
+                  nz_ext = nzext(ie, iky)
+                  call get_chain_work_arrays(nz_ext)
+                  call map_to_extended_zgrid(it, ie, iky, g_a(iky, :, :, :, ivmu), xa(:nz_ext), ulim)
+                  call map_to_extended_zgrid(it, ie, iky, phi_theta(iky, :, :, :), phiext(:nz_ext), ulim)
+                  call map_to_iz_ikx_from_izext(iky, ie, iz_from(:nz_ext), ikx_from(:nz_ext))
+
+                  ! Parts of L g_a
+                  call apply_implicit_lhs_zext(iky, ie, ivmu, xa(:nz_ext), lc(:nz_ext), ls(:nz_ext), ld(:nz_ext))
+
+                  ! Parts of rhs(g_a, phi_theta)
+                  call get_contributions_from_pdf(xa(:nz_ext), zero_ext(:nz_ext), ivmu, iky, ie, qc(:nz_ext), part=part_center)
+                  call get_contributions_from_pdf(xa(:nz_ext), zero_ext(:nz_ext), ivmu, iky, ie, qs(:nz_ext), part=part_stream)
+                  call get_contributions_from_pdf(xa(:nz_ext), zero_ext(:nz_ext), ivmu, iky, ie, qd(:nz_ext), part=part_drift)
+                  call get_contributions_from_phi(phiext(:nz_ext), ivmu, iky, iz_from(:nz_ext), ikx_from(:nz_ext), &
+                                                  scr(:nz_ext), fs(:nz_ext), part=part_stream)
+                  call get_contributions_from_phi(phiext(:nz_ext), ivmu, iky, iz_from(:nz_ext), ikx_from(:nz_ext), &
+                                                  scr(:nz_ext), fd(:nz_ext), part=part_drift)
+                  call get_contributions_from_phi(phiext(:nz_ext), ivmu, iky, iz_from(:nz_ext), ikx_from(:nz_ext), &
+                                                  scr(:nz_ext), fw(:nz_ext), part=part_drive)
+
+                  r_stream(:nz_ext) = qs(:nz_ext) + fs(:nz_ext) - ls(:nz_ext) + (qc(:nz_ext) - lc(:nz_ext))
+                  r_drift(:nz_ext) = qd(:nz_ext) + fd(:nz_ext) - ld(:nz_ext)
+                  r_drive(:nz_ext) = fw(:nz_ext)
+
+                  ! Size of the centring mismatch; on periodic chains the rhs at
+                  ! the most upwind point is not used by the sweep
+                  qc(:nz_ext) = qc(:nz_ext) - lc(:nz_ext)
+                  if (periodic(iky)) then
+                     if (stream_sign(iv) < 0) then
+                        iz1 = 1
+                     else
+                        iz1 = nz_ext
+                     end if
+                     qc(iz1) = 0.
+                     r_stream(iz1) = 0.; r_drift(iz1) = 0.; r_drive(iz1) = 0.
+                  end if
+                  rc_max = max(rc_max, maxval(abs(qc(:nz_ext))))
+                  rs_max = max(rs_max, maxval(abs(r_stream(:nz_ext))))
+
+                  ! Inverse check: Sweep[L g_a] = g_a
+                  lc(:nz_ext) = lc(:nz_ext) + ls(:nz_ext) + ld(:nz_ext)
+                  call sweep_g_zext(iky, ie, it, ivmu, lc(:nz_ext))
+                  inv_max = max(inv_max, maxval(abs(lc(:nz_ext) - xa(:nz_ext))))
+                  xa_max = max(xa_max, maxval(abs(xa(:nz_ext))))
+
+                  ! Increments through the solver's own sweep
+                  call sweep_g_zext(iky, ie, it, ivmu, r_stream(:nz_ext))
+                  call sweep_g_zext(iky, ie, it, ivmu, r_drift(:nz_ext))
+                  call sweep_g_zext(iky, ie, it, ivmu, r_drive(:nz_ext))
+                  call map_from_extended_zgrid(it, ie, iky, r_stream(:nz_ext), dg_stream(iky, :, :, :, ivmu))
+                  call map_from_extended_zgrid(it, ie, iky, r_drift(:nz_ext), dg_drift(iky, :, :, :, ivmu))
+                  call map_from_extended_zgrid(it, ie, iky, r_drive(:nz_ext), dg_drive(iky, :, :, :, ivmu))
+               end do
+            end do
+         end do
+      end do
+
+      inverse_error = inv_max / max(xa_max, 1.0e-30)
+
+      deallocate (phi_theta, xa, phiext, zero_ext, scr, lc, ls, ld, qc, qs, qd, fs, fd, fw)
+      deallocate (r_stream, r_drift, r_drive, iz_from, ikx_from)
+
+   end subroutine split_implicit_increment
+
 
    !****************************************************************************
    !                  WORK ARRAYS OF THE SWEEP OVER THE CHAINS
