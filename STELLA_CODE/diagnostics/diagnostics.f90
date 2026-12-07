@@ -617,7 +617,10 @@ contains
             'mirror', 'nonlinearity'
          write (energy_unit, '(A)') '# particle_energy = P_g = project(g,g); field_energy = E_chi = 0.5*lambda*|phi|^2.'
          write (energy_unit, '(A)') '# total_energy = W_total = P_g + E_chi; term columns are full-rate h-kernel (h,L_i g).'
-         write (energy_unit, '(A)') '# dedt_total and dedt_projected agree only to O(dt) on fully explicit runs.'
+         write (energy_unit, '(A)') '# Explicit terms are (h,L_i g); implicit streaming/mirror/collisions are solver-probe dW/dt (midpoint).'
+         write (energy_unit, '(A)') '# Probe columns are signed; do not assume they are negative: they follow the actual energy change.'
+         write (energy_unit, '(A)') '# dedt_total and dedt_projected agree to O(dt) on fully explicit runs and with the implicit solver probes.'
+         write (energy_unit, '(A)') '# With drifts_implicit, streaming contains the drifts+drive lump; drifts and drive columns are 0.'
          write (energy_unit, '(A)') '# The first row (t = tstart) has dedt_particle = dedt_field = dedt_total = 0: no previous state.'
       end if
 

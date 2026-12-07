@@ -100,13 +100,34 @@
 !
 ! Implicit terms
 ! --------------
-! The diagnostic evaluates the explicit-operator routines even when the time
-! advance treats a term implicitly (streaming, drifts, mirror, collisions).
-! Those projections are taken at the endpoint fields and do not include the
-! field work of the implicit solve, so the closure is not expected to hold
-! exactly for implicit runs. The perpendicular hyper-dissipation is the
-! exception: diss_perp uses the actual advance_hyper_dissipation increment,
-! which changes only g and is therefore field-free.
+! Explicit terms keep the endpoint projection (h, L_i g)_K. For an implicit
+! term the diagnostic instead applies the actual implicit operator S_op once
+! to its owned copy g_a with the current code_dt, solves its own discrete QN
+! for g_b = S_op(g_a), and projects the exact midpoint change
+!
+!     dW_op = (h_mid, Delta g)_K,  Delta g = g_b - g_a,
+!
+! with h_mid = g_mid + a(phi_mid), g_mid = (g_a+g_b)/2 and
+! phi_mid = (phi_a+phi_b)/2. The columns of implicit terms are therefore
+! solver-probe dW/dt values, in the same full-rate h-kernel units as the
+! explicit columns. This includes the field-energy change caused by the
+! solver. The hyper columns use the same midpoint form on their advancer
+! increments. With drifts_implicit the streaming probe contains streaming,
+! the magnetic drifts and the drive as one lump; drifts and drive are zero in
+! that case. The closure remains dedt_total ~ dedt_projected to O(dt), with
+! the operator-splitting cross terms ignored. The probes borrow and restore
+! the time-advance scratch (g1/g2, gvmu, fields_updated) and the global vpa
+! weights; the simulation state is not changed.
+!
+! The probe columns are signed dW_op/dt values, not guaranteed sinks. On a
+! drive-off deck the net streaming+mirror probe can be positive when the
+! actual W_total of that run grows; on the collisional decks tested here the
+! collision probe is positive as well. Do not assert a negative sign or a
+! universal dt ratio (~2) on an arbitrary implicit deck: the reversible
+! midpoint exchange can dominate the time-upwind damping. On the drive-off
+! energy_closure.in variants the probe is ~20x smaller than the old 1.7-H
+! mirror proxy and follows the actual dedt_total. The dt-ratio and sign are
+! recorded as diagnostics, not as closure assertions.
 !
 ! Output representations
 ! -----------------------
@@ -176,6 +197,16 @@ module diagnostics_energy
       complex, dimension(:, :, :, :), allocatable :: phi_work, apar_work, bpar_work
       complex, dimension(:, :, :), allocatable :: vmu_work
 
+      !> Owned state for the endpoint probes of the implicit operators. g_probe
+      !> is S_op(g_work); g_mid/h_mid are the midpoint states; g_increment_work
+      !> holds Delta g / code_dt. The <*_save> arrays restore the borrowed
+      !> time-advance scratch and the global velocity weights after each probe.
+      complex, dimension(:, :, :, :, :), allocatable :: g_probe, g_mid, h_mid
+      complex, dimension(:, :, :, :), allocatable :: phi_probe, apar_probe, bpar_probe
+      complex, dimension(:, :, :, :, :), allocatable :: g1_save, g2_save
+      complex, dimension(:, :, :), allocatable :: gvmu_save
+      real, dimension(:), allocatable :: wgts_vpa_save
+
       !> Per-mode (kxkyz representation) closure terms,
       !> (ky,kx,z,tube,species). Written to NetCDF when write_energy_kxkyz.
       real, dimension(:, :, :, :, :), allocatable :: particle_energy_kxkyz
@@ -236,6 +267,9 @@ contains
       use grids_z, only: nzgrid, ntubes
       use grids_velocity, only: nmu, nvpa
       use parameters_physics, only: radial_variation
+      use parameters_physics, only: include_parallel_streaming, include_mirror
+      use parameters_numerical, only: stream_implicit, mirror_implicit
+      use dissipation_and_collisions, only: include_collisions, collisions_implicit, hyper_dissipation
       use parallelisation_layouts, only: vmu_lo, kxkyz_lo
       use arrays_distribution_function, only: gnew
       use arrays_fields, only: phi
@@ -252,6 +286,7 @@ contains
 
       integer :: is, ion_count, elec_count
       real, dimension(1, 1, 1) :: vmu_dummy
+      logical :: probe_active
 
       if (write_energy_xy .and. (grid_option_switch /= grid_option_box .or. radial_variation)) then
          if (proc0) write (*, *) 'ERROR: write_energy_xy requires grid_option = box and radial_variation = .false.'
@@ -343,6 +378,56 @@ contains
          if (.not. allocated(energy_diag%vmu_work)) then
             allocate (energy_diag%vmu_work(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
             energy_diag%vmu_work = 0.
+         end if
+      end if
+
+      ! The implicit-operator endpoint probes need their own g/field copies and
+      ! save buffers for the borrowed time-advance scratch (g1/g2, gvmu) and
+      ! the global vpa weights. Allocate them only when the diagnostic can
+      ! actually probe an implicit operator (or the implicit hyper advancers).
+      probe_active = (stream_implicit .and. include_parallel_streaming) .or. &
+                     (mirror_implicit .and. include_mirror) .or. &
+                     (collisions_implicit .and. include_collisions) .or. hyper_dissipation
+      if (probe_active) then
+         if (.not. allocated(energy_diag%g_probe)) then
+            allocate (energy_diag%g_probe(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+            energy_diag%g_probe = 0.
+         end if
+         if (.not. allocated(energy_diag%g_mid)) then
+            allocate (energy_diag%g_mid(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+            energy_diag%g_mid = 0.
+         end if
+         if (.not. allocated(energy_diag%h_mid)) then
+            allocate (energy_diag%h_mid(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_proc))
+            energy_diag%h_mid = 0.
+         end if
+         if (.not. allocated(energy_diag%phi_probe)) then
+            allocate (energy_diag%phi_probe(naky, nakx, -nzgrid:nzgrid, ntubes))
+            energy_diag%phi_probe = 0.
+         end if
+         if (.not. allocated(energy_diag%apar_probe)) then
+            allocate (energy_diag%apar_probe(naky, nakx, -nzgrid:nzgrid, ntubes))
+            energy_diag%apar_probe = 0.
+         end if
+         if (.not. allocated(energy_diag%bpar_probe)) then
+            allocate (energy_diag%bpar_probe(naky, nakx, -nzgrid:nzgrid, ntubes))
+            energy_diag%bpar_probe = 0.
+         end if
+         if (.not. allocated(energy_diag%g1_save)) then
+            allocate (energy_diag%g1_save(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+            energy_diag%g1_save = 0.
+         end if
+         if (.not. allocated(energy_diag%g2_save)) then
+            allocate (energy_diag%g2_save(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
+            energy_diag%g2_save = 0.
+         end if
+         if (.not. allocated(energy_diag%gvmu_save)) then
+            allocate (energy_diag%gvmu_save(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
+            energy_diag%gvmu_save = 0.
+         end if
+         if (.not. allocated(energy_diag%wgts_vpa_save)) then
+            allocate (energy_diag%wgts_vpa_save(nvpa))
+            energy_diag%wgts_vpa_save = 0.
          end if
       end if
 
@@ -842,6 +927,133 @@ contains
 
    end subroutine get_field_energy
 
+   !> Endpoint probe of one active implicit time-advance operator.
+   !>
+   !> Applies <S_op> once to the diagnostic-owned g_work with the current
+   !> code_dt, solves the diagnostic's own discrete QN for the post-step
+   !> potential, and projects the exact midpoint change
+   !>
+   !>     dW_op = (h_mid, Delta g)_K,   Delta g = S_op(g_a) - g_a.
+   !>
+   !> The result is the full-rate h-kernel term column in the same units as
+   !> the explicit columns. All borrowed module state (g1/g2, gvmu,
+   !> fields_updated, wgts_vpa) is saved and restored; the diagnostic does not
+   !> leave any probe state in the simulation.
+   !>
+   !> op_id: 1 = implicit streaming (+ implicit drifts/drive lump)
+   !>        2 = implicit mirror
+   !>        3 = implicit collisions
+   !>        4 = hyp_vpa increment (midpoint h)
+   !>        5 = hyp_zed increment (midpoint h)
+   !>        6 = hyp_perp increment (midpoint h)
+   subroutine probe_implicit_operator(op_id, sum_spec, sum_total, term_kxkyz, term_vmu, term_xy_z, write_xy)
+
+      use grids_time, only: code_dt
+      use grids_species, only: nspec
+      use parameters_physics, only: fphi
+      use grids_velocity, only: wgts_vpa
+      use arrays_distribution_function, only: g1, g2, gvmu
+      use field_equations, only: advance_fields, fields_updated
+      use calculations_tofrom_ghf, only: g_to_h
+      use gk_implicit_terms, only: advance_implicit_terms
+      use gk_mirror, only: advance_mirror_implicit
+      use dissipation_and_collisions, only: advance_collisions_implicit
+      use dissipation_hyper, only: advance_hyper_dissipation, advance_hyper_zed, advance_hyper_vpa
+
+      implicit none
+
+      integer, intent(in) :: op_id
+      real, dimension(nspec), intent(out) :: sum_spec
+      real, intent(out) :: sum_total
+      real, dimension(:, :, :, :, :), allocatable, intent(inout), optional :: term_kxkyz
+      real, dimension(:, :, :), allocatable, intent(inout), optional :: term_vmu
+      real, dimension(:, :, :, :, :), allocatable, intent(inout), optional :: term_xy_z
+      logical, intent(in), optional :: write_xy
+
+      real, dimension(nspec) :: factor_rate_spec
+      logical :: saved_fields_updated
+
+      !-------------------------------------------------------------------------
+
+      ! The probes borrow g1/g2, gvmu, fields_updated and the global vpa
+      ! weights. Save their incoming state and restore it before returning.
+      saved_fields_updated = fields_updated
+      fields_updated = .false.
+      energy_diag%g1_save = g1
+      energy_diag%g2_save = g2
+      energy_diag%gvmu_save = gvmu
+      energy_diag%wgts_vpa_save = wgts_vpa
+
+      select case (op_id)
+      case (1)
+         energy_diag%g_probe = energy_diag%g_work
+         energy_diag%phi_probe = energy_diag%phi_work
+         energy_diag%apar_probe = energy_diag%apar_work
+         energy_diag%bpar_probe = energy_diag%bpar_work
+         call advance_implicit_terms(energy_diag%g_probe, energy_diag%phi_probe, &
+                                    energy_diag%apar_probe, energy_diag%bpar_probe)
+      case (2)
+         energy_diag%g_probe = energy_diag%g_work
+         energy_diag%apar_probe = energy_diag%apar_work
+         call advance_mirror_implicit(.false., energy_diag%g_probe, energy_diag%apar_probe)
+      case (3)
+         energy_diag%g_probe = energy_diag%g_work
+         energy_diag%phi_probe = energy_diag%phi_work
+         energy_diag%apar_probe = energy_diag%apar_work
+         energy_diag%bpar_probe = energy_diag%bpar_work
+         call advance_collisions_implicit(.false., energy_diag%phi_probe, energy_diag%apar_probe, &
+                                         energy_diag%bpar_probe, energy_diag%g_probe)
+      case (4)
+         energy_diag%g_probe = energy_diag%g_work
+         energy_diag%g_increment_work = 0.
+         call advance_hyper_vpa(energy_diag%g_probe, energy_diag%g_increment_work)
+         energy_diag%g_probe = energy_diag%g_probe + energy_diag%g_increment_work
+      case (5)
+         energy_diag%g_probe = energy_diag%g_work
+         energy_diag%g_increment_work = 0.
+         call advance_hyper_zed(energy_diag%g_probe, energy_diag%g_increment_work)
+         energy_diag%g_probe = energy_diag%g_probe + energy_diag%g_increment_work
+      case (6)
+         energy_diag%g_probe = energy_diag%g_work
+         call advance_hyper_dissipation(energy_diag%g_probe)
+      case default
+         error stop 'probe_implicit_operator: unknown op_id'
+      end select
+
+      ! QN field of g_b with the diagnostic's own field solve. advance_fields
+      ! returns early when fields_updated is true, so clear it first.
+      energy_diag%phi_probe = 0.
+      energy_diag%apar_probe = energy_diag%apar_work
+      energy_diag%bpar_probe = energy_diag%bpar_work
+      fields_updated = .false.
+      call advance_fields(energy_diag%g_probe, energy_diag%phi_probe, energy_diag%apar_probe, &
+                         energy_diag%bpar_probe, dist='g')
+
+      ! Midpoint state; h_mid = g_mid + a(phi_mid) with the same discrete QN.
+      energy_diag%g_mid = 0.5 * (energy_diag%g_work + energy_diag%g_probe)
+      energy_diag%phi_probe = 0.5 * (energy_diag%phi_work + energy_diag%phi_probe)
+      energy_diag%bpar_probe = 0.5 * (energy_diag%bpar_work + energy_diag%bpar_probe)
+      energy_diag%h_mid = energy_diag%g_mid
+      call g_to_h(energy_diag%h_mid, energy_diag%phi_probe, energy_diag%bpar_probe, fphi)
+
+      energy_diag%g_increment_work = (energy_diag%g_probe - energy_diag%g_work) / code_dt
+      factor_rate_spec = 2.0 * energy_diag%factor_spec
+      call project_energy_term(energy_diag%h_mid, energy_diag%g_increment_work, factor_rate_spec, &
+                               sum_spec, sum_total, term_kxkyz, write_xy, term_xy_z)
+      if (present(term_vmu)) then
+         if (allocated(term_vmu)) call get_one_energy_term_vmu(energy_diag%h_mid, energy_diag%g_increment_work, &
+                                                               factor_rate_spec, term_vmu)
+      end if
+
+      ! Restore the borrowed module state.
+      g1 = energy_diag%g1_save
+      g2 = energy_diag%g2_save
+      gvmu = energy_diag%gvmu_save
+      wgts_vpa = energy_diag%wgts_vpa_save
+      fields_updated = saved_fields_updated
+
+   end subroutine probe_implicit_operator
+
    !> Calculate the full free-energy closure at the current time step.
    !>
    !> Arguments:
@@ -872,10 +1084,11 @@ contains
       use gk_parallel_streaming, only: advance_parallel_streaming_explicit
       use gk_mirror, only: advance_mirror_explicit
       use gk_ExB_nonlinearity, only: advance_ExB_nonlinearity
-      use dissipation_and_collisions, only: advance_collisions_explicit, include_collisions, hyper_dissipation
+      use dissipation_and_collisions, only: advance_collisions_explicit, include_collisions, collisions_implicit, hyper_dissipation
       use parameters_physics, only: include_mirror
       use parameters_physics, only: include_parallel_streaming
       use parameters_physics, only: include_drive, include_apar
+      use parameters_numerical, only: stream_implicit, mirror_implicit, drifts_implicit
       use parameters_physics, only: xdriftknob, ydriftknob
       use job_manage, only: time_message
       use timers, only: time_energy_terms
@@ -1065,7 +1278,9 @@ contains
          ! col 9: drive (project the wstar rate onto h)
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 1), 'energy drive')
-         if (include_drive) then
+         ! With drifts_implicit the drive is part of the implicit streaming
+         ! solve (wstar in add_drifts_contribution_phi) and is reported there.
+         if (include_drive .and. .not. drifts_implicit) then
             g1 = 0.
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
                                                              mod_bpar, g1, term='drive', time_it=.false.)
@@ -1084,12 +1299,18 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 2), 'energy collisions')
          if (include_collisions) then
-            g1 = 0.
-            call advance_collisions_explicit(g, phi, mod_bpar, g1)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%coll_spec, coll_sum, &
-                                           energy_diag%coll_kxkyz, write_energy_xy, energy_diag%coll_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%coll_vmu)
+            if (collisions_implicit) then
+               call probe_implicit_operator(3, energy_diag%coll_spec, coll_sum, &
+                                            energy_diag%coll_kxkyz, energy_diag%coll_vmu, &
+                                            energy_diag%coll_xy_z, write_energy_xy)
+            else
+               g1 = 0.
+               call advance_collisions_explicit(g, phi, mod_bpar, g1)
+               g1 = g1 / code_dt
+               call project_energy_term(h, g1, factor_rate_spec, energy_diag%coll_spec, coll_sum, &
+                                              energy_diag%coll_kxkyz, write_energy_xy, energy_diag%coll_xy_z)
+               if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%coll_vmu)
+            end if
          else
             coll_sum = 0.
             energy_diag%coll_spec = 0.
@@ -1101,12 +1322,9 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 3), 'energy diss_vpa')
          if (do_hyp_vpa) then
-            g1 = 0.
-            call advance_hyper_vpa(g, g1)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%diss_vpa_spec, diss_vpa_sum, &
-                                           energy_diag%diss_vpa_kxkyz, write_energy_xy, energy_diag%diss_vpa_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%diss_vpa_vmu)
+            call probe_implicit_operator(4, energy_diag%diss_vpa_spec, diss_vpa_sum, &
+                                         energy_diag%diss_vpa_kxkyz, energy_diag%diss_vpa_vmu, &
+                                         energy_diag%diss_vpa_xy_z, write_energy_xy)
          else
             diss_vpa_sum = 0.
             energy_diag%diss_vpa_spec = 0.
@@ -1118,12 +1336,9 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 4), 'energy diss_zed')
          if (do_hyp_zed) then
-            g1 = 0.
-            call advance_hyper_zed(g, g1)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%diss_zed_spec, diss_zed_sum, &
-                                           energy_diag%diss_zed_kxkyz, write_energy_xy, energy_diag%diss_zed_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%diss_zed_vmu)
+            call probe_implicit_operator(5, energy_diag%diss_zed_spec, diss_zed_sum, &
+                                         energy_diag%diss_zed_kxkyz, energy_diag%diss_zed_vmu, &
+                                         energy_diag%diss_zed_xy_z, write_energy_xy)
          else
             diss_zed_sum = 0.
             energy_diag%diss_zed_spec = 0.
@@ -1135,16 +1350,11 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 5), 'energy diss_perp')
          if (do_hyp_perp) then
-            ! Use the actual implicit increment of the perpendicular hyper
-            ! advance. advance_hyper_dissipation applies the same k_perp^2 model
-            ! as the time advance (physical or s-alpha) and returns g unchanged
-            ! when hyp_perp is off.
-            energy_diag%g_increment_work = energy_diag%g_work
-            call advance_hyper_dissipation(energy_diag%g_increment_work)
-            g1 = (energy_diag%g_increment_work - energy_diag%g_work) / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%diss_perp_spec, diss_perp_sum, &
-                                           energy_diag%diss_perp_kxkyz, write_energy_xy, energy_diag%diss_perp_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%diss_perp_vmu)
+            ! The perpendicular hyper advance is multiplicative (g -> g/D);
+            ! probe it on the owned copy and use the midpoint h.
+            call probe_implicit_operator(6, energy_diag%diss_perp_spec, diss_perp_sum, &
+                                         energy_diag%diss_perp_kxkyz, energy_diag%diss_perp_vmu, &
+                                         energy_diag%diss_perp_xy_z, write_energy_xy)
          else
             diss_perp_sum = 0.
             energy_diag%diss_perp_spec = 0.
@@ -1173,12 +1383,19 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 7), 'energy streaming')
          if (include_parallel_streaming) then
-            g1 = 0.
-            call advance_parallel_streaming_explicit(g, phi, mod_bpar, g1)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%streaming_spec, streaming_sum, &
-                                           energy_diag%streaming_kxkyz, write_energy_xy, energy_diag%streaming_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%streaming_vmu)
+            if (stream_implicit) then
+               ! One lump: streaming + (optionally) implicit drifts and drive.
+               call probe_implicit_operator(1, energy_diag%streaming_spec, streaming_sum, &
+                                            energy_diag%streaming_kxkyz, energy_diag%streaming_vmu, &
+                                            energy_diag%streaming_xy_z, write_energy_xy)
+            else
+               g1 = 0.
+               call advance_parallel_streaming_explicit(g, phi, mod_bpar, g1)
+               g1 = g1 / code_dt
+               call project_energy_term(h, g1, factor_rate_spec, energy_diag%streaming_spec, streaming_sum, &
+                                              energy_diag%streaming_kxkyz, write_energy_xy, energy_diag%streaming_xy_z)
+               if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%streaming_vmu)
+            end if
          else
             streaming_sum = 0.
             energy_diag%streaming_spec = 0.
@@ -1190,12 +1407,18 @@ contains
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 8), 'energy mirror')
          if (include_mirror) then
-            g1 = 0.
-            call advance_mirror_explicit(g, g1)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%mirror_spec, mirror_sum, &
-                                           energy_diag%mirror_kxkyz, write_energy_xy, energy_diag%mirror_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%mirror_vmu)
+            if (mirror_implicit) then
+               call probe_implicit_operator(2, energy_diag%mirror_spec, mirror_sum, &
+                                            energy_diag%mirror_kxkyz, energy_diag%mirror_vmu, &
+                                            energy_diag%mirror_xy_z, write_energy_xy)
+            else
+               g1 = 0.
+               call advance_mirror_explicit(g, g1)
+               g1 = g1 / code_dt
+               call project_energy_term(h, g1, factor_rate_spec, energy_diag%mirror_spec, mirror_sum, &
+                                              energy_diag%mirror_kxkyz, write_energy_xy, energy_diag%mirror_xy_z)
+               if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%mirror_vmu)
+            end if
          else
             mirror_sum = 0.
             energy_diag%mirror_spec = 0.
@@ -1211,7 +1434,13 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 9), 'energy drifts')
          add_wdrifty = abs(ydriftknob) > epsilon(0.0)
          add_wdriftx = abs(xdriftknob) > epsilon(0.0) .and. maxval(abs(akx)) > epsilon(0.0)
-         if (add_wdrifty .or. add_wdriftx) then
+         ! With drifts_implicit the drift contribution is inside the implicit
+         ! streaming solve and is reported in the streaming column (Step 3;
+         ! Step 3b splits it). Keep drifts at zero in that case.
+         if (drifts_implicit) then
+            drifts_sum = 0.
+            energy_diag%drifts_spec = 0.
+         else if (add_wdrifty .or. add_wdriftx) then
             g1 = 0.
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
                                                              mod_bpar, g1, term='drift', time_it=.false.)
@@ -1395,6 +1624,17 @@ contains
 
       if (allocated(energy_diag%mode_velocity_integral)) deallocate (energy_diag%mode_velocity_integral)
       if (allocated(energy_diag%vmu_spatial_integral)) deallocate (energy_diag%vmu_spatial_integral)
+
+      if (allocated(energy_diag%g_probe)) deallocate (energy_diag%g_probe)
+      if (allocated(energy_diag%g_mid)) deallocate (energy_diag%g_mid)
+      if (allocated(energy_diag%h_mid)) deallocate (energy_diag%h_mid)
+      if (allocated(energy_diag%phi_probe)) deallocate (energy_diag%phi_probe)
+      if (allocated(energy_diag%apar_probe)) deallocate (energy_diag%apar_probe)
+      if (allocated(energy_diag%bpar_probe)) deallocate (energy_diag%bpar_probe)
+      if (allocated(energy_diag%g1_save)) deallocate (energy_diag%g1_save)
+      if (allocated(energy_diag%g2_save)) deallocate (energy_diag%g2_save)
+      if (allocated(energy_diag%gvmu_save)) deallocate (energy_diag%gvmu_save)
+      if (allocated(energy_diag%wgts_vpa_save)) deallocate (energy_diag%wgts_vpa_save)
 
       if (allocated(energy_diag%energy_species_units)) deallocate (energy_diag%energy_species_units)
       if (allocated(energy_diag%energy_species_labels)) deallocate (energy_diag%energy_species_labels)
