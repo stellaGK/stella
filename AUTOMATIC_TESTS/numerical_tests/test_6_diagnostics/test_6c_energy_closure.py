@@ -186,7 +186,7 @@ def run_case_capture(input_file, key, stella_version):
 #-------------------------------------------------------------------------------
 def run_generated_case(text, key, stella_version):
     """Run a deck generated in a temp folder; used for the record-only implicit
-    reviewer/closure variants and resolution claims."""
+    generated variants and resolution claims."""
     if key in _run_cache:
         return _run_cache[key]
     tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix=f'energy_{key}_'))
@@ -258,7 +258,7 @@ def test_dedt_total_is_separate(result):
     # skip the first (degenerate) startup row
     with np.errstate(divide='ignore', invalid='ignore'):
         fd = np.diff(H) / np.diff(t)
-    assert np.allclose(fd, dedt_total[1:], rtol=1e-2, atol=1e-9), \
+    assert np.allclose(fd, dedt_total[1:], rtol=1e-6, atol=1e-9), \
         f'dedt_total not a finite difference of H: max |fd-dd| = {np.max(np.abs(fd - dedt_total[1:]))}'
 
 #-------------------------------------------------------------------------------
@@ -272,15 +272,15 @@ def test_first_row_derivatives_zero(result):
 
 #-------------------------------------------------------------------------------
 def test_v1_first_row_totals(result):
-    """Row 0 on energy_closure.in matches the v1.0 g-form totals.
+    """Row 0 on energy_closure.in matches the reference g-form totals.
 
     P_g = project(g,g) = 5.2442726427e-05, E_chi = 1.7391798808e-05 and
-    W_total = P_g + E_chi = 6.9834525235e-05 (N1 archive, default field-solve
+    W_total = P_g + E_chi = 6.9834525235e-05 (reference run, default field-solve
     velocity weights, one rank). This catches the extra 0.5, the h -> g switch
     and any accidental conservative-weight switch.
     """
     if result['name'] != 'kinetic':
-        pytest.skip('v1.0 row-0 reference values are defined for energy_closure.in')
+        pytest.skip('row-0 reference values are defined for energy_closure.in')
     data = np.loadtxt(result['energy'], dtype='float', comments='#')
     assert np.allclose(data[0, 1], 5.2442726427078935e-05, rtol=1e-7, atol=0.0), \
         f"P_g row 0 = {data[0, 1]:.17e}, expected 5.2442726427e-05"
@@ -295,7 +295,7 @@ def test_explicit_endpoint_closure(stella_version):
 
     The term columns are full-rate h-kernel projections, so dedt_projected
     should match the exact dedt_total to O(dt). On the d1 deck (dt = 0.005)
-    N3 measured gap/dedt ~ 1.9%; halving dt should halve the gap.
+    The strict explicit deck measures gap/dedt ~ 1.9%; halving dt should halve the gap.
     """
     gaps = {}
     for key, input_file in STRICT_ENDPOINT_FILES.items():
@@ -321,8 +321,7 @@ def test_nonlinear_endpoint_columns(stella_version):
     identity holds, and the runtime flag is fully explicit.
 
     The endpoint gap (dedt_total - dedt_projected) and its ratio with dt are
-    printed and recorded in PR_reviews.md. They are deliberately NOT asserted
-    here until the user has reviewed the numbers.
+    printed and recorded. The gap and its ratio are NOT asserted here.
     """
     data = {}
     for key, input_file in NONLINEAR_ENDPOINT_FILES.items():
@@ -419,7 +418,7 @@ def _run_implicit_variant(text, key, stella_version):
     return a
 
 #-------------------------------------------------------------------------------
-def test_implicit_reviewer_record_and_refinement(stella_version):
+def test_implicit_drive_off_streaming_mirror_refinement(stella_version):
     """Drive-off implicit streaming+mirror: record the probe signs and the dt
     behaviour only. The probe is signed, so no sign/ratio assertion is made.
     The one confirmed claim is that |streaming+mirror|/W drops from nvgrid=3
@@ -443,7 +442,7 @@ def test_implicit_reviewer_record_and_refinement(stella_version):
     for label, a in (('dt', d1), ('dt/2', d2), ('zed0 dt', z1), ('zed0 dt/2', z2)):
         W = a[-1, 3]
         sum_probe = a[-1, 15] + a[-1, 16]
-        print(f'  implicit reviewer {label:9s}: streaming/W = {a[-1,15]/W: .3e}, '
+        print(f'  implicit drive-off {label:9s}: streaming/W = {a[-1,15]/W: .3e}, '
               f'mirror/W = {a[-1,16]/W: .3e}, sum/W = {sum_probe/W: .3e}, '
               f'dedt/W = {a[-1,6]/W: .3e}')
     # Confirmed resolution claim: the nvgrid=6 sum/W is smaller than nvgrid=3.

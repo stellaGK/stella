@@ -528,7 +528,7 @@ contains
       if (status /= nf90_noerr) call netcdf_error(status, ncid, code_id, att=ci)
 
       ! Record the per-mode normalisation convention of the free-energy
-      ! diagnostic (see diagnostics_energy.f90 and TODO.md). The file is
+      ! diagnostic (see diagnostics_energy.f90). The file is
       ! netCDF-4, so a global attribute can be added without re-entering
       ! define mode. Only meaningful when the diagnostic is switched on.
       if (write_energy) then

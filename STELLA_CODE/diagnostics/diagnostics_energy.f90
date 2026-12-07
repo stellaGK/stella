@@ -6,8 +6,10 @@
 ! equation (GKE): the free-energy change dH/dt is obtained as the projection of
 ! the GKE RHS onto the free-energy kernel at the single time t_n, and the
 ! individual RHS terms are projected separately. The exact two-level free-energy
-! change is kept as a SEPARATE column, deliberately not claimed to equal the
-! projection.
+! change is kept as a SEPARATE column. On fully explicit decks the endpoint
+! closure dedt_total ~ dedt_projected is first order in dt; on implicit decks
+! the columns are solver-probe midpoint values and the closure is also O(dt).
+! The exact two-level change is not equal to the projection at finite dt.
 !
 ! Closure layout
 ! --------------
@@ -19,7 +21,8 @@
 !
 ! The verification total is C_hg = 0.5 (h,g)_K. Under the discrete
 ! quasineutrality used by the field solve, W_total and C_hg agree to
-! round-off; the one-off production-code check is recorded in PR_reviews.md.
+! round-off; the production-code check is part of the diagnostic regression
+! record.
 ! E_chi is a decomposition piece of W_total, never an addend of (h,g).
 ! The legacy mixed total G4 = 0.5 P_h + E_chi is not used.
 !
@@ -31,7 +34,7 @@
 !   col  5  dedt_particle = (P_g(t_n) - P_g(t_{n-1}))/(t_n - t_{n-1})
 !   col  6  dedt_field    = (E_chi(t_n) - E_chi(t_{n-1}))/(t_n - t_{n-1})
 !   col  7  dedt_total    = dedt_particle + dedt_field
-!   col  8  dedt_projected = <h | RHS(t_n)>_K = sum(cols 9..18)
+!   col  8  dedt_projected = sum(cols 9..18): explicit terms at t_n, implicit terms are solver-probe midpoint values
 !   col  9  drive (wstar / background-gradient source)
 !   col 10  heat sources (nonlocal) -> 0 in the local flux-tube limit
 !   col 11  collisions
@@ -1412,7 +1415,7 @@ contains
 
       associate (h => energy_diag%h_work, g => energy_diag%g_work, &
                  phi => energy_diag%phi_work, mod_bpar => energy_diag%bpar_work, &
-                 g1 => energy_diag%rhs_work)
+                 term_rhs => energy_diag%rhs_work)
 
       ! FLAG - electrostatic for now
       if (fphi > epsilon(0.0)) then
@@ -1485,13 +1488,13 @@ contains
          ! With drifts_implicit the drive is part of the implicit streaming
          ! solve (wstar in add_drifts_contribution_phi) and is reported there.
          if (include_drive .and. .not. drifts_implicit) then
-            g1 = 0.
+            term_rhs = 0.
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
-                                                             mod_bpar, g1, term='drive', time_it=.false.)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%drive_spec, drive_sum, &
+                                                             mod_bpar, term_rhs, term='drive', time_it=.false.)
+            term_rhs = term_rhs / code_dt
+            call project_energy_term(h, term_rhs, factor_rate_spec, energy_diag%drive_spec, drive_sum, &
                                            energy_diag%drive_kxkyz, write_energy_xy, energy_diag%drive_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%drive_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, term_rhs, factor_rate_spec, energy_diag%drive_vmu)
          else
             drive_sum = 0.
             energy_diag%drive_spec = 0.
@@ -1508,12 +1511,12 @@ contains
                                             energy_diag%coll_kxkyz, energy_diag%coll_vmu, &
                                             energy_diag%coll_xy_z, write_energy_xy)
             else
-               g1 = 0.
-               call advance_collisions_explicit(g, phi, mod_bpar, g1)
-               g1 = g1 / code_dt
-               call project_energy_term(h, g1, factor_rate_spec, energy_diag%coll_spec, coll_sum, &
+               term_rhs = 0.
+               call advance_collisions_explicit(g, phi, mod_bpar, term_rhs)
+               term_rhs = term_rhs / code_dt
+               call project_energy_term(h, term_rhs, factor_rate_spec, energy_diag%coll_spec, coll_sum, &
                                               energy_diag%coll_kxkyz, write_energy_xy, energy_diag%coll_xy_z)
-               if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%coll_vmu)
+               if (write_energy_vmu) call get_one_energy_term_vmu(h, term_rhs, factor_rate_spec, energy_diag%coll_vmu)
             end if
          else
             coll_sum = 0.
@@ -1566,16 +1569,16 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 5), 'energy diss_perp')
 
          !--------------------------------------------------------------------
-         ! col 15: nonlinearity
+         ! col 18: nonlinearity
          !--------------------------------------------------------------------
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 6), 'energy nonlinearity')
          if (include_nonlinear) then
-            g1 = 0.
-            call advance_ExB_nonlinearity(g, g1, restart_time_step, istep, phi, mod_bpar, adjust_time_step=.false.)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
+            term_rhs = 0.
+            call advance_ExB_nonlinearity(g, term_rhs, restart_time_step, istep, phi, mod_bpar, adjust_time_step=.false.)
+            term_rhs = term_rhs / code_dt
+            call project_energy_term(h, term_rhs, factor_rate_spec, energy_diag%nonlinearity_spec, nonlinearity_sum, &
                                            energy_diag%nonlinearity_kxkyz, write_energy_xy, energy_diag%nonlinearity_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%nonlinearity_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, term_rhs, factor_rate_spec, energy_diag%nonlinearity_vmu)
          else
             nonlinearity_sum = 0.
             energy_diag%nonlinearity_spec = 0.
@@ -1617,12 +1620,12 @@ contains
                   end if
                end if
             else
-               g1 = 0.
-               call advance_parallel_streaming_explicit(g, phi, mod_bpar, g1)
-               g1 = g1 / code_dt
-               call project_energy_term(h, g1, factor_rate_spec, energy_diag%streaming_spec, streaming_sum, &
+               term_rhs = 0.
+               call advance_parallel_streaming_explicit(g, phi, mod_bpar, term_rhs)
+               term_rhs = term_rhs / code_dt
+               call project_energy_term(h, term_rhs, factor_rate_spec, energy_diag%streaming_spec, streaming_sum, &
                                               energy_diag%streaming_kxkyz, write_energy_xy, energy_diag%streaming_xy_z)
-               if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%streaming_vmu)
+               if (write_energy_vmu) call get_one_energy_term_vmu(h, term_rhs, factor_rate_spec, energy_diag%streaming_vmu)
             end if
          else
             streaming_sum = 0.
@@ -1640,12 +1643,12 @@ contains
                                             energy_diag%mirror_kxkyz, energy_diag%mirror_vmu, &
                                             energy_diag%mirror_xy_z, write_energy_xy)
             else
-               g1 = 0.
-               call advance_mirror_explicit(g, g1)
-               g1 = g1 / code_dt
-               call project_energy_term(h, g1, factor_rate_spec, energy_diag%mirror_spec, mirror_sum, &
+               term_rhs = 0.
+               call advance_mirror_explicit(g, term_rhs)
+               term_rhs = term_rhs / code_dt
+               call project_energy_term(h, term_rhs, factor_rate_spec, energy_diag%mirror_spec, mirror_sum, &
                                               energy_diag%mirror_kxkyz, write_energy_xy, energy_diag%mirror_xy_z)
-               if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%mirror_vmu)
+               if (write_energy_vmu) call get_one_energy_term_vmu(h, term_rhs, factor_rate_spec, energy_diag%mirror_vmu)
             end if
          else
             mirror_sum = 0.
@@ -1654,7 +1657,7 @@ contains
          if (energy_diagnostics_debug) call time_message(.false., time_energy_terms(:, 8), 'energy mirror')
 
          !--------------------------------------------------------------------
-         ! col 18: drifts. The drift projection is computed directly; the
+         ! col 15: drifts. The drift projection is computed directly; the
          ! projection identity closes because dedt_projected is the sum of all
          ! term columns, not because drifts is a remainder. Guarded on the drift
          ! knobs (matching the GKE advance), not just the master flags.
@@ -1668,13 +1671,13 @@ contains
          if (drifts_implicit) then
             ! drifts_sum and energy_diag%drifts_spec are set by the split
          else if (add_wdrifty .or. add_wdriftx) then
-            g1 = 0.
+            term_rhs = 0.
             call advance_wdrift_and_wstar_explicit_flux_tube(energy_diag%g_work, phi, energy_diag%apar_work, &
-                                                             mod_bpar, g1, term='drift', time_it=.false.)
-            g1 = g1 / code_dt
-            call project_energy_term(h, g1, factor_rate_spec, energy_diag%drifts_spec, drifts_sum, &
+                                                             mod_bpar, term_rhs, term='drift', time_it=.false.)
+            term_rhs = term_rhs / code_dt
+            call project_energy_term(h, term_rhs, factor_rate_spec, energy_diag%drifts_spec, drifts_sum, &
                                            energy_diag%drifts_kxkyz, write_energy_xy, energy_diag%drifts_xy_z)
-            if (write_energy_vmu) call get_one_energy_term_vmu(h, g1, factor_rate_spec, energy_diag%drifts_vmu)
+            if (write_energy_vmu) call get_one_energy_term_vmu(h, term_rhs, factor_rate_spec, energy_diag%drifts_vmu)
          else
             drifts_sum = 0.
             energy_diag%drifts_spec = 0.

@@ -1,7 +1,7 @@
 ! free-energy closure regression test.
 ! A small linear Miller run with the free-energy diagnostic switched on
 ! (write_energy + both per-term NetCDF outputs). The test checks that the
-! 14-column '.energy' ascii file is written and that the projection identity
+! 18-column '.energy' ascii file is written and that the projection identity
 ! col3 = sum(cols 4..12) closes, and that the free-energy NetCDF closure
 ! variables are written.
 
