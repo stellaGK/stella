@@ -1,0 +1,123 @@
+! Fully explicit, hyper-off free-energy endpoint test (nonlinear).
+!
+! Based on energy_nonlinear.in: small nonlinear box with adiabatic electrons
+! ('no-field-line-average-term', so the MBR correction is not involved), drive
+! on, collisions and hyper dissipation off, and noise initialisation (seeded).
+! The time advance is fully explicit:
+!   stream_implicit = .false., mirror_implicit = .false., drifts_implicit = .false.
+! (check_numerical_inputs recomputes fully_explicit; see the <stem>.input file).
+! nwrite = 1 and delt = 0.005 give 13 output rows at fixed dt; the run must not
+! change the time step (no 'CHANGING TIME STEP' in stdout), otherwise the
+! endpoint gap versus dt is not measurable. Used by test_6c for the endpoint
+! gap check, the projection identity and the bookkeeping checks; W_total
+! agrees with 0.5 (h,g)_K to round-off on this deck (1.1e-15).
+
+&geometry_options
+  geometry_option = 'miller'
+/
+&geometry_miller
+  nzed_local = 128
+  rhoc = 0.5
+  shat = 0.796
+  qinp = 1.4
+  rmaj = 2.77778
+  rgeo = 2.77778
+  shift = 0.0
+  kappa = 1.0
+  kapprim = 0.0
+  tri = 0.0
+  triprim = 0.0
+  betaprim = 0.0
+  d2qdr2 = 0.0
+  d2psidr2 = 0.0
+  betadbprim = 0.0
+/
+
+&gyrokinetic_terms
+  include_nonlinear = .true.
+/
+
+&species_options
+  nspec = 1
+/
+&species_parameters_1
+  dens = 1.0
+  fprim = 1.0
+  mass = 1.0
+  temp = 1.0
+  tprim = 3.0
+  type = 'ion'
+  z = 1.0
+/
+
+&adiabatic_electron_response
+  adiabatic_option = 'no-field-line-average-term'
+  tite = 1.0
+  nine = 1.0
+/
+
+&kxky_grid_option
+  grid_option = 'box'
+/
+&kxky_grid_box
+  jtwist = 3
+  nx = 4
+  ny = 6
+  y0 = 6
+/
+&z_grid
+  nzed = 16
+/
+&z_boundary_condition
+  boundary_option = 'linked'
+/
+&velocity_grids
+  nmu = 2
+  nvgrid = 3
+/
+
+&diagnostics
+  nsave = 100
+  nwrite = 1
+/
+
+&diagnostics_energy
+  write_energy = .true.
+  write_energy_kxkyz = .false.
+  write_energy_vmu = .false.
+/
+
+&initialise_distribution
+  initialise_distribution_option = 'noise'
+  phiinit = 0.01
+/
+
+&initialise_distribution_noise
+  rng_seed = 1
+/
+
+&time_trace_options
+  nstep = 12
+/
+
+&time_step
+  delt = 0.005
+/
+
+&numerical_algorithms
+  explicit_algorithm = 'rk2'
+  fully_explicit = .true.
+  stream_implicit = .false.
+  mirror_implicit = .false.
+  drifts_implicit = .false.
+/
+
+&debug_flags
+  print_extra_info_to_terminal = .false.
+/
+
+&dissipation_and_collisions_options
+  include_collisions = .false.
+  collisions_implicit = .false.
+  hyper_dissipation = .false.
+/

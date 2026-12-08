@@ -35,9 +35,9 @@ module arrays_fields
 
    ! Electrostatic potential <phi> and electromagnetic fields <apar> and <bpar>
    ! (naky, nakx, -nzgrid:nzgrid, ntubes)
-   complex, dimension(:, :, :, :), allocatable :: phi, phi_old
+   complex, dimension(:, :, :, :), allocatable, target :: phi, phi_old
    complex, dimension(:, :, :, :), allocatable :: apar, apar_old
-   complex, dimension(:, :, :, :), allocatable :: bpar, bpar_old
+   complex, dimension(:, :, :, :), allocatable, target :: bpar, bpar_old
 
    ! DSO - the following is a band-aid for radially global simulations until we more fully incorporate shared memory
    ! (naky, nakx, -nzgrid:nzgrid, ntubes)

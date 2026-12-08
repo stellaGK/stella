@@ -252,6 +252,27 @@
   write_all_moments = .false.
 /
 
+&diagnostics_energy
+  ! The modified Boltzmann response is supported: on a zonal mode with
+  ! adiabatic electrons the field energy uses the field-solve MBR operator
+  ! A phi = lambda phi - efac <phi>_w instead of lambda phi.
+  ! Cost: five g-sized persistent work arrays; each active implicit term adds
+  ! two more (g_probe, h_mid) and drifts_implicit adds three dg arrays. The
+  ! default implicit streaming+mirror configuration runs two extra implicit
+  ! solves (plus a QN solve each) per output step; drifts_implicit adds three
+  ! z sweeps (no field solve) to split streaming, drifts and drive.
+  ! Gated (write_energy disabled with a warning): full flux surface, EM,
+  ! radial_variation, parallel nonlinearity, parallel flow shear, the
+  ! perpendicular flow-shear remap, the Krook and projection sources, and the
+  ! multibox Krook term.
+  write_energy = .false.
+  write_energy_kxkyz = .false.
+  write_energy_vmu = .false.
+  write_energy_species = .false.
+  write_energy_xy = .false.
+  energy_precision = 'double'
+/
+
 &diagnostics_potential
   write_all_potential_time_traces = .false.
   write_all_potential_spectra = .false.

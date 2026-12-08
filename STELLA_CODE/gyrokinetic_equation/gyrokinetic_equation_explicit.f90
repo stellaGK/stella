@@ -31,6 +31,7 @@ module gyrokinetic_equation_explicit
    ! Make routines available to stella.f90
    public :: advance_distribution_function_using_explicit_gyrokinetic_terms
    public :: enforce_parallel_boundary_conditions
+   public :: advance_wdrift_and_wstar_explicit_flux_tube
 
    private
 
@@ -417,8 +418,11 @@ contains
    ! with chi = fphi * phi - 2 vpa sqrt(T/m) apar (plus the bpar part).
    ! The whole loop is timed under time_gke(:,4), so for a flux tube the
    ! 'magnetic drift y' timing includes the x-component and the drive term.
+   ! The optional term='both'/'drive'/'drift' and time_it arguments let the
+   ! free-energy diagnostic evaluate the drive and drift projections separately
+   ! without changing the solver path.
    !****************************************************************************
-   subroutine advance_wdrift_and_wstar_explicit_flux_tube(g, phi, apar, bpar, gout)
+   subroutine advance_wdrift_and_wstar_explicit_flux_tube(g, phi, apar, bpar, gout, term, time_it)
 
       ! Parallelisation
       use mp, only: proc0
@@ -450,16 +454,36 @@ contains
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi, apar, bpar
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: gout
+      character(len=*), intent(in), optional :: term
+      logical, intent(in), optional :: time_it
 
       ! Local variables
       integer :: ivmu
       logical :: add_wdrifty, add_wdriftx
+      logical :: add_drive, add_drift, do_timing
       complex, dimension(:, :, :, :), allocatable :: g0k, dphidy, dbpardy, dphidx, dbpardx
 
       !-------------------------------------------------------------------------
 
+      add_drive = .true.
+      add_drift = .true.
+      do_timing = .true.
+      if (present(term)) then
+         select case (trim(term))
+         case ('both')
+            continue
+         case ('drive')
+            add_drift = .false.
+         case ('drift')
+            add_drive = .false.
+         case default
+            error stop 'advance_wdrift_and_wstar_explicit_flux_tube: term must be both, drive or drift'
+         end select
+      end if
+      if (present(time_it)) do_timing = time_it
+
       ! Start timing the time advance due to the magnetic drifts and the driving gradients
-      if (proc0) call time_message(.false., time_gke(:, 4), ' dgdy advance')
+      if (do_timing .and. proc0) call time_message(.false., time_gke(:, 4), ' dgdy advance')
 
       ! The x-component is also skipped if all kx are zero, since then wdriftx * kx = 0
       add_wdrifty = abs(ydriftknob) > epsilon(0.0)
@@ -473,16 +497,18 @@ contains
       allocate (dbpardx(naky, nakx, -nzgrid:nzgrid, ntubes))
 
       ! Calculate dphi/dy, dbpar/dy, dphi/dx and dbpar/dx in (ky,kx) space
-      if (add_wdrifty) call get_dgdy(phi, dphidy)
-      if (add_wdrifty .and. include_bpar) call get_dgdy(bpar, dbpardy)
-      if (add_wdriftx) call get_dgdx(phi, dphidx)
-      if (add_wdriftx .and. include_bpar) call get_dgdx(bpar, dbpardx)
+      if (add_drift) then
+         if (add_wdrifty) call get_dgdy(phi, dphidy)
+         if (add_wdrifty .and. include_bpar) call get_dgdy(bpar, dbpardy)
+         if (add_wdriftx) call get_dgdx(phi, dphidx)
+         if (add_wdriftx .and. include_bpar) call get_dgdx(bpar, dbpardx)
+      end if
 
       ! Iterate over the (mu,vpa,s) points
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
 
          ! Add vM . grad y dg/dy, vM . grad y d<phi>/dy and vM . grad y (4 mu d<bpar>/dy)
-         if (add_wdrifty) then
+         if (add_drift .and. add_wdrifty) then
             call get_dgdy(g(:, :, :, :, ivmu), g0k)
             call add_explicit_term(ivmu, g0k, wdrifty_g(1, :, :), gout)
             call gyro_average(dphidy, ivmu, g0k)
@@ -494,7 +520,7 @@ contains
          end if
 
          ! Add vM . grad x dg/dx, vM . grad x d<phi>/dx and vM . grad x (4 mu d<bpar>/dx)
-         if (add_wdriftx) then
+         if (add_drift .and. add_wdriftx) then
             call get_dgdx(g(:, :, :, :, ivmu), g0k)
             call add_explicit_term(ivmu, g0k, wdriftx_g(1, :, :), gout)
             call gyro_average(dphidx, ivmu, g0k)
@@ -506,15 +532,17 @@ contains
          end if
 
          ! Add the drive term <wstar> * d<chi>_theta/dy
-         call get_dchidy(ivmu, phi, apar, bpar, g0k)
-         call add_explicit_term(ivmu, g0k, wstar(1, :, :), gout)
+         if (add_drive) then
+            call get_dchidy(ivmu, phi, apar, bpar, g0k)
+            call add_explicit_term(ivmu, g0k, wstar(1, :, :), gout)
+         end if
 
       end do
 
       deallocate (g0k, dphidy, dbpardy, dphidx, dbpardx)
 
       ! Stop timing the time advance due to the magnetic drifts and the driving gradients
-      if (proc0) call time_message(.false., time_gke(:, 4), ' dgdy advance')
+      if (do_timing .and. proc0) call time_message(.false., time_gke(:, 4), ' dgdy advance')
 
    end subroutine advance_wdrift_and_wstar_explicit_flux_tube
 

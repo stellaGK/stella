@@ -55,8 +55,8 @@ module dissipation_hyper
    public :: advance_hyper_zed
    
    ! Variables specified in the input file
-   public :: D_hyper, D_zed, D_vpa
-   public :: hyp_vpa, hyp_zed
+   public :: D_zed, D_vpa
+   public :: hyp_vpa, hyp_zed, hyp_perp
 
    private
 
@@ -68,7 +68,7 @@ module dissipation_hyper
    logical :: hyp_perp
    
    ! Variables calculated at initialisation
-   real :: k2max  ! Maximum of the perpendicular wanumber squared, i.e., max(kperp**2)
+   real :: k2max  ! Maximum of the perpendicular wavenumber squared, i.e., max(kperp**2)
    real :: tfac   ! Factor to define the ballooning angle theta0
    
    ! The denominator 1 + dt * D_hyper * (kperp**2/max(kperp**2))**2 of the perpendicular
