@@ -1226,6 +1226,7 @@ contains
       use parameters_physics, only: xdriftknob, ydriftknob
       use job_manage, only: time_message
       use timers, only: time_energy_terms
+      use timers, only: time_parallel_streaming, time_mirror, time_collisions, time_gke
       use debug_flags, only: energy_diagnostics_debug
 
       implicit none
@@ -1253,6 +1254,9 @@ contains
       logical :: restart_time_step
       logical :: add_wdrifty, add_wdriftx
       logical :: do_hyp_vpa, do_hyp_zed, do_hyp_perp
+      real, dimension(2, 3) :: saved_time_parallel_streaming
+      real, dimension(2, 2) :: saved_time_mirror, saved_time_collisions
+      real, dimension(2) :: saved_time_ExB
 
       ! Gate the drive, drifts and hyper terms exactly like the GKE advance:
       ! drive on include_drive, drifts on the drift knobs (including the
@@ -1262,6 +1266,15 @@ contains
 
       restart_time_step = .false.
       ia = 1
+
+      ! The explicit advance routines called below add their run time to the
+      ! solver timers. Save those timers here and restore them at the end, so
+      ! that the time spent in this diagnostic is reported in
+      ! time_energy_terms only.
+      saved_time_parallel_streaming = time_parallel_streaming
+      saved_time_mirror = time_mirror
+      saved_time_collisions = time_collisions
+      saved_time_ExB = time_gke(:, 7)
 
       ! Read the hyper switches only when hyper dissipation was initialised.
       ! hyp_vpa/hyp_zed/hyp_perp are not set when hyper_dissipation is false.
@@ -1739,6 +1752,11 @@ contains
             call flush_output_file(energy_diag%energy_species_units(is))
          end do
       end if
+
+      time_parallel_streaming = saved_time_parallel_streaming
+      time_mirror = saved_time_mirror
+      time_collisions = saved_time_collisions
+      time_gke(:, 7) = saved_time_ExB
 
    end subroutine get_free_energy
 
