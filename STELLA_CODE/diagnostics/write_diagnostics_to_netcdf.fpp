@@ -465,7 +465,6 @@ contains
       use netcdf, only: nf90_put_var
       use netcdf, only: nf90_inq_libvers
       use netcdf, only: NF90_GLOBAL
-      use parameters_physics, only: full_flux_surface
       use parameters_diagnostics, only: energy_nc_single
       use parameters_diagnostics, only: write_energy
 
@@ -532,13 +531,8 @@ contains
       ! netCDF-4, so a global attribute can be added without re-entering
       ! define mode. Only meaningful when the diagnostic is switched on.
       if (write_energy) then
-         if (full_flux_surface) then
-            status = nf90_put_att(ncid, NF90_GLOBAL, 'energy_kxkyz_convention', &
-               'ffs: alpha-weighted transform; scalar is the plain mode sum (not yet volume-normalised)')
-         else
-            status = nf90_put_att(ncid, NF90_GLOBAL, 'energy_kxkyz_convention', &
-               'flux_tube: per-mode without dVolume; scalar = sum(array*dVolume)/volume_total; term arrays are full-rate h-kernel projections')
-         end if
+         status = nf90_put_att(ncid, NF90_GLOBAL, 'energy_kxkyz_convention', &
+            'flux_tube: per-mode without dVolume; scalar = sum(array*dVolume)/volume_total; term arrays are full-rate h-kernel projections')
          if (status /= nf90_noerr) call netcdf_error(status, ncid, NF90_GLOBAL, att='energy_kxkyz_convention')
 
          ! Record the storage precision of the energy-diagnostic arrays so the

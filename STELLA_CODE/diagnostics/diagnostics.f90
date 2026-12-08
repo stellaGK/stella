@@ -179,7 +179,6 @@ contains
       use parameters_diagnostics, only: write_energy, write_energy_kxkyz, write_energy_vmu, write_energy_xy
       use diagnostics_energy, only: get_free_energy
       use write_diagnostics_to_netcdf, only: write_energy_kxkyz_nc, write_energy_vmu_nc, write_energy_xy_nc
-      use parameters_physics, only: full_flux_surface
 
       ! Write data
       use diagnostics_omega, only: write_omega_to_netcdf_file, calculate_omega
@@ -252,19 +251,15 @@ contains
          ! Time the free-energy diagnostic (the energy closure), which is otherwise
          ! lumped into the un-attributed remainder of the <diagnostics> total.
          call time_message(.false., time_energy, ' free-energy diagnostic')
-         if (full_flux_surface) then
-            ! TODO: full flux surface energy diagnostic not yet supported
-            if (debug) write (*, *) 'diagnostics::write_energy: full_flux_surface not supported'
-         else
-            ! The diagnostic works on its own copies of <g>, <phi> and <bpar>.
-            ! It uses the same default <wgts_vpa> as the field solve so that the
-            ! discrete quasineutrality and energy identities close; a
-            ! conservative-weight diagnostic would need a local phi solve and
-            ! recomputed denominators. It does not re-solve the fields or
-            ! convert <gnew> in place.
-            call get_free_energy(gnew, phi, apar, bpar, istep, energy_unit, write_energy_vmu, &
-                                 write_energy_xy .and. write_to_netcdf_file)
-         end if
+         ! The diagnostic works on its own copies of <g>, <phi> and <bpar>.
+         ! It uses the same default <wgts_vpa> as the field solve so that the
+         ! discrete quasineutrality and energy identities close; a
+         ! conservative-weight diagnostic would need a local phi solve and
+         ! recomputed denominators. It does not re-solve the fields or
+         ! convert <gnew> in place. Full flux surface is gated off in
+         ! init_diagnostics.
+         call get_free_energy(gnew, phi, apar, bpar, istep, energy_unit, write_energy_vmu, &
+                              write_energy_xy .and. write_to_netcdf_file)
 
          ! End the free-energy diagnostic timer.
          call time_message(.false., time_energy, ' free-energy diagnostic')
