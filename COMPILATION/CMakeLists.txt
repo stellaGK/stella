@@ -227,19 +227,37 @@ add_custom_command(TARGET stella POST_BUILD
 ############################################################
 
 # Adapted from https://cliutils.gitlab.io/modern-cmake/chapters/projects/submodule.html
-# Update submodules as needed
+# Update submodules as needed. This file calls project() itself, so
+# PROJECT_SOURCE_DIR is COMPILATION/ here; the git repository (and its .git
+# directory, or .git file in a worktree) is one level up.
+get_filename_component(STELLA_REPOSITORY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 if(STELLA_UPDATE_GIT_SUBMODULES)
   find_package(Git QUIET)
-  if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+  if(GIT_FOUND AND EXISTS "${STELLA_REPOSITORY_DIR}/.git")
     message(STATUS "Submodule update")
     execute_process(COMMAND ${GIT_EXECUTABLE} -c submodule.recurse=false submodule update --init --recursive
-      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      WORKING_DIRECTORY ${STELLA_REPOSITORY_DIR}
       RESULT_VARIABLE GIT_SUBMOD_RESULT)
     if(NOT GIT_SUBMOD_RESULT EQUAL "0")
       message(FATAL_ERROR "git submodule update --init failed with ${GIT_SUBMOD_RESULT}, please checkout submodules")
     endif()
   endif()
 endif()
+
+# The build needs these submodules. Stop with a clear message if they are
+# missing (e.g. STELLA_UPDATE_GIT_SUBMODULES=OFF, git not found, or sources
+# without a .git directory).
+set(STELLA_REQUIRED_SUBMODULES git_version)
+if(STELLA_ENABLE_NETCDF)
+  list(APPEND STELLA_REQUIRED_SUBMODULES neasyf)
+endif()
+foreach(submodule IN LISTS STELLA_REQUIRED_SUBMODULES)
+  if(NOT EXISTS "${STELLA_REPOSITORY_DIR}/EXTERNALS/${submodule}/CMakeLists.txt")
+    message(FATAL_ERROR "The git submodule EXTERNALS/${submodule} is missing. "
+      "Run 'git submodule update --init --recursive' in ${STELLA_REPOSITORY_DIR}, "
+      "or configure with -DSTELLA_UPDATE_GIT_SUBMODULES=ON in a git checkout.")
+  endif()
+endforeach()
 
 # This might not be entirely sensible, but helps CMake to find the
 # correct MPI, workaround for https://gitlab.kitware.com/cmake/cmake/issues/18895
