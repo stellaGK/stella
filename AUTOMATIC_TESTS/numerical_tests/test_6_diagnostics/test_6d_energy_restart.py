@@ -129,6 +129,19 @@ def test_energy_rows_across_restart(input_file, tmp_path, stella_version):
     assert not np.isclose(restarted[i, 6], bogus, rtol=1e-8, atol=1e-12), \
         'first post-restart dedt_total still looks like (H - 0)/(t + 1)'
 
+    # The per-species files are appended to on restart and must keep a single
+    # header, with one row per output step like the continuous run.
+    species_files = sorted(restarted_dir.glob(f'{stem}.energy_species_*'))
+    assert species_files, 'the restarted run wrote no per-species energy files'
+    for path in species_files:
+        lines = path.read_text().splitlines()
+        n_header = sum(1 for line in lines if line.startswith('#'))
+        n_rows = sum(1 for line in lines if line.strip() and not line.startswith('#'))
+        assert n_header == 3, f'{path.name} has {n_header} header lines after the restart, expected 3'
+        assert n_rows == NSTEP + 1, f'{path.name} has {n_rows} rows after the restart, expected {NSTEP + 1}'
+        assert all(line.startswith('#') for line in lines[:3]), \
+            f'{path.name} does not start with its header'
+
     print(f'  {input_file}: restart at t = {continuous[RESTART_STEP, 0]:.4f}, '
           f'{NSTEP - RESTART_STEP} appended rows match; first appended dedt_total = '
           f'{restarted[i, 6]:.6e}, expected {expected[2]:.6e}')

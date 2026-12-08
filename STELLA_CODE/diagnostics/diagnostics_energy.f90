@@ -355,10 +355,13 @@ contains
                write (energy_diag%energy_species_labels(is), '(A,I0)') 'ion_', ion_count
             end if
             call open_output_file(energy_diag%energy_species_units(is), '.energy_species_' // energy_diag%energy_species_labels(is), .not. restart)
-            write (energy_diag%energy_species_units(is), '(A)') '# 12 columns: time, energy, dedt_proj,'
-            write (energy_diag%energy_species_units(is), '(A)') '#            drive, collisions, diss_vpa, diss_zed, diss_perp,'
-            write (energy_diag%energy_species_units(is), '(A)') '#            nonlinearity, streaming, mirror, drifts'
-            call flush_output_file(energy_diag%energy_species_units(is))
+            ! On a restart the file is appended to and already has its header.
+            if (.not. restart) then
+               write (energy_diag%energy_species_units(is), '(A)') '# 12 columns: time, energy, dedt_proj,'
+               write (energy_diag%energy_species_units(is), '(A)') '#            drive, collisions, diss_vpa, diss_zed, diss_perp,'
+               write (energy_diag%energy_species_units(is), '(A)') '#            nonlinearity, streaming, mirror, drifts'
+               call flush_output_file(energy_diag%energy_species_units(is))
+            end if
          end do
       end if
 

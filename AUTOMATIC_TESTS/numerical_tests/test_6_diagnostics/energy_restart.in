@@ -10,6 +10,8 @@
 ! Stream/mirror/drifts are explicit, hyper is off, collisions and
 ! nonlinearity are off; this is the same numerical setup as the strict
 ! endpoint deck.
+! write_energy_species is on so that the test can check that the per-species
+! files keep a single header when they are appended to on restart.
 
 !===============================================================================
 !                               Magnetic Geometry
@@ -112,6 +114,7 @@
   write_energy = .true.
   write_energy_kxkyz = .false.
   write_energy_vmu = .false.
+  write_energy_species = .true.
 /
 
 &restart_options
