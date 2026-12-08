@@ -1571,7 +1571,7 @@ contains
                                            energy_diag%drive_xy_z, write_energy_xy)
                   energy_diag%lump_sum_error = abs(streaming_sum + drifts_sum + drive_sum - lump_sum) / &
                                                max(abs(lump_sum), 1.0e-30)
-                  if (energy_diagnostics_debug) then
+                  if (energy_diagnostics_debug .and. proc0) then
                      write (*, '(A,3(ES16.8E3,1X))') 'IMPLICIT_LUMP residual/sum/dphi ', &
                         energy_diag%lump_residual, energy_diag%lump_sum_error, energy_diag%phi_solver_difference
                      write (*, '(A,2(ES16.8E3,1X))') 'IMPLICIT_SPLIT rc_over_rstream/inverse ', &
