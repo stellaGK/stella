@@ -263,7 +263,8 @@
   ! z sweeps (no field solve) to split streaming, drifts and drive.
   ! Gated (write_energy disabled with a warning): full flux surface, EM,
   ! radial_variation, parallel nonlinearity, parallel flow shear, the
-  ! perpendicular flow-shear remap, and the Krook source.
+  ! perpendicular flow-shear remap, the Krook and projection sources, and the
+  ! multibox Krook term.
   write_energy = .false.
   write_energy_kxkyz = .false.
   write_energy_vmu = .false.

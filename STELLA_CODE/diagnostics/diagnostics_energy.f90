@@ -104,8 +104,9 @@
 !
 ! Gated configurations: full flux surface, electromagnetic runs,
 ! radial_variation, parallel nonlinearity, parallel flow shear, the
-! perpendicular flow-shear remap and the Krook source. init_diagnostics warns
-! and disables write_energy and its NetCDF outputs for each.
+! perpendicular flow-shear remap, the Krook and projection sources, and the
+! multibox Krook term. init_diagnostics warns and disables write_energy and
+! its NetCDF outputs for each.
 !
 ! Full flux surface: not supported (gated). The representation in use is
 ! recorded in the 'energy_kxkyz_convention' NetCDF attribute.

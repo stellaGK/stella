@@ -363,7 +363,8 @@ contains
       use parameters_physics, only: full_flux_surface, include_apar, include_bpar, radial_variation
       use parameters_physics, only: include_parallel_nonlinearity
       use gk_flow_shear, only: g_exb, prp_shear_enabled
-      use gk_sources, only: source_option_switch, source_option_krook
+      use gk_sources, only: source_option_switch, source_option_krook, source_option_projection
+      use parameters_multibox, only: include_multibox_krook
       use file_utils, only: open_output_file, close_output_file, error_unit
 
       use dissipation_and_collisions, only: ecoll_zeff
@@ -412,6 +413,12 @@ contains
          'disabling write_energy and its NetCDF outputs for this run.'
       character(len=*), parameter :: krook_energy_warning = &
          'WARNING: the free-energy diagnostic does not include the Krook source; ' // &
+         'disabling write_energy and its NetCDF outputs for this run.'
+      character(len=*), parameter :: projection_energy_warning = &
+         'WARNING: the free-energy diagnostic does not include the projection source; ' // &
+         'disabling write_energy and its NetCDF outputs for this run.'
+      character(len=*), parameter :: mb_krook_energy_warning = &
+         'WARNING: the free-energy diagnostic does not include the multibox Krook term; ' // &
          'disabling write_energy and its NetCDF outputs for this run.'
 
       
@@ -540,6 +547,32 @@ contains
          if (proc0) then
             write (*, '(A)') krook_energy_warning
             write (error_unit(), '(A)') krook_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+      ! The projection source (project_out_zero) is applied every step, also in
+      ! a flux tube, and has no column in the budget.
+      if (write_energy .and. source_option_switch == source_option_projection) then
+         if (proc0) then
+            write (*, '(A)') projection_energy_warning
+            write (error_unit(), '(A)') projection_energy_warning
+         end if
+         write_energy = .false.
+         write_energy_kxkyz = .false.
+         write_energy_vmu = .false.
+         write_energy_species = .false.
+         write_energy_xy = .false.
+      end if
+      ! The multibox Krook term can be on in a flux tube (use_dirichlet_bc with
+      ! nu_krook_mb > 0); init_multibox runs before init_diagnostics.
+      if (write_energy .and. include_multibox_krook) then
+         if (proc0) then
+            write (*, '(A)') mb_krook_energy_warning
+            write (error_unit(), '(A)') mb_krook_energy_warning
          end if
          write_energy = .false.
          write_energy_kxkyz = .false.

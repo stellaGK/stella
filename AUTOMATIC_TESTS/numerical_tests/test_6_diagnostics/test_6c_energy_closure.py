@@ -101,7 +101,12 @@ GATE_TERMS = [
     ('energy_parallel_shear_gate.in', 'parallel flow shear'),
     ('energy_perp_shear_gate.in', 'the perpendicular flow-shear remap'),
     ('energy_krook_gate.in', 'the Krook source'),
+    ('energy_projection_gate.in', 'the projection source'),
 ]
+# The multibox Krook gate (use_dirichlet_bc with nu_krook_mb > 0) has no deck
+# here: a flux-tube run with use_dirichlet_bc aborts at the end of the run
+# ('free(): invalid size' in close_input_file_with_defaults) also with
+# write_energy off, so the 'run completes' check cannot be made.
 
 # (on key, on file, off key, off file) pairs for the write_energy on/off check.
 IMPLICIT_PAIRS = [
