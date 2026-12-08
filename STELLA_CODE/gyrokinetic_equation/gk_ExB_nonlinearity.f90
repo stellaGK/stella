@@ -133,15 +133,19 @@ contains
       copied_phi = .false.
       copied_bpar = .false.
       nullify (phi_use, bpar_use)
+      ! The copies are allocated with explicit bounds: allocate(..., source=)
+      ! from an assumed-shape dummy loses the -nzgrid lower bound in gfortran 11.
       if (present(phi_in)) then
-         allocate (phi_copy, source=phi_in)
+         allocate (phi_copy(size(phi_in, 1), size(phi_in, 2), -nzgrid:nzgrid, size(phi_in, 4)))
+         phi_copy = phi_in
          phi_use => phi_copy
          copied_phi = .true.
       else
          phi_use => phi
       end if
       if (present(bpar_in)) then
-         allocate (bpar_copy, source=bpar_in)
+         allocate (bpar_copy(size(bpar_in, 1), size(bpar_in, 2), -nzgrid:nzgrid, size(bpar_in, 4)))
+         bpar_copy = bpar_in
          bpar_use => bpar_copy
          copied_bpar = .true.
       else if (allocated(bpar)) then
