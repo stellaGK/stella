@@ -152,9 +152,11 @@
 ! nzed = 24 test deck the implicit drive column differs from the explicit
 ! one by ~2.6%, from the different z stencils; at nzed = 96 by 0.16%.
 ! The closure remains dedt_total ~ dedt_projected
-! to O(dt), with the operator-splitting cross terms ignored. The probes borrow
-! and restore the time-advance scratch (g1/g2, gvmu, fields_updated) and the
-! global vpa weights; the simulation state is not changed.
+! to O(dt), with the operator-splitting cross terms ignored. The probes save
+! and restore fields_updated and the global vpa weights. They overwrite the
+! time-advance scratch arrays g1/g2 and gvmu, which are written before every
+! read in the time advance and carry no state between steps; the simulation
+! state is not changed (write_energy on/off gives byte-identical output).
 !
 ! The probe columns are signed dW_op/dt values. On coarse velocity/z grids
 ! the discrete streaming/mirror split does not conserve W: a drive-off deck
@@ -244,8 +246,8 @@ module diagnostics_energy
 
       !> Owned state for the endpoint probes of the implicit operators. g_probe
       !> is S_op(g_work); h_mid is the midpoint h state; g_increment_work
-      !> holds Delta g / code_dt. The <*_save> arrays restore the borrowed
-      !> time-advance scratch and the global velocity weights after each probe.
+      !> holds Delta g / code_dt. wgts_vpa_save restores the global velocity
+      !> weights after each probe.
       complex, dimension(:, :, :, :, :), allocatable :: g_probe, h_mid
       complex, dimension(:, :, :, :, :), allocatable :: dg_stream_work, dg_drift_work, dg_drive_work
       complex, dimension(:, :, :, :), allocatable :: phi_probe, apar_probe, bpar_probe, phi_solver_work
@@ -430,8 +432,7 @@ contains
       end if
 
       ! The implicit-operator endpoint probes need their own g/field copies and
-      ! save buffers for the borrowed time-advance scratch (g1/g2, gvmu) and
-      ! the global vpa weights. Allocate them only when the diagnostic can
+      ! a save buffer for the global vpa weights. Allocate them only when the diagnostic can
       ! actually probe an implicit operator (or the implicit hyper advancers).
       probe_active = (stream_implicit .and. include_parallel_streaming) .or. &
                      (mirror_implicit .and. include_mirror) .or. &
@@ -1015,9 +1016,9 @@ contains
    !>     dW_op = (h_mid, Delta g)_K,   Delta g = S_op(g_a) - g_a.
    !>
    !> The result is the full-rate h-kernel term column in the same units as
-   !> the explicit columns. All borrowed module state (g1/g2, gvmu,
-   !> fields_updated, wgts_vpa) is saved and restored; the diagnostic does not
-   !> leave any probe state in the simulation.
+   !> the explicit columns. fields_updated and wgts_vpa are saved and
+   !> restored; g1/g2 and gvmu are scratch that carries no state between
+   !> steps. The diagnostic does not leave any probe state in the simulation.
    !>
    !> op_id: 1 = implicit streaming (+ implicit drifts/drive lump)
    !>        2 = implicit mirror
