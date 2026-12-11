@@ -27,6 +27,7 @@ USE_GVEC ?=                # Link to the GVEC library, so a GVEC state file can 
 USE_LAPACK ?= on           # Use LAPACK, needed for test particle collisions
 HAS_ISO_C_BINDING ?= on    # Does the compiler support the iso_c_binding features of Fortran? (needed for local parallel LU decomposition)
 SPLIT_BY_NUMA ?=
+USE_NESMIK ?=              # Build region_timer against the nesmik profiling library (bin), needs $NESMIK_HOME
 
 # Which FFT library to use (fftw, fftw3, mkl_fftw, undefined)
 # We can't have any spaces behind 'fftw3' so we can't put the comment behind it
@@ -258,7 +259,7 @@ endif
 # List of all the used libraries
 # Here $LIBSTELL_LIB points to utils/mini_libstell which contains a stellarator resource library
 LIBS += $(DEFAULT_LIB) $(MPI_LIB) $(FFT_LIB) $(NETCDF_LIB) $(HDF5_LIB) \
-		$(NAG_LIB) $(SFINCS_LIB) $(PETSC_LIB) $(LAPACK_LIB) $(LIBSTELL_LIB) \
+		$(NAG_LIB) $(SFINCS_LIB) $(PETSC_LIB) $(LAPACK_LIB) $(LIBSTELL_LIB) $(REGION_TIMER_LIB) \
 		$(GVEC_LIB)
 
 # Note that either you define the dependencies on imports manually, like in the makefile.depend

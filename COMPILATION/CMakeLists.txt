@@ -36,6 +36,7 @@ option(STELLA_ENABLE_GVEC "Enable direct reading of GVEC state files" OFF)
 set(GVEC_ROOT "" CACHE PATH "Path to a GVEC build directory containing lib/libGVEC.a and include/")
 option(STELLA_ENABLE_DOUBLE "Promotes precisions of real and complex to double" ON)
 option(STELLA_ENABLE_PETSC "Enable PETSc" OFF)
+option(STELLA_ENABLE_NESMIK "Build region_timer against the nesmik profiling library (https://gitlab.pm.bsc.es/beppp/nesmik), found via $NESMIK_HOME" OFF)
 
 # Options for utils internal library
 option(STELLA_ENABLE_LOCAL_SPFUNC "Enable local special functions" OFF)
@@ -378,7 +379,26 @@ target_compile_options(libstella PRIVATE
 
 add_subdirectory(../STELLA_CODE/utils ${CMAKE_CURRENT_BINARY_DIR}/STELLA_CODE/utils)
 add_subdirectory(../EXTERNALS/mini_libstell ${CMAKE_CURRENT_BINARY_DIR}/EXTERNALS/mini_libstell)
-target_link_libraries(libstella PUBLIC mini_libstell stella_utils)
+enable_language(C)
+
+if (STELLA_ENABLE_NESMIK)
+  if (NOT NESMIK_HOME)
+    if (DEFINED ENV{NESMIK_HOME})
+      set(NESMIK_HOME "$ENV{NESMIK_HOME}")
+    else()
+      message(FATAL_ERROR "STELLA_ENABLE_NESMIK is ON but NESMIK_HOME is not set; point it at your nesmik install prefix")
+    endif()
+  endif()
+  # nesmik ships its own CMake package config (<prefix>/lib/cmake/nesmik),
+  # which provides the imported target nesmik::nesmik. CMake automatically
+  # rpaths its absolute IMPORTED_LOCATION into anything that links it, so
+  # running `stella` doesn't require LD_LIBRARY_PATH to be set.
+  find_package(nesmik REQUIRED CONFIG PATHS "${NESMIK_HOME}" NO_DEFAULT_PATH)
+endif()
+
+add_subdirectory(../STELLA_CODE/region_timer ${CMAKE_CURRENT_BINARY_DIR}/STELLA_CODE/region_timer)
+
+target_link_libraries(libstella PUBLIC mini_libstell stella_utils region_timer)
 
 ############################################################
 #                          Tests                           #
@@ -490,6 +510,7 @@ message("
    GVEC direct reading      : ${STELLA_ENABLE_GVEC}
    Default real kind        : ${STELLA_DEFAULT_REAL_KIND}
    POSIX support            : ${STELLA_ENABLE_POSIX}
+   Nesmik support           : ${STELLA_ENABLE_NESMIK}
    Use F2003/8 intrinsics   : ${STELLA_ENABLE_F200X}
    Compilation flags        : ${STELLA_COMPILE_BUILD_FLAGS}
    Build type               : ${CMAKE_BUILD_TYPE}
