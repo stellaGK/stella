@@ -171,8 +171,7 @@ contains
       ! Parallelisation
       use mp, only: proc0, broadcast
       use debug_flags, only: debug => time_advance_debug
-      use job_manage, only: time_message
-      use timers, only: time_gke
+      use timers, only: region_start, region_end
       
       ! Distribution function
       use arrays_distribution_function, only: gold
@@ -213,7 +212,7 @@ contains
       !-------------------------------------------------------------------------
       
       ! Start timer
-      call time_message(.false., time_gke(:,1), 'gyrokinetic equations')
+      call region_start('gke')
 
       ! Advance the distribution function and fields for radial variation runs
       call advance_distribution_function_and_fields_radial_variation_init()
@@ -246,14 +245,15 @@ contains
          ! Advance the distribution equation in time using the gyrokinetic equation.
          ! We need to advance the explicit and implicit parts of the gyrokinetic
          ! equation (GKE). We use operator splitting to separately evolve all terms
-         ! treated implicitly. By default, <flip_flop> = False, and we always advance
-         ! the explicit terms first (Lie splitting, first order in time). With
+         ! treated implicitly. With <flip_flop> = False we always advance the explicit
+         ! terms first (Lie splitting, first order in time). With
          ! <flip_flop> = True, the order of the explicit and implicit parts (and of the
          ! terms inside the implicit part) is reversed every other time step, so that two
          ! steps form a symmetric splitting, which is second order in time for non-stiff
          ! problems (e.g. adiabatic electrons with time_upwind = 0).
          !
-         ! Keep <flip_flop> = False by default, in particular for kinetic electrons.
+         ! By default <flip_flop> = True with adiabatic electrons, and False with kinetic
+         ! electrons or a full flux surface (set_default_flip_flop in parameters_numerical.f90).
          ! With kinetic electrons, flip_flop = True is unstable at time steps that
          ! flip_flop = False handles (H. Thienpondt, November 2026). The time-centred
          ! implicit scheme (time_upwind = 0.02) barely damps the stiff electron components
@@ -341,7 +341,7 @@ contains
       call advance_distribution_function_and_fields_radial_variation()
       
       ! Stop timer
-      call time_message(.false., time_gke(:,1), 'gyrokinetic equations')
+      call region_end('gke')
 
    end subroutine advance_distribution_function_and_fields
    

@@ -79,13 +79,11 @@ contains
    subroutine advance_fields_fluxtube(g, phi, apar, bpar, dist, skip_fsa)
 
       ! Parallelisation
-      use mp, only: proc0
-      use job_manage, only: time_message
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: vmu_lo
       use redistribute, only: scatter
       use initialise_redistribute, only: kxkyz2vmu
       use parallelisation_layouts, only: fields_kxkyz
-      use timers, only: time_field_solve
 
       ! Arrays
       use arrays_distribution_function, only: gvmu
@@ -117,9 +115,9 @@ contains
          ! First gather (vpa,mu) onto processor for v-space operations
          ! and parallelise over (kx,ky,z). This changes g -> gvmu
          if (debug) write (*, *) 'field_equations_fluxtube::advance_fields_fluxtube::scatter'
-         if (proc0) call time_message(.false., time_field_solve(:, 2), ' field_equations_redist')
+         call region_start('fields_redistribute')
          call scatter(kxkyz2vmu, g, gvmu)
-         if (proc0) call time_message(.false., time_field_solve(:, 2), ' field_equations_redist')
+         call region_end('fields_redistribute')
          
          ! Given gvmu with vpa and mu local, calculate the corresponding fields
          ! This will call advance_fields_fluxtube_using_field_equations_kxkyzlo
@@ -146,10 +144,9 @@ contains
    subroutine advance_fields_fluxtube_using_field_equations_vmulo(g, phi, apar, bpar, dist, skip_fsa)
 
       ! Parallelisation
-      use mp, only: mp_abort, proc0
-      use job_manage, only: time_message
+      use mp, only: mp_abort
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: vmu_lo, iv_idx, imu_idx
-      use timers, only: time_field_solve
       
       ! Parameters
       use parameters_physics, only: include_apar, include_bpar
@@ -202,7 +199,7 @@ contains
          ! Debug message
          if (debug) write (*, *) 'field_equations_fluxtube::vmulo::electrostatic'
          ! Start timer
-         if (proc0) call time_message(.false., time_field_solve(:, 3), ' int_dv_g')
+         call region_start('int_dv_g')
          
          ! Calculate phi = sum_s Z_s n_s [ (2B/sqrt(pi)) int dvpa int dmu J_0 * g ] = integrate_species( J_0 * g )
          if (debug) write (*, *) 'field_equations_fluxtube::vmulo::integrate_species_phi'
@@ -223,7 +220,7 @@ contains
          end if
 
          ! Stop timer
-         if (proc0) call time_message(.false., time_field_solve(:, 3), ' int_dv_g')
+         call region_end('int_dv_g')
          
          ! Calculate phi = sum_s Z_s n_s [ (2B/sqrt(pi)) int dvpa int dmu J_0 * g ] / [ sum_s (Z_s² n_s/T_s) (1 - Gamma0) ]
          ! by dividing with denominator_fields[iky,ikz,iz] = sum_s (Z_s² n_s/T_s) (1 - Gamma0) in the calculate_phi() routine
@@ -262,12 +259,10 @@ contains
    subroutine advance_fields_fluxtube_using_field_equations_kxkyzlo(g, phi, apar, bpar, dist, skip_fsa)
 
       ! Parallelisation
-      use mp, only: proc0
       use mp, only: sum_allreduce, mp_abort
-      use job_manage, only: time_message
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: kxkyz_lo
       use parallelisation_layouts, only: iz_idx, it_idx, ikx_idx, iky_idx, is_idx
-      use timers, only: time_field_solve
       
       ! Parameters
       use parameters_physics, only: fphi
@@ -298,6 +293,7 @@ contains
       ! Local variables
       complex :: tmp
       real :: wgt
+      complex, dimension(:), allocatable :: contrib
       complex, dimension(:, :), allocatable :: g0
       integer :: ikxkyz, iz, it, ikx, iky, is, ia
       logical :: skip_fsa_local
@@ -324,38 +320,54 @@ contains
          ! Debug message
          if (debug) write (*, *) 'field_equations_fluxtube::kxkyzlo::electrostatic'
          ! Start timer
-         if (proc0) call time_message(.false., time_field_solve(:, 3), ' int_dv_g')
+         call region_start('int_dv_g')
          
-         ! Allocate temporary arrays
+         ! Iterate over the (kx,ky,z,mu,vpa,s) points; the sum over the species is done after the loop
+         allocate (contrib(kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu) &
+         !$omp private(ikxkyz, iz, it, ikx, iky, is, wgt, tmp, g0) &
+         !$omp shared(contrib, g, spec)
          allocate (g0(nvpa, nmu))
-         
-         ! Iterate over the (kx,ky,z,mu,vpa,s) points
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iz = iz_idx(kxkyz_lo, ikxkyz)
             it = it_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
             iky = iky_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
-            
+
             ! First gyro-average the distribution function g at each phase space location
             ! and store this as g0 = <g>_R = J_0 g
             call gyro_average(g(:, :, ikxkyz), ikxkyz, g0)
-            
+
             ! Calculate phi = sum_s Z_s n_s [ (2B/sqrt(pi)) int dvpa int dmu J_0 * g ]
             wgt = spec(is)%z * spec(is)%dens_psi0
             call integrate_vmu(g0, iz, tmp)
-            phi(iky, ikx, iz, it) = phi(iky, ikx, iz, it) + wgt * tmp
-            
+            contrib(ikxkyz) = wgt * tmp
+
          end do
-         
-         ! Deallocate temporary array
+         !$omp end do
          deallocate (g0)
-         
+         !$omp end parallel
+
+         ! Add the contributions in the order of the (kx,ky,z,species) points, so that the sum over the species
+         ! does not depend on the number of threads (an OpenMP reduction would also need a private copy of the
+         ! whole field on the stack of every thread)
+         do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+            it = it_idx(kxkyz_lo, ikxkyz)
+            iky = iky_idx(kxkyz_lo, ikxkyz)
+            ikx = ikx_idx(kxkyz_lo, ikxkyz)
+            iz = iz_idx(kxkyz_lo, ikxkyz)
+            phi(iky, ikx, iz, it) = phi(iky, ikx, iz, it) + contrib(ikxkyz)
+         end do
+         deallocate (contrib)
+
          ! Sum the values on all processors and send them to <proc0>
          call sum_allreduce(phi)
          
          ! Stop timer
-         if (proc0) call time_message(.false., time_field_solve(:, 3), ' int_dv_g')
+         call region_end('int_dv_g')
 
          ! Calculate phi = sum_s Z_s n_s [ (2B/sqrt(pi)) int dvpa int dmu J_0 * g ] / [ sum_s (Z_s² n_s/T_s) (1 - Gamma0) ]
          ! by dividing with denominator_fields[iky,ikz,iz] = sum_s (Z_s² n_s/T_s) (1 - Gamma0) in the calculate_phi() routine
@@ -398,9 +410,8 @@ contains
 
       ! Parallelisation
       use mp, only: proc0, mp_abort
-      use job_manage, only: time_message
+      use timers, only: region_start, region_end
       use multibox, only: mb_calculate_phi
-      use timers, only: time_field_solve
       
       ! Arrays
       use arrays, only: denominator_fields
@@ -453,7 +464,7 @@ contains
       adia_elec = .not. has_elec .and. (adiabatic_option_switch == adiabatic_option_fieldlineavg)
 
       ! Start timer
-      if (proc0) call time_message(.false., time_field_solve(:, 4), ' calculate_phi')
+      call region_start('calculate_phi')
       
       ! ------------------------------------------------------------------------------------------
       !                         Using h as the distribution function
@@ -503,7 +514,7 @@ contains
       ! The kx = ky = 0.0 mode is not evolved by stella so make sure this term is set to zero.
       if (debug) write(*, *) 'field_equations_quasineutrality::fluxtube::calculate_phi::set kxky=0.0 to zero'
       if (any(denominator_fields(1, 1, :) < epsilon(0.))) phi(1, 1, :, :) = 0.0
-      if (proc0) call time_message(.false., time_field_solve(:, 4), ' calculate_phi')
+      call region_end('calculate_phi')
 
       ! ------------------------------------------------------------------------------------------
       !                                   Adiabatic electrons
@@ -537,7 +548,7 @@ contains
       ! ------------------------------------------------------------------------------------------
 
       ! Start timer 
-      if (proc0) call time_message(.false., time_field_solve(:, 5), 'calculate_phi_adia_elec')
+      call region_start('calculate_phi_adia_elec')
 
       if (adia_elec .and. zonal_mode(1) .and. .not. skip_fsa_local) then
          ! ---------------------------------------------------------------------------------------
@@ -577,7 +588,7 @@ contains
       end if
       
       ! Stop timer
-      if (proc0) call time_message(.false., time_field_solve(:, 5), 'calculate_phi_adia_elec')
+      call region_end('calculate_phi_adia_elec')
 
    end subroutine calculate_phi
 
@@ -668,6 +679,7 @@ contains
       ! Local variables
       integer :: ikxkyz, iz, it, ikx, iky, is, ia
       real :: tmp, wgt
+      real, dimension(:), allocatable :: contrib
       real, dimension(:, :), allocatable :: g0
       
       !-------------------------------------------------------------------------
@@ -678,10 +690,7 @@ contains
       ! Calculate the denominators needed for electrostatic simulations
       if (fphi > epsilon(0.0)) then
       
-         ! Allocate temporary arrays
          if (debug) write(*, *) 'field_equations_fluxtube::init_field_equations_fluxtube::init_denominator_fields'
-         allocate (g0(nvpa, nmu))
-
 
          !----------------------------------------------------------------------
          !--------------- Guiding-center distribution function g ---------------
@@ -694,8 +703,16 @@ contains
          !
          !     (1 - Gamma0(b_k) = (2B/sqrt(pi)) int dvpa int dmu (1 - J_0(a_k)²) exp(v²)
          !----------------------------------------------------------------------
+         ! The sum over the species is done after the loop
+         allocate (contrib(kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, ia, nvpa, nmu) &
+         !$omp private(ikxkyz, it, iz, ikx, iky, is, wgt, tmp, g0) &
+         !$omp shared(contrib, spec, maxwell_vpa, maxwell_mu, maxwell_fac, aj0v)
+         allocate (g0(nvpa, nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
-            
+
             ! <denominator_fields> does not depend on flux tube index, so only compute for one flux tube index
             it = it_idx(kxkyz_lo, ikxkyz)
             if (it /= 1) cycle
@@ -712,10 +729,26 @@ contains
             ! with (1 - Gamma0(b_k) = (2B/sqrt(pi)) int dvpa int dmu (1 - J_0(a_k)²) exp(v²)
             wgt = spec(is)%z * spec(is)%z * spec(is)%dens_psi0 / spec(is)%temp
             call integrate_vmu(g0, iz, tmp)
-            denominator_fields(iky, ikx, iz) = denominator_fields(iky, ikx, iz) + tmp * wgt
-            
+            contrib(ikxkyz) = tmp * wgt
+
          end do
-         
+         !$omp end do
+         deallocate (g0)
+         !$omp end parallel
+
+         ! Add the contributions in the order of the (kx,ky,z,species) points, so that the sum over the species
+         ! does not depend on the number of threads (an OpenMP reduction would also need a private copy of the
+         ! whole field on the stack of every thread)
+         do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+            it = it_idx(kxkyz_lo, ikxkyz)
+            if (it /= 1) cycle
+            iky = iky_idx(kxkyz_lo, ikxkyz)
+            ikx = ikx_idx(kxkyz_lo, ikxkyz)
+            iz = iz_idx(kxkyz_lo, ikxkyz)
+            denominator_fields(iky, ikx, iz) = denominator_fields(iky, ikx, iz) + contrib(ikxkyz)
+         end do
+         deallocate (contrib)
+
          ! Sum the values on all processors and send them to <proc0>
          call sum_allreduce(denominator_fields)
          

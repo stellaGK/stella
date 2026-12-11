@@ -15,6 +15,7 @@ A detailed $\texttt{stella}$ manual will be released in the coming months, which
    * [Make](#make)
    * [CMake](#cmake)
 - [Running stella](#running-stella)
+   * [MPI processes and OpenMP threads](#mpi-processes-and-openmp-threads)
 - [Input files](#input-files)
 - [Verification of stella output](#verification-of-stella-output)
    * [Set-up the automatic tests](#set-up-the-automatic-tests)
@@ -37,12 +38,13 @@ On Ubuntu, the following commands download, compile and run $\texttt{stella}$:
 ```bash
 git clone https://github.com/stellaGK/stella.git
 cd stella
-sudo apt install gfortran make libfftw3-dev libnetcdf-dev libnetcdff-dev netcdf-bin openmpi-bin libopenmpi-dev libblas-dev liblapack-dev
+sudo apt install gfortran make libfftw3-dev libnetcdf-dev libnetcdff-dev netcdf-bin openmpi-bin libopenmpi-dev libblas-dev liblapack-dev liblapacke-dev cmake
 export STELLA_SYSTEM=gnu_ubuntu
 make -j 4
 mkdir -p ../stella_runs/first_run
 cp DOCUMENTATION/example_input_files/miller_linear_CBC.in ../stella_runs/first_run/
 cd ../stella_runs/first_run
+export OMP_NUM_THREADS=1
 mpirun -n 4 ../../stella/stella miller_linear_CBC.in
 ```
 
@@ -59,15 +61,16 @@ In order to compile and run $\texttt{stella}$, install the following:
 - The NetCDF Fortran library, to write the diagnostics.
 - FFTW3, to compute the discrete Fourier transforms.
 - BLAS and LAPACK, for the linear algebra routines.
+- CBLAS, LAPACKE and $\texttt{cmake}$, to compile the PLASMA library (in `EXTERNALS/plasma`), which $\texttt{stella}$ uses by default for the LU decompositions (see [Make](#make) to compile without it).
 - $\texttt{make}$ or $\texttt{cmake}$, to build the code.
 - Python 3, for the automatic tests and the post-processing.
 
-NetCDF, FFTW3 and LAPACK can be switched off at compile time (see [CMake](#cmake)), but nonlinear simulations need FFTW3 and the diagnostics need NetCDF, so in practice all of them are required.
+LAPACK is required. NetCDF and FFTW3 can be switched off at compile time (see [CMake](#cmake)), but nonlinear simulations need FFTW3 and the diagnostics need NetCDF, so in practice both are required.
 
 On Ubuntu:
 
 ```bash
-sudo apt install gfortran make libfftw3-dev libnetcdf-dev libnetcdff-dev netcdf-bin openmpi-bin libopenmpi-dev libblas-dev liblapack-dev
+sudo apt install gfortran make libfftw3-dev libnetcdf-dev libnetcdff-dev netcdf-bin openmpi-bin libopenmpi-dev libblas-dev liblapack-dev liblapacke-dev cmake
 ```
 
 On macOS (with [Homebrew](https://brew.sh)):
@@ -98,6 +101,10 @@ There are two ways to build $\texttt{stella}$: using plain $\texttt{make}$ or $\
    - `NETCDF_INC_DIR`: directory containing netcdf.inc
 3. Run `make`, or `make -j 4` to compile on 4 cores.
 
+By default $\texttt{stella}$ is compiled with OpenMP (`USE_OPENMP = on`) and with the PLASMA library (`USE_PLASMA = on`), which is compiled from the `EXTERNALS/plasma` submodule during the first build. Use `make USE_PLASMA=` (or `export USE_PLASMA=`) to compile without PLASMA, in which case LAPACK is used, and `make USE_OPENMP=` to compile without OpenMP.
+
+PLASMA does its own threading: it splits a matrix into tiles and runs the tiles as OpenMP tasks, each of which calls a single-threaded BLAS or LAPACK kernel. Link $\texttt{stella}$ and PLASMA against a sequential BLAS (e.g. the reference BLAS, a sequential OpenBLAS, or the sequential layer of MKL, `-lmkl_sequential`). A multithreaded BLAS would start threads of its own inside every PLASMA task, so that the cores are oversubscribed and the LU decompositions become much slower.
+
 On Ubuntu:
 
 ```bash
@@ -113,8 +120,11 @@ export FFTW_LIB_DIR=$(brew --prefix fftw)/lib/
 export FFTW_INC_DIR=$(brew --prefix)/include/
 export NETCDF_LIB_DIR="$(brew --prefix)/lib -L$(brew --prefix netcdf-fortran)/lib/"
 export NETCDF_INC_DIR=$(brew --prefix netcdf-fortran)/include/
+export USE_PLASMA=
 make -j 4
 ```
+
+On macOS $\texttt{stella}$ is compiled without PLASMA, as in the automatic tests on GitHub.
 
 Add the `export` lines to your `~/.bashrc` (or `~/.zshrc`) so that they are set in every new terminal. After changing the source code, `make` recompiles only what is needed; run `make depend` first when you add a new Fortran file or `use` statement. To clean the directory, the following commands exist:
 
@@ -160,7 +170,6 @@ cmake . -B COMPILATION/build_cmake \
 
 There are a few build options:
 
-- `STELLA_ENABLE_LAPACK`: Enable LAPACK (default: on)
 - `STELLA_ENABLE_FFT`: Enable FFTs (default: on)
 - `STELLA_ENABLE_NETCDF`: Enable NetCDF (default: on)
 - `STELLA_ENABLE_DOUBLE`: Promotes the precision of reals and complex numbers to double (default: on)
@@ -168,6 +177,7 @@ There are a few build options:
 - `STELLA_ENABLE_NAGLIB`: Use the NAG library (default: off)
 - `STELLA_ENABLE_POSIX`: Enable POSIX functions for command line functionality (default: off)
 - `STELLA_ENABLE_F200X`: Enable use of F2003/F2008 functionality (default: on)
+- `STELLA_ENABLE_PLASMA`: Use the [PLASMA](https://github.com/icl-utk-edu/plasma) linear algebra library for the dense and band LU routines (default: on). An installed PLASMA is used if CMake finds one (through `PLASMA_DIR`, `plasma_ROOT`, `CMAKE_PREFIX_PATH` or pkg-config), otherwise it is compiled from the `EXTERNALS/plasma` submodule, which needs the CBLAS and LAPACKE libraries. With Make, use `USE_PLASMA=` to build without PLASMA (and optionally `PLASMA_DIR`). When compiled in, PLASMA is always used, except inside OpenMP parallel regions, where LAPACK is called instead.
 
 You can turn these on or off with `-D<option name>=ON/OFF`. You can get a complete list of options by running the following in a build directory:
 
@@ -183,8 +193,13 @@ cmake -LH
 $\texttt{stella}$ reads one input file, and is run with MPI from the folder that contains it:
 
 ```bash
+export OMP_NUM_THREADS=1
 mpirun -n 4 /path/to/stella/stella input.in
 ```
+
+$\texttt{stella}$ is parallelised with MPI and, on top of that, with OpenMP threads. Always set `OMP_NUM_THREADS`, the number of threads of every MPI process: if it is not set, every MPI process may start one thread per core, which slows the simulation down enormously. With `OMP_NUM_THREADS=1`, $\texttt{stella}$ runs as a pure MPI code, with one MPI process per core. See [MPI processes and OpenMP threads](#mpi-processes-and-openmp-threads) for when threads help and how to start them.
+
+If the BLAS library that $\texttt{stella}$ is linked against is multithreaded, also set `OPENBLAS_NUM_THREADS=1` (OpenBLAS) or `MKL_NUM_THREADS=1` (MKL), so that it does not start threads inside the OpenMP threads of $\texttt{stella}$ and PLASMA.
 
 All output files start with the name of the input file:
 - `input.out.nc`: all diagnostics (fields, fluxes, moments, geometry, grids) in NetCDF format.
@@ -197,6 +212,43 @@ All output files start with the name of the input file:
 - `input.input`: the input file with all variables, including the default values that were not set.
 
 Good starting points for new simulations are the linear Cyclone Base Case example `DOCUMENTATION/example_input_files/miller_linear_CBC.in` and the default input file, which lists every input variable (see [Input files](#input-files)). The input files of the automatic tests in `AUTOMATIC_TESTS/numerical_tests/` show how to switch on other options, but they use very coarse grids and only a few time steps. Stellarator simulations need a $\texttt{VMEC}$ equilibrium (`vmec_filename`); the W7-X standard configuration and the NCSX equilibrium `wout_161s1.nc` are included in `DOCUMENTATION/VMEC_equilibria/`. The output can be plotted with the python package in `POST_PROCESSING/stellapy` (see its `README`) or read directly with `netCDF4` or `xarray` in python.
+
+
+### MPI processes and OpenMP threads
+
+$\texttt{stella}$ splits the points of the distribution function over the MPI processes: the velocity points $(v_\parallel, \mu, s)$ in some parts of a time step and the $(k_x, k_y, z)$ points in others. Every MPI process can in turn start OpenMP threads, which share the work of the loops over its own points (the streaming, mirror and drift terms, the velocity integrals of the field equations, the $E\times B$ nonlinearity and the collisions) and of the LU decomposition of the response matrix with PLASMA. The number of cores that a simulation uses is the number of MPI processes times the number of threads per process, so that, for example, the 128 cores of one socket can run $128\times1$, $64\times2$, $32\times4$ or $16\times8$ (processes $\times$ threads). The results are the same for any number of threads, to round-off.
+
+**Why use threads.** At the same number of cores, threads mainly save memory and start-up time:
+- Memory. Every MPI process keeps its own copy of the arrays that are not split over the processes, such as the fields, the geometry, the Bessel functions, the buffers of the Fourier transforms and the redistribution maps. Halving the number of processes halves the number of copies: on one socket of Pitagora the summed memory of $32\times4$ is about 5 times smaller than that of $128\times1$ for the linear runs, and 2 times smaller for the nonlinear ones. Simulations that run out of memory with one process per core, for example with the Landau (Fokker–Planck) collision operator or with a large response matrix, often fit with 4 or 8 threads per process.
+- Start-up. The response matrix is LU decomposed by PLASMA with the threads of the process that builds it, so the start-up of simulations with a large response matrix, such as electromagnetic stellarator simulations, is shorter with more threads.
+- Speed. With 2 to 4 threads per process a time step is usually as fast as with one process per core, or a few percent faster, since fewer processes need less communication; with the Landau collision operator it can be 30% faster. Threads also let a simulation use more cores than it has points to split over the processes.
+
+**When to use them.** These are starting points measured on Pitagora (AMD EPYC, 128 cores per socket); time a few steps of your own simulation with two or three layouts before a long run:
+- Linear simulations: 2 to 4 threads per process.
+- Nonlinear simulations: 1 or 2 threads per process for the fastest time step, or 4 when memory is short. With 8 threads per process the time step is usually slower.
+- Collisions with the Landau (Fokker–Planck) operator, and simulations with a large response matrix: 4 to 8 threads per process, which need much less memory and start faster.
+- Small simulations on a laptop, and the automatic tests: one thread (`OMP_NUM_THREADS=1`).
+
+**How to start them.** Give every process as many cores as it has threads, keep the threads of a process on neighbouring cores of one socket (NUMA domain), and keep the threaded linear algebra library from starting threads of its own:
+
+```bash
+export OMP_NUM_THREADS=4         # threads per MPI process
+export OMP_PLACES=cores          # one thread per core
+export OMP_PROC_BIND=close       # the threads of a process on neighbouring cores
+export OPENBLAS_NUM_THREADS=1    # no extra threads inside OpenBLAS (also MKL_NUM_THREADS=1 with MKL)
+mpirun -np 32 --map-by ppr:32:socket:PE=4 --bind-to core -x OMP_NUM_THREADS -x OMP_PLACES -x OMP_PROC_BIND -x OPENBLAS_NUM_THREADS /path/to/stella/stella input.in
+```
+
+With slurm, ask for the threads as cores per task and let `srun` bind them:
+
+```bash
+#SBATCH --ntasks-per-node=64     # MPI processes per node (two sockets of 128 cores)
+#SBATCH --cpus-per-task=4        # threads per MPI process
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OMP_PLACES=cores OMP_PROC_BIND=close OPENBLAS_NUM_THREADS=1
+srun --cpu-bind=cores /path/to/stella/stella input.in
+```
+
+Use the same number of processes on every socket, and choose a number of threads that divides the number of cores of a socket, so that no process has threads on two sockets. The processes of every NUMA domain share one copy of the LU factors of the response matrix (see `response_matrix_sharing` in the namelist `&parallelisation`); a process whose cores lie on two sockets keeps a copy of its own. $\texttt{stella}$ prints the number of MPI processes and threads per process to the screen at the start, and the timers that it prints at the end show which parts of the simulation take longest. $\texttt{stella}$ can be compiled without OpenMP with `make USE_OPENMP=` (see [Make](#make)).
 
 
 <br><br>
@@ -220,6 +272,10 @@ Changes to the input variables:
 - The options of the Fokker–Planck operator, now called the Landau operator (see the next item), have been renamed (November 2026). `&collisions_landau` (`&collisions_fokker_planck` before) holds the choices a user makes: `field_part_model` (was `fieldpart`; now `'hirshman-sigmar'` by default with implicit collisions, since without the field-particle part the collisions conserve neither momentum nor energy and zonal flows decay too fast) and `include_flr_terms` (was `cfac`), and the knobs that isolate the effect of a collision channel: `include_like_species_collisions`/`include_unlike_species_collisions` (were `intraspec`/`interspec`), `scale_nu_ii`, `scale_nu_ie`, `scale_nu_ee`, `scale_nu_ei` (were `iiknob`, `ieknob`, `eeknob`, `eiknob`) and `scale_flr_terms` (was `cfac` other than 0 or 1). The options that change the operator for tests of the operator itself moved to the new namelist `&collisions_landau_developers`, under clearer names: `include_mixed_derivative_terms` (was `nuxfac`), `exact_conservation`, the single switch to conserve momentum and energy to machine precision (it replaces `exact_conservation_tp`: stella chooses the algorithm from the $\mu$ grid; it needs `include_mixed_derivative_terms = .false.` and `conservative_wgts_vpa = .true.`), `testpart` → `include_test_particle_part`, `lmax`/`jmax` → `field_particle_lmax`/`field_particle_jmax`, `deflknob` → `include_pitch_angle_scattering`, `eideflknob`/`eiediffknob` → `spitzer_scale_pitch_angle_scattering_ei`/`spitzer_scale_energy_diffusion_ei`, `vpa_operator`/`mu_operator` → `include_vpa_derivatives`/`include_mu_derivatives`, `no_j1l1`, `no_j1l2`, `no_j0l2` → `include_j1_l1_term`, `include_j1_l2_term`, `include_j0_l2_term`, `eimassr_approx` → `mass_ratio_approximation_ei`, `density_conservation` → `conservative_test_particle_density`, `density_conservation_tp` → `field_particle_density_from_test_particle`, `i1fac`/`i2fac` → `spitzer_scale_epar`/`spitzer_scale_grad_t`, and `spitzer_problem`); stella prints a warning whenever one of them is changed. The old names, and `exact_conservation`, are still read from the old namelist `&collisions_fokker_planck` (not from `&collisions_landau`), with a note naming the new option; setting both the old and the new name stops stella. The explicit Fokker–Planck algorithm, which has only the test-particle part and only like-species collisions, is now a developer option (`use_explicit_algorithm = .true.`). `nvel_local` is ignored (it set up a grid that was never used), and `advfield_coll = .false.` has been removed. The input converter writes the new names.
 - The options of the hyper-dissipation (namelist `hyper_dissipation`) and of the Dougherty operator (namelist `collisions_dougherty`) have been renamed (November 2026): `d_hyper` → `d_perp`, `hyp_zed` → `include_zed_hyper_dissipation`, `hyp_vpa` → `include_vpa_hyper_dissipation`, `vpa_operator` → `include_vpa_operator` and `mu_operator` → `include_mu_operator`. The new option `include_perpendicular_hyper_dissipation = .false.` switches off the perpendicular hyper-dissipation, to use only the hyper-dissipation in $z$ or $v_\parallel$ (before, this needed `d_hyper = 0`). The old names are still read, with a note naming the new option; setting both the old and the new name stops stella. The input converter writes the new names.
 - The Fokker–Planck operator is now called the Landau operator (November 2026), since the Dougherty, Lorentz and Sugama operators are Fokker–Planck operators too: it is the linearised Landau operator of [von Boetticher et al. 2024](https://doi.org/10.1088/1361-6587/ad6c7c), with an exact test-particle part and a field-particle part from the expansion of Hirshman and Sigmar, truncated at `field_particle_lmax` and `field_particle_jmax`. `collision_model = 'fokker-planck'` → `'landau'`, `&collisions_fokker_planck` → `&collisions_landau` and `&collisions_fokker_planck_developers` → `&collisions_landau_developers`, and the switch of the field-particle part is now `field_part_model = 'hirshman-sigmar'` (the default with implicit collisions) or `'none'` (the test-particle operator alone), instead of `include_field_particle_part` (`fieldpart` before). The old names are still read, with a note, and setting both the old and the new namelist or option stops stella; the input converter writes the new names. The conservation options of `&collisions_landau_developers` implement these equations of the paper: `conservative_test_particle_density` the conservative discretisation of the test-particle part on the equally spaced grids (eqs. 55–56 and 60), `field_particle_density_from_test_particle` the density-restoring term $F^*_0\psi$ on the Gauss–Laguerre $\mu$ grid (eqs. 83–84), stella always removes the density moment of the energy-exchange ($l = 0$) terms with $F^*_0$ of eq. 84 (eq. 85; `exact_field_particle_density` (`density_conservation_field` before), which removed it again with $F_0$, only changed the results by round-off and is no longer used: it is ignored with a note), and `exact_conservation` the momentum- and energy-restoring terms computed from the test-particle operator (eqs. 89 and 93 on the equally spaced $\mu$ grid, eqs. 86 and 90 on the Gauss–Laguerre grid). The paper defines conservation at $k_\perp = 0$ (eq. 94): the finite-Larmor-radius terms (the classical diffusion and the Bessel functions) change the gyrocentre density, momentum and energy physically.
+- The magnetic drifts and the drive are now advanced implicitly by default in flux tubes (`drifts_implicit = .true.`, namelist `numerical_algorithms`), now that the phase-factor and centring bugs of the implicit drifts are fixed (December 2026). This removes their CFL limit, which makes linear simulations with kinetic electrons 4–7 times faster. In long runs of the benchmark cases, the implicit drifts give the same converged growth rates as the explicit drifts within 0.5% (linear CBC with adiabatic electrons, a KBM with $A_\parallel$, and the CBC with Landau collisions), and the same saturated ion heat flux within the burst-to-burst scatter (nonlinear CBC with adiabatic electrons: 2.13 ± 0.08 against 2.15 ± 0.10; with kinetic electrons: 11.3 ± 0.3 against 10.7 ± 0.4, averaged over the second half of runs to t = 1500 and 600). In full-flux-surface simulations the implicit drifts only use the first field line, so there the drifts stay explicit by default, and `drifts_implicit = .true.` is switched off with a warning. Set `drifts_implicit = .false.` to reproduce the results of earlier versions.
+- `flip_flop` (namelist `numerical_algorithms`) is now `.true.` by default with adiabatic electrons and `.false.` with kinetic electrons and in full-flux-surface simulations (December 2026). It was `.false.` for both, so simulations with adiabatic electrons that do not set it change; set `flip_flop = .false.` to reproduce older results. With kinetic electrons `flip_flop = .true.` can be unstable (see the bug fixes below) and gives a warning.
+- The length of a VMEC flux tube (namelist `geometry_vmec`) can now also be given as `npoloidal_turns`, the number of poloidal turns along the field line (one turn is $|q|$ toroidal turns), or `ntoroidal_turns`, the number of toroidal turns (one turn is `nfp` field periods), instead of `nfield_periods` (December 2026). All three are -1 by default, and stella stops unless exactly one of them is positive.
+- `zed_equal_arc` (namelist `z_grid`) is now `.true.` by default for the VMEC and GVEC geometries, so that the parallel coordinate $z$ is the normalised arc length and $\hat{b}\cdot\nabla z$ is constant along the field line, and stays `.false.` for the other geometries, where $z = \theta$ (December 2026). VMEC and GVEC simulations that do not set it change; set `zed_equal_arc = .false.` to reproduce older results, and to restart simulations of older versions (stella stops when a restarted simulation has another geometry than the simulation it continues).
 
 
 
@@ -348,6 +404,8 @@ The sections below list the contributions to $\texttt{stella}$ in more detail. I
 - The $\texttt{stella}$ code has been reorganized and cleaned up by H. Thienpondt and G. Acton in October 2025.
 - The shared-memory domains for the response matrix can now be parallelized over NUMA domains rather than over nodes. This is particularly useful on supercomputers with multiple sockets per node, where inter-socket communication can be relatively slow. To enable this feature, set `SPLIT_BY_NUMA = on` in the makefile and ensure that `--ntasks-per-socket` is specified in the sbatch script. This has been implemented by H. Thienpondt in December 2025.
 - The implicit Fokker–Planck collision operator has been parallelised over $(k_x, k_y, z, \text{tube})$ with its own data layout by G. Acton in May 2026, so that the memory of its band matrices per processor decreases with the number of processors.
+- The response matrix is now LU decomposed with PLASMA (or LAPACK) by every MPI process, which replaces the local and global parallel LU decompositions (`lu_option`) and the MPI shared-memory windows of the response matrix and of the radial variation. `SPLIT_BY_NUMA` has been removed with them, as have stella's own dense LU routines: LAPACK is now required (V. Seitz, October 2026).
+- The LU factors of the response matrix are again stored once per NUMA domain (socket) in an MPI shared-memory window, instead of once per MPI process: the first process of every NUMA domain builds and LU decomposes them with PLASMA (using its OpenMP threads), and the other processes of the domain only read them in the back substitution of every time step. The NUMA domain of a process is found from the cores it may run on, so this works with `mpirun` and `srun`, and the NUMA domains may have different numbers of processes; a process whose cores lie in more than one NUMA domain keeps its own copy. The input variable `response_matrix_sharing` of `&parallelisation` chooses `'numa'` (default), `'node'` or `'none'` (every process keeps its own copy). The results are the same as before to round-off; with one thread per process the linear simulations with a large response matrix are up to 32% faster (H. Thienpondt, November 2026).
 
 ### Diagnostics
 
@@ -367,6 +425,7 @@ The sections below list the contributions to $\texttt{stella}$ in more detail. I
 - Extended the `CMake` setup to make sure stella builds on newer compilers, since `ifort` has been deprecated (V. Seitz, October 2025).
 - With implicit drifts (`drifts_implicit = .true.`), the CFL time steps of the magnetic drifts and the drive are still printed, marked "(implicit)", and stella warns when `code_dt` is more than ten times the smallest of them: the implicit drifts are stable for any time step, but the drifts of the fastest particles are then no longer resolved in time and the growth rates can be inaccurate at large $k_y$. The warning that `drifts_implicit = .true.` with `rhostar > 0` is unstable was removed, since that instability was the phase-factor bug fixed above (H. Thienpondt, November 2026).
 - Six explicit time integrators have been added to `explicit_algorithm`: the strong-stability-preserving Shu–Osher schemes SSP(3,2) (`ssp32`), SSP(4,2) (`ssp42`), SSP(5,2) (`ssp52`), SSP(4,3) (`ssp43`), SSP(9,3) (`ssp93`), and the six-stage, fourth-order RK6-4 (`rk64`) of H. Doerk and F. Jenko, “Towards optimal explicit time-stepping schemes for the gyrokinetic equations”, Computer Physics Communications 185(7) (2014) 1938–1946, [doi:10.1016/j.cpc.2014.03.024](https://doi.org/10.1016/j.cpc.2014.03.024) (S. Stroteich, 2026).
+- A restarted simulation is checked against the simulation that it continues: stella stops if the z-grid, $|B|$ or $\hat{b}\cdot\nabla z$ in the netcdf file of that simulation differ from those of the restarted simulation, since the restart files only contain the distribution function, which would otherwise be continued on other $z$-points without any error (H. Thienpondt, December 2026).
 
 ### Bug fixes
 
@@ -392,7 +451,7 @@ The sections below list the contributions to $\texttt{stella}$ in more detail. I
 - October 2026: The $v_\parallel$ hyper-dissipation is now applied; it was calculated but never added to the gyrokinetic equation (H. Thienpondt).
 - October 2026: The explicit `rk3` time advance now uses the Shu–Osher SSPRK3 scheme. The previous scheme was only third order for linear terms; for the nonlinear term it was second order. Linear results do not change (H. Thienpondt).
 - October 2026: With `flip_flop = .true.`, $(\omega, \gamma)$ are now calculated over two time steps; before, they alternated between two wrong values every time step, which also prevented `autostop` (H. Thienpondt).
-- November 2026: `flip_flop = .false.` remains the default, and we have now investigated in detail why `flip_flop = .true.` should not be used. Alternating the order of the explicit and implicit parts of the operator splitting every time step should make the time advance second order accurate instead of first order, but with kinetic electrons `flip_flop = .true.` is unstable at time steps that `flip_flop = .false.` handles: the nearly time-centred implicit scheme flips the sign of the stiff electron components every time step, and reversing the order of the operator splitting every step makes the splitting errors add up. In nonlinear stellarator runs with kinetic electrons a grid-scale mode at the smallest $k_y$, at a maximum of $|B|$, burst the heat flux to up to 370 $Q_{gB}$ from the first time steps. The comments in `stella.f90` explain what is required to make the time advance second order (H. Thienpondt).
+- November 2026: `flip_flop = .false.` remains the default with kinetic electrons, and we have now investigated in detail why `flip_flop = .true.` should not be used with them. Alternating the order of the explicit and implicit parts of the operator splitting every time step should make the time advance second order accurate instead of first order, but with kinetic electrons `flip_flop = .true.` is unstable at time steps that `flip_flop = .false.` handles: the nearly time-centred implicit scheme flips the sign of the stiff electron components every time step, and reversing the order of the operator splitting every step makes the splitting errors add up. In nonlinear stellarator runs with kinetic electrons a grid-scale mode at the smallest $k_y$, at a maximum of $|B|$, burst the heat flux to up to 370 $Q_{gB}$ from the first time steps. The comments in `stella.f90` explain what is required to make the time advance second order (H. Thienpondt).
 - November 2026: Implicit Dougherty collisions are now advanced when the mirror term, the parallel streaming and the drifts are all explicit; before, the implicit part of the time step, which contains the implicit collisions, was skipped in such runs, so the collisions had no effect (H. Thienpondt).
 - November 2026: Fixed an uninitialised index in the implicit Dougherty operator with adiabatic electrons (`adiabatic_option = 'field-line-average-term'`) and without momentum conservation: the zonal response of the $\mu$ part used `dl_over_b(ia, iz)` with `ia` only set when `momentum_conservation = .true.`, which made debug builds stop and could give wrong zonal modes in such simulations (H. Thienpondt).
 - May 2026: Fixed the dependence of the implicit Fokker–Planck operator on the number of MPI processes (G. Acton). October 2026: Fixed the same dependence of the implicit Dougherty operator: the response matrix is only solved on the processor that owns `is = 1` for each `(kx, ky, z, tube)` point, but the other processors kept using the fields from before the solve; the solution is now collected from all processors (H. Thienpondt).
@@ -407,4 +466,5 @@ The sections below list the contributions to $\texttt{stella}$ in more detail. I
 - October 2026: Fixed the Fokker–Planck field-particle part without the electrostatic potential terms (`fieldpart = .true.` with `advfield_coll = .false.`): $\phi$ remained coupled to the field-particle terms in the response matrix while its right-hand side was never set, so the results depended on uninitialised memory and the simulations blew up; $\phi$ is now decoupled from the response matrix (H. Thienpondt).
 - November 2026: The Fokker–Planck and Dougherty collision modules were cleaned up without changing the results: about 330 lines of commented-out code and debug output, and arrays that were never used (`nus`, the `nvpa*nmu` identity matrix on the stack, a copy of $J_0$, a module copy of `deltajint`), were removed, the module now documents its algorithm, and the Dougherty zonal response matrices are freed at the end. stella now stops when `include_vpa_derivatives = .false.` is used with the implicit Fokker–Planck algorithm, where it had no effect, and when the electron–ion developer options or the Spitzer problem are used without the ions as species 1 and the electrons as species 2 (H. Thienpondt).
 - November 2026: With collisions, stella now stops when the reference collision frequency `vnew_ref` is negative (its default, which is only replaced when the species are read from profiles), since the collision frequencies were then negative. It warns when collision or dissipation options are silently ignored: namelists of a collision model that is not used or of hyper-dissipation when it is off, the collisions between different species with the Dougherty operator (use `ecoll_zeff = .true.` for the electron–ion collisions), `ecoll_zeff = .true.` with the Fokker–Planck operator, `exact_conservation_algorithm` without `exact_conservation`, and `scale_flr_terms` or `scale_mixed_derivative_terms` with these terms switched off. `collision_model` is accepted in any case and with an underscore, and `exact_conservation_algorithm` in any case and with a hyphen (H. Thienpondt).
+- November 2026: Writing the response matrix to a file (`mat_gen = .true.`) and reading it back (`mat_read = .true.`) did not work: the file was written as `mat/response_mat_<job>` but read from `mat/response_mat.<job>`, and for every $k_y$ with more than one chain of connected $k_x$ modes the matrices were written in a different order from the one in which they were read. The options are now called `save_response_matrix` and `load_response_matrix` (the old names are still read), and the file `mat/response_mat.<job>` holds a format tag, the sizes and the time step. A matrix is only read if it has the same format, sizes and time step, and if its LU factors solve the first and middle column of every field of every chain built for the simulation that reads it, so that a file written with another input is never used; otherwise a warning says why, and the matrix is built instead (H. Thienpondt).
 

@@ -34,6 +34,7 @@ module calculations_velocity_integrals
    public :: integrate_mu, integrate_species
    public :: integrate_species_ffs, integrate_vmu_ffs
    public :: integrate_species_ffs_rm
+   public :: get_thread_block, get_z_chunk_size
 
    private
 
@@ -366,13 +367,13 @@ contains
       complex, dimension(:, :, -nzgrid:, :), intent(out) :: total
 
       ! Local variables
-      integer :: ivmu, iv, it, iz, is, imu, ia
+      integer :: ivmu, iv, it, iz, is, imu, ia, iz_first, iz_last, iz_chunk, nz_chunk
       
       !-------------------------------------------------------------------------
       
       ! Initialize sum
       total = 0.
-      
+
       ! Number of field lines
       if (present(ia_in)) then
          ia = ia_in
@@ -380,23 +381,36 @@ contains
          ia = 1
       end if
 
-      ! Iterate over the i[vpa, mu, s] points
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-      
-         ! Obtain the [ivpa, imu, is] indices from [ivmus]
-         iv = iv_idx(vmu_lo, ivmu)
-         imu = imu_idx(vmu_lo, ivmu)
-         is = is_idx(vmu_lo, ivmu)
-         
-         ! Integrate over mu, vpa, species
-         do it = 1, ntubes
-            do iz = -nzgrid, nzgrid
-               total(:, :, iz, it) = total(:, :, iz, it) + &
-                  wgts_mu(ia, iz, imu) * wgts_vpa(iv) * g(:, :, iz, it, ivmu) * weights(is)
+      ! Iterate over the i[vpa, mu, s] points. Every thread adds all velocity points to its own block of z points
+      ! of <total>, in the same order as without threads, so that the sum does not depend on the number of threads
+      ! (an OpenMP reduction would need a private copy of <total> on the stack of every thread). The block is done
+      ! in chunks of <nz_chunk> z points, small enough for their part of <total> to stay in the cache while all
+      ! velocity points are added to it
+      nz_chunk = get_z_chunk_size(size(total, 1) * size(total, 2) * ntubes * storage_size(total) / 8)
+      !$omp parallel default(none) &
+      !$omp firstprivate(vmu_lo, ia, nzgrid, ntubes, nz_chunk) &
+      !$omp private(ivmu, iv, imu, is, it, iz, iz_first, iz_last, iz_chunk) &
+      !$omp shared(g, weights, wgts_mu, wgts_vpa, total)
+      call get_thread_block(-nzgrid, nzgrid, iz_first, iz_last)
+      do iz_chunk = iz_first, iz_last, nz_chunk
+         do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+
+            ! Obtain the [ivpa, imu, is] indices from [ivmus]
+            iv = iv_idx(vmu_lo, ivmu)
+            imu = imu_idx(vmu_lo, ivmu)
+            is = is_idx(vmu_lo, ivmu)
+
+            ! Integrate over mu, vpa, species
+            do it = 1, ntubes
+               do iz = iz_chunk, min(iz_chunk + nz_chunk - 1, iz_last)
+                  total(:, :, iz, it) = total(:, :, iz, it) + &
+                     wgts_mu(ia, iz, imu) * wgts_vpa(iv) * g(:, :, iz, it, ivmu) * weights(is)
+               end do
             end do
+
          end do
-         
       end do
+      !$omp end parallel
 
       ! Each processor has a few [ivmu] points, so sum all calculations
       call sum_allreduce(total)
@@ -772,4 +786,52 @@ contains
 
    end subroutine integrate_vmu_ffs
    
+
+   !****************************************************************************
+   !                The block of points of this OpenMP thread
+   !****************************************************************************
+   ! Splits the points <first> to <last> into contiguous blocks of nearly equal size, one per thread of the
+   ! current parallel region, and returns the block <lo> to <hi> of this thread (all points without OpenMP, or
+   ! outside a parallel region). A block is empty (hi < lo) if there are more threads than points.
+   subroutine get_thread_block(first, last, lo, hi)
+
+      !$ use omp_lib, only: omp_get_thread_num, omp_get_num_threads
+
+      implicit none
+
+      integer, intent(in) :: first, last
+      integer, intent(out) :: lo, hi
+      integer :: ithread, nthreads, npoints
+
+      !-------------------------------------------------------------------------
+
+      ithread = 0
+      nthreads = 1
+      !$ ithread = omp_get_thread_num()
+      !$ nthreads = omp_get_num_threads()
+      npoints = last - first + 1
+      lo = first + (ithread * npoints) / nthreads
+      hi = first + ((ithread + 1) * npoints) / nthreads - 1
+
+   end subroutine get_thread_block
+
+   !****************************************************************************
+   !            The number of z points in a chunk of a sum over (vpa, mu, s)
+   !****************************************************************************
+   ! The number of z points whose part of an array (<bytes_per_z> bytes per z point) fits in <chunk_bytes>, so
+   ! that a sum over the velocity points of this array can be done one chunk of z at a time with the chunk in the
+   ! (level 2) cache, instead of reading and writing the whole array from memory for every velocity point.
+   integer function get_z_chunk_size(bytes_per_z)
+
+      implicit none
+
+      integer, intent(in) :: bytes_per_z
+      integer, parameter :: chunk_bytes = 262144
+
+      !-------------------------------------------------------------------------
+
+      get_z_chunk_size = max(1, chunk_bytes / max(1, bytes_per_z))
+
+   end function get_z_chunk_size
+
 end module calculations_velocity_integrals

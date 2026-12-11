@@ -231,7 +231,8 @@ contains
    subroutine calculate_vmec_geometry(&
       ! Input parameters
       vmec_filename, nalpha, alpha0, nzgrid, zeta_center, rectangular_cross_section, & 
-      number_of_field_periods_inputfile, s_inputfile, vmec_surface_option, verbose, & 
+      number_of_field_periods_inputfile, number_of_poloidal_turns_inputfile, number_of_toroidal_turns_inputfile, &
+      s_inputfile, vmec_surface_option, verbose, & 
       ! Output parameters
       s, safety_factor_q, shat, L_reference, B_reference, nfp_out, & 
       sign_toroidal_flux, alpha, zeta, bmag, b_dot_gradzeta, grad_alpha_grad_alpha, &
@@ -243,6 +244,7 @@ contains
       b_dot_gradzeta_RR, ierr)
 
       use mp, only: mp_abort
+      use debug_flags, only: print_extra_info_to_terminal
 
       implicit none
  
@@ -258,8 +260,10 @@ contains
       ! for the computation. This parameter should lie in the interval [0,1].
       ! If <verbose> is .true. in the vmec_parameters namelist, lots of diagnostic information is printed.
       ! 
-      ! The extent of the toroidal domain in zeta is 2*pi*<number_of_field_periods_inputfile>/<nfp>,
-      ! where <number_of_field_periods_inputfile> > 0 is checked in namelist_geometry.f90.
+      ! The extent of the toroidal domain in zeta is 2*pi*<number_of_field_periods>/<nfp>. The length of the
+      ! field line is given by one of <number_of_field_periods_inputfile>, <number_of_poloidal_turns_inputfile>
+      ! or <number_of_toroidal_turns_inputfile>; namelist_geometry.f90 checks that exactly one of them is > 0
+      ! (the others are -1). On exit, <number_of_field_periods_inputfile> holds <number_of_field_periods>.
       ! 
       ! If <vmec_surface_option> = 0, the magnetic surface specified by <s_inputfile> will 
       ! be used, by interpolating between the surfaces available in the vmec file.
@@ -271,7 +275,8 @@ contains
       logical, intent(in) :: rectangular_cross_section, verbose 
       integer, intent(in) :: nalpha, nzgrid, vmec_surface_option
       real, intent(in) :: alpha0, zeta_center, s_inputfile 
-      real, intent(in) :: number_of_field_periods_inputfile 
+      real, intent(in out) :: number_of_field_periods_inputfile 
+      real, intent(in) :: number_of_poloidal_turns_inputfile, number_of_toroidal_turns_inputfile
       character(*), intent(in) :: vmec_filename
 
       !*************************************************************************
@@ -387,9 +392,6 @@ contains
       ! Do some sanity checking to ensure the VMEC arrays have some expected properties
       call sanity_checks_vmec()
 
-      ! Length of the simulated field line 
-      number_of_field_periods = number_of_field_periods_inputfile
-
       ! Silly step because <nfp_out> is a real, and <nfp> is an integer
       nfp_out = nfp 
 
@@ -413,6 +415,22 @@ contains
  
       ! Evaluate several radial-profile functions at the flux surface we ended up choosing
       call calculate_quantities_on_fluxsurface(s, iota, safety_factor_q, shat) 
+
+      ! Length of the simulated field line, in field periods of the device. One toroidal turn
+      ! is <nfp> field periods, and one poloidal turn along the field line takes |q| toroidal turns
+      if (number_of_field_periods_inputfile > 0) then
+         number_of_field_periods = number_of_field_periods_inputfile
+      else
+         if (number_of_toroidal_turns_inputfile > 0) then
+            number_of_field_periods = number_of_toroidal_turns_inputfile * nfp
+         else
+            number_of_field_periods = number_of_poloidal_turns_inputfile * nfp * abs(safety_factor_q)
+         end if
+         if (verbose .and. print_extra_info_to_terminal) then
+            write (*, '(A52, F12.6)') "      Number of field periods of the flux tube: ", number_of_field_periods
+         end if
+      end if
+      number_of_field_periods_inputfile = number_of_field_periods
 
       ! Set up the <alpha> and <zeta> coordinate grids, where <zeta> covers <number_of_field_periods>
       alpha = [(alpha0 + ((j - 1) * 2 * pi) / nalpha, j=1, nalpha)]

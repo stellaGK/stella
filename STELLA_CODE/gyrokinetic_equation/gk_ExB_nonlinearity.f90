@@ -30,7 +30,7 @@ contains
       use constants, only: pi, zi
 
       ! Parallelisation
-      use job_manage, only: time_message
+      use timers, only: region_start, region_end
       use mp, only: proc0, min_allreduce
       use mp, only: scope, allprocs, subprocs
       use parallelisation_layouts, only: vmu_lo, imu_idx, is_idx, iv_idx
@@ -78,7 +78,6 @@ contains
       use geometry, only: exb_nonlin_fac, exb_nonlin_fac_p, gfac
       
       ! TImers
-      use timers, only: time_gke
 
       implicit none
 
@@ -96,22 +95,24 @@ contains
       complex, dimension(:, :, :), allocatable :: phase_ntft
       real, dimension(:, :), allocatable :: g0xy, g1xy, bracket
       complex, dimension(:, :), allocatable :: tmp
-      integer :: ivmu, iz, it, imu, is
+      integer :: ivmu, iz, it
       real :: zero, cfl_dt
       logical :: yfirst
 
       ! d<chi>/dx and d<chi>/dy in (y,x) space per (mu, species) point <imus> on this processor, see below
       logical :: chi_by_mu
-      integer :: imus, nmus, iv
+      integer :: imus, nmus, imu, is, iv
       integer, dimension(:), allocatable :: imus_of_ivmu, ivmu_of_imus
       integer, dimension(:, :), allocatable :: imus_index
       real, dimension(:, :, :, :, :), allocatable :: chix, chiy, chix_apar, chiy_apar
+      real, dimension(:, :, :), allocatable :: cfl_chix, cfl_chiy
+      logical :: chi_scaled
       complex, dimension(:, :), allocatable :: dchidx, dchidy, dchidx_apar, dchidy_apar
 
       !-------------------------------------------------------------------------
 
       ! Start timer
-      if (proc0) call time_message(.false., time_gke(:, 7), ' ExB nonlinear advance')
+      call region_start('exb_nonlinearity')
       if (debug) write (*, *) 'time_advance::solve_gke::advance_ExB_nonlinearity::get_dgdy'
 
       ! Avoid dividing by zero in cfl_dt terms below
@@ -138,13 +139,12 @@ contains
       allocate (prefac_z(naky, nx))
       allocate (tmp(size(gout, 1), size(gout, 2)))
 
-      ! Here naky_all = 2*naky-1
-      if (yfirst) then
-         allocate (g0k_swap(naky_all, ikx_max))
-         allocate (g0kxy(ny, ikx_max))
-      else
-         allocate (g0xky(naky, nx))
-      end if
+      ! Work arrays of <forward_transform>, here naky_all = 2*naky-1. Both sets are allocated, so that
+      ! they can always be passed to <forward_transform>, which gets the private copies of the threads
+      ! as arguments (through host association it would see the shared originals)
+      allocate (g0k_swap(naky_all, ikx_max))
+      allocate (g0kxy(ny, ikx_max))
+      allocate (g0xky(naky, nx))
 
       ! Compute phase factor needed when running with equilibrium flow shear
       prefac = 1.0
@@ -199,6 +199,10 @@ contains
          end do
          allocate (chix(ny, nx, -nzgrid:nzgrid, ntubes, max(nmus, 1)))
          allocate (chiy(ny, nx, -nzgrid:nzgrid, ntubes, max(nmus, 1)))
+         ! Without A_par, d<chi>/dx and d<chi>/dy do not depend on vpa, so they are multiplied by <exb_nonlin_fac>
+         ! and their CFL time steps are calculated here once per (mu, species), instead of for every vpa
+         chi_scaled = .not. include_apar
+         allocate (cfl_chix(-nzgrid:nzgrid, ntubes, max(nmus, 1)), cfl_chiy(-nzgrid:nzgrid, ntubes, max(nmus, 1)))
          if (include_apar) then
             allocate (chix_apar(ny, nx, -nzgrid:nzgrid, ntubes, max(nmus, 1)))
             allocate (chiy_apar(ny, nx, -nzgrid:nzgrid, ntubes, max(nmus, 1)))
@@ -207,14 +211,26 @@ contains
          end if
          allocate (dchidx(naky, nakx), dchidy(naky, nakx), dchidx_apar(naky, nakx), dchidy_apar(naky, nakx))
 
+         !$omp parallel default(none) &
+         !$omp firstprivate(nmus, ntubes, nzgrid, nakx, shift_state) &
+         !$omp private(imus, it, iz, ivmu, prefac_z, apar_kykx, bpar_kykx, g0k, g0k_swap, g0kxy, g0xky, &
+         !$omp         dchidx, dchidy, dchidx_apar, dchidy_apar) &
+         !$omp shared(ivmu_of_imus, chix, chiy, chix_apar, chiy_apar, phi, apar, bpar, include_apar, include_bpar, &
+         !$omp        non_twisting, phase_ntft, prefac, dkx_over_ky, suppress_zonal_interaction, prp_shear_enabled, &
+         !$omp        hammett_flow_shear, g_exb, g_exbfac, yfirst, chi_scaled, cfl_chix, cfl_chiy, exb_nonlin_fac, aky, naky, &
+         !$omp        akx, ikx_max, zero)
+         !$omp do collapse(3)
          do imus = 1, nmus
             do it = 1, ntubes
                do iz = -nzgrid, nzgrid
                   ivmu = ivmu_of_imus(imus)
-                  if (non_twisting) then
-                     prefac_z = prefac * phase_ntft(:, :, iz)
-                  else
-                     prefac_z = prefac
+                  ! The phase factor is only used by the x-first transforms
+                  if (.not. yfirst) then
+                     if (non_twisting) then
+                        prefac_z = prefac * phase_ntft(:, :, iz)
+                     else
+                        prefac_z = prefac
+                     end if
                   end if
                   apar_kykx = 0.
                   bpar_kykx = 0.
@@ -222,29 +238,44 @@ contains
                   if (include_bpar) bpar_kykx = bpar(:, :, iz, it)
                   call get_dchi_vpa_parts(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, &
                                           dchidx, dchidy, dchidx_apar, dchidy_apar)
-                  call transform_dchidx(dchidx, dchidy, iz, chix(:, :, iz, it, imus))
-                  call forward_transform(dchidy, chiy(:, :, iz, it, imus))
+                  call transform_dchidx(dchidx, dchidy, iz, chix(:, :, iz, it, imus), prefac_z, g0k, g0k_swap, g0kxy, g0xky)
+                  call forward_transform(dchidy, chiy(:, :, iz, it, imus), prefac_z, g0k_swap, g0kxy, g0xky)
                   if (include_apar) then
-                     call transform_dchidx(dchidx_apar, dchidy_apar, iz, chix_apar(:, :, iz, it, imus))
-                     call forward_transform(dchidy_apar, chiy_apar(:, :, iz, it, imus))
+                     call transform_dchidx(dchidx_apar, dchidy_apar, iz, chix_apar(:, :, iz, it, imus), prefac_z, g0k, g0k_swap, &
+                                          g0kxy, g0xky)
+                     call forward_transform(dchidy_apar, chiy_apar(:, :, iz, it, imus), prefac_z, g0k_swap, g0kxy, g0xky)
+                  end if
+                  if (chi_scaled) then
+                     chix(:, :, iz, it, imus) = chix(:, :, iz, it, imus) * exb_nonlin_fac
+                     chiy(:, :, iz, it, imus) = chiy(:, :, iz, it, imus) * exb_nonlin_fac
+                     cfl_chix(iz, it, imus) = 2.*pi / max(maxval(abs(chix(:, :, iz, it, imus))) * aky(naky), zero)
+                     cfl_chiy(iz, it, imus) = 2.*pi / max(maxval(abs(chiy(:, :, iz, it, imus))) * akx(ikx_max), zero)
                   end if
                end do
             end do
          end do
+         !$omp end do
+         !$omp end parallel
       end if
 
       ! Iterate over velocity space
+      !$omp parallel default(none) &
+      !$omp firstprivate(vmu_lo, shift_state, exb_nonlin_fac, naky,nakx, ny ,rho_clamped, exb_nonlin_fac_p, ikx_max, code_dt, tmp) &
+      !$omp reduction(min: cfl_dt_ExB) &
+      !$omp private(g0k, g0xy, g0a, g1xy, bracket, g0xky, g0k_swap, g0kxy, apar_kykx, bpar_kykx, prefac_z, imus, iv) &
+      !$omp shared(chi_by_mu, chi_scaled, cfl_chix, cfl_chiy, imus_of_ivmu, chix, chiy, chix_apar, chiy_apar, vpa, g, gout, include_apar,phi_gyro, include_bpar, gfac, apar, phi, bpar, aky, ntubes, full_flux_surface, suppress_zonal_interaction,radial_variation, prp_shear_enabled, hammett_flow_shear, g_exb, g_exbfac, prefac, yfirst, akx, fphi, phi_corr_GA, phi_corr_qn, zero, nzgrid, non_twisting, phase_ntft, dkx_over_ky, delta_kx)
+      !$omp do collapse(3)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         imu = imu_idx(vmu_lo, ivmu)
-         is = is_idx(vmu_lo, ivmu)
          do it = 1, ntubes
             do iz = -nzgrid, nzgrid
 
-               ! Phase factor in (ky, x) space: flow shear and/or the non-twisting flux tube
-               if (non_twisting) then
-                  prefac_z = prefac * phase_ntft(:, :, iz)
-               else
-                  prefac_z = prefac
+               ! Phase factor in (ky, x) space: flow shear and/or the non-twisting flux tube (only used by the x-first transforms)
+               if (.not. yfirst) then
+                  if (non_twisting) then
+                     prefac_z = prefac * phase_ntft(:, :, iz)
+                  else
+                     prefac_z = prefac
+                  end if
                end if
             
                ! Get the fields (to avoid indexing arrays which aren't allocated)
@@ -255,62 +286,69 @@ contains
                call get_dgdy(g(:, :, iz, it, ivmu), g0k)
                
                ! Take the FFT to get dg/dy in (y,x) space
-               call forward_transform(g0k, g0xy)
+               call forward_transform(g0k, g0xy, prefac_z, g0k_swap, g0kxy, g0xky)
                
                ! d<chi>/dx in (y,x) space: from the transforms per (mu, species) above, or transformed here
-               if (chi_by_mu) then
-                  imus = imus_of_ivmu(ivmu)
-                  g1xy = chix(:, :, iz, it, imus)
-                  if (include_apar) then
-                     iv = iv_idx(vmu_lo, ivmu)
-                     g1xy = g1xy + vpa(iv) * chix_apar(:, :, iz, it, imus)
-                  end if
+               if (chi_by_mu) imus = imus_of_ivmu(ivmu)
+               if (chi_by_mu .and. chi_scaled) then
+                  ! Compute the contribution to the Poisson bracket from dg/dy*d<chi>/dx, with d<chi>/dx already
+                  ! multiplied by <exb_nonlin_fac>, and its CFL time step
+                  bracket = g0xy * chix(:, :, iz, it, imus)
+                  cfl_dt_ExB = min(cfl_dt_ExB, cfl_chix(iz, it, imus))
                else
-                  ! Compute i*kx*<chi>
-                  if (full_flux_surface) then
-                     call get_dgdx(phi_gyro(:, :, iz, it, ivmu), g0k)
+                  if (chi_by_mu) then
+                     g1xy = chix(:, :, iz, it, imus)
+                     if (include_apar) then
+                        iv = iv_idx(vmu_lo, ivmu)
+                        g1xy = g1xy + vpa(iv) * chix_apar(:, :, iz, it, imus)
+                     end if
                   else
-                     call get_dchidx(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
-                  end if
+                     ! Compute i*kx*<chi>
+                     if (full_flux_surface) then
+                        call get_dgdx(phi_gyro(:, :, iz, it, ivmu), g0k)
+                     else
+                        call get_dchidx(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
+                     end if
 
-                  ! Non-twisting flux tube: add i ΔKx <chi> = (ΔKx/ky) i ky <chi>
-                  if (non_twisting) then
-                     call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
-                     g0k = g0k + spread(dkx_over_ky(:, iz), 2, nakx) * g0a
+                     ! Non-twisting flux tube: add i ΔKx <chi> = (ΔKx/ky) i ky <chi>
+                     if (non_twisting) then
+                        call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
+                        g0k = g0k + spread(dkx_over_ky(:, iz), 2, nakx) * g0a
+                     end if
+               
+                     ! Zero out the zonal contribution to d<chi>/dx if requested
+                     if (suppress_zonal_interaction) then
+                        g0k(1,:) = 0.0
+                     end if
+               
+                     ! If running with equilibrium flow shear, make adjustment to
+                     ! The term multiplying dg/dy
+                     if (prp_shear_enabled .and. hammett_flow_shear) then
+                        call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
+                        g0k = g0k - g_exb * g_exbfac * spread(shift_state, 2, nakx) * g0a
+                     end if
+               
+                     ! Take the FFT to get d<chi>/dx in (y,x) space
+                     call forward_transform(g0k, g1xy, prefac_z, g0k_swap, g0kxy, g0xky)
                   end if
                
-                  ! Zero out the zonal contribution to d<chi>/dx if requested
-                  if (suppress_zonal_interaction) then
-                     g0k(1,:) = 0.0
-                  end if
+                  ! Multiply by the geometric factor appearing in the Poisson bracket;
+                  ! i.e., (dx/dpsi*dy/dalpha)*0.5
+                  g1xy = g1xy * exb_nonlin_fac
                
-                  ! If running with equilibrium flow shear, make adjustment to
-                  ! The term multiplying dg/dy
-                  if (prp_shear_enabled .and. hammett_flow_shear) then
-                     call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0a)
-                     g0k = g0k - g_exb * g_exbfac * spread(shift_state, 2, nakx) * g0a
-                  end if
-               
-                  ! Take the FFT to get d<chi>/dx in (y,x) space
-                  call forward_transform(g0k, g1xy)
+                  ! Compute the contribution to the Poisson bracket from dg/dy*d<chi>/dx
+                  bracket = g0xy * g1xy
+
+                  ! Estimate the CFL dt due to the above contribution
+                  cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * aky(naky), zero))
                end if
-               
-               ! Multiply by the geometric factor appearing in the Poisson bracket;
-               ! i.e., (dx/dpsi*dy/dalpha)*0.5
-               g1xy = g1xy * exb_nonlin_fac
-               
-               ! Compute the contribution to the Poisson bracket from dg/dy*d<chi>/dx
-               bracket = g0xy * g1xy
-
-               ! Estimate the CFL dt due to the above contribution
-               cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * aky(naky), zero))
 
                if (radial_variation) then
                   bracket = bracket + gfac * g0xy * g1xy * exb_nonlin_fac_p * spread(rho_clamped, 1, ny)
                   call gyro_average(phi_corr_QN(:, :, iz, it), iz, ivmu, g0a)
                   g0a = fphi * (g0a + phi_corr_GA(:, :, iz, it, ivmu))
                   call get_dgdx(g0a, g0k)
-                  call forward_transform(g0k, g1xy)
+                  call forward_transform(g0k, g1xy, prefac_z, g0k_swap, g0kxy, g0xky)
                   g1xy = g1xy * exb_nonlin_fac
                   bracket = bracket + g0xy * g1xy
                   ! Estimate the CFL dt due to the above contribution
@@ -333,40 +371,46 @@ contains
                end if
                
                ! Take the FFT to get dg/dx in (y,x) space
-               call forward_transform(g0k, g0xy)
+               call forward_transform(g0k, g0xy, prefac_z, g0k_swap, g0kxy, g0xky)
                
                ! d<chi>/dy in (y,x) space: from the transforms per (mu, species) above, or transformed here
-               if (chi_by_mu) then
-                  g1xy = chiy(:, :, iz, it, imus)
-                  if (include_apar) g1xy = g1xy + vpa(iv) * chiy_apar(:, :, iz, it, imus)
+               if (chi_by_mu .and. chi_scaled) then
+                  ! Compute the contribution to the Poisson bracket from dg/dx*d<chi>/dy, as above
+                  bracket = bracket - g0xy * chiy(:, :, iz, it, imus)
+                  cfl_dt_ExB = min(cfl_dt_ExB, cfl_chiy(iz, it, imus))
                else
-                  ! Compute d<chi>/dy in k-space
-                  if (full_flux_surface) then
-                     call get_dgdy(phi_gyro(:, :, iz, it, ivmu), g0k)
+                  if (chi_by_mu) then
+                     g1xy = chiy(:, :, iz, it, imus)
+                     if (include_apar) g1xy = g1xy + vpa(iv) * chiy_apar(:, :, iz, it, imus)
                   else
-                     call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
+                     ! Compute d<chi>/dy in k-space
+                     if (full_flux_surface) then
+                        call get_dgdy(phi_gyro(:, :, iz, it, ivmu), g0k)
+                     else
+                        call get_dchidy(iz, ivmu, phi(:, :, iz, it), apar_kykx, bpar_kykx, g0k)
+                     end if
+               
+                     ! Take the FFT to get d<chi>/dy in (y,x) space
+                     call forward_transform(g0k, g1xy, prefac_z, g0k_swap, g0kxy, g0xky)
                   end if
                
-                  ! Take the FFT to get d<chi>/dy in (y,x) space
-                  call forward_transform(g0k, g1xy)
-               end if
+                  ! Multiply by the geometric factor appearing in the Poisson bracket;
+                  ! i.e., (dx/dpsi*dy/dalpha)*0.5
+                  g1xy = g1xy * exb_nonlin_fac
                
-               ! Multiply by the geometric factor appearing in the Poisson bracket;
-               ! i.e., (dx/dpsi*dy/dalpha)*0.5
-               g1xy = g1xy * exb_nonlin_fac
-               
-               ! Compute the contribution to the Poisson bracket from dg/dy*d<chi>/dx
-               bracket = bracket - g0xy * g1xy
+                  ! Compute the contribution to the Poisson bracket from dg/dy*d<chi>/dx
+                  bracket = bracket - g0xy * g1xy
 
-               ! Estimate the CFL dt due to the above contribution
-               cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * akx(ikx_max), zero))
+                  ! Estimate the CFL dt due to the above contribution
+                  cfl_dt_ExB = min(cfl_dt_ExB, 2.*pi / max(maxval(abs(g1xy)) * akx(ikx_max), zero))
+               end if
 
                if (radial_variation) then
                   bracket = bracket - gfac * g0xy * g1xy * exb_nonlin_fac_p * spread(rho_clamped, 1, ny)
                   call gyro_average(phi_corr_QN(:, :, iz, it), iz, ivmu, g0a)
                   g0a = fphi * (g0a + phi_corr_GA(:, :, iz, it, ivmu))
                   call get_dgdy(g0a, g0k)
-                  call forward_transform(g0k, g1xy)
+                  call forward_transform(g0k, g1xy, prefac_z, g0k_swap, g0kxy, g0xky)
                   g1xy = g1xy * exb_nonlin_fac
                   bracket = bracket - g0xy * g1xy
                   ! Estimate the CFL dt due to the above contribution
@@ -391,6 +435,8 @@ contains
             end do
          end do
       end do
+      !$omp end do
+      !$omp end parallel
 
       ! Convert back from h to g = <f> (only needed for EM sims)
       if (include_apar .or. include_bpar) call g_to_h(g, phi, bpar, -fphi)
@@ -401,7 +447,7 @@ contains
       if (allocated(g0k_swap)) deallocate (g0k_swap)
       if (allocated(g0xky)) deallocate (g0xky)
       if (allocated(g0kxy)) deallocate (g0kxy)
-      if (chi_by_mu) deallocate (imus_index, imus_of_ivmu, ivmu_of_imus, chix, chiy, chix_apar, chiy_apar, &
+      if (chi_by_mu) deallocate (imus_index, imus_of_ivmu, ivmu_of_imus, chix, chiy, chix_apar, chiy_apar, cfl_chix, cfl_chiy, &
                                  dchidx, dchidy, dchidx_apar, dchidy_apar)
 
       if (runtype_option_switch == runtype_multibox) call scope(allprocs)
@@ -448,33 +494,37 @@ contains
          restart_time_step = .true.
       end if
 
-      if (proc0) call time_message(.false., time_gke(:, 7), ' ExB nonlinear advance')
+      call region_end('exb_nonlinearity')
 
    contains
 
       !-------------------------------------------------------------------------
       ! d<chi>/dx (or one of its parts) <dx> in (y,x) space, with the same corrections as in the loop over the
-      ! vmu points: the non-twisting flux tube, the zonal modes and the flow shear (from d<chi>/dy, <dy>)
-      subroutine transform_dchidx(dx, dy, iz, gx)
+      ! vmu points: the non-twisting flux tube, the zonal modes and the flow shear (from d<chi>/dy, <dy>).
+      ! Everything that is private in the OpenMP loop is passed as an argument (<iz>, the phase factor and the
+      ! work arrays), since host association would give the shared originals instead of the private copies
+      subroutine transform_dchidx(dx, dy, iz, gx, phase, gk, gk_swap, gkxy, gxky)
 
          implicit none
 
          complex, dimension(:, :), intent(in) :: dx, dy
          integer, intent(in) :: iz
          real, dimension(:, :), intent(out) :: gx
+         complex, dimension(:, :), intent(in) :: phase
+         complex, dimension(:, :), intent(out) :: gk, gk_swap, gkxy, gxky
 
          !----------------------------------------------------------------------
 
-         g0k = dx
-         if (non_twisting) g0k = g0k + spread(dkx_over_ky(:, iz), 2, nakx) * dy
-         if (suppress_zonal_interaction) g0k(1, :) = 0.0
-         if (prp_shear_enabled .and. hammett_flow_shear) g0k = g0k - g_exb * g_exbfac * spread(shift_state, 2, nakx) * dy
-         call forward_transform(g0k, gx)
+         gk = dx
+         if (non_twisting) gk = gk + spread(dkx_over_ky(:, iz), 2, nakx) * dy
+         if (suppress_zonal_interaction) gk(1, :) = 0.0
+         if (prp_shear_enabled .and. hammett_flow_shear) gk = gk - g_exb * g_exbfac * spread(shift_state, 2, nakx) * dy
+         call forward_transform(gk, gx, phase, gk_swap, gkxy, gxky)
 
       end subroutine transform_dchidx
 
       !-------------------------------------------------------------------------
-      subroutine forward_transform(gk, gx)
+      subroutine forward_transform(gk, gx, phase, gk_swap, gkxy, gxky)
 
          use calculations_transforms, only: transform_ky2y, transform_kx2x
          use calculations_transforms, only: transform_ky2y_xfirst, transform_kx2x_xfirst
@@ -484,9 +534,15 @@ contains
          ! Arguments
          complex, dimension(:, :), intent(in) :: gk
          real, dimension(:, :), intent(out) :: gx
+         ! Phase factor in (ky, x) space and work arrays of this thread: they are private in the
+         ! OpenMP loop, so they are passed explicitly instead of through host association, and the
+         ! transforms of different threads can run at the same time (the work arrays of the FFTs in
+         ! calculations_transforms are threadprivate)
+         complex, dimension(:, :), intent(in) :: phase
+         complex, dimension(:, :), intent(out) :: gk_swap, gkxy, gxky
 
          !----------------------------------------------------------------------
-
+         
          ! Fourier transform g(kx,ky) to g(kx,y) and then to g(x,y)
          if (yfirst) then
                ! We have i*ky*g(kx,ky) for ky >= 0 and all kx.
@@ -501,17 +557,16 @@ contains
                ! on stella (kx,ky) grid, then conjugate and flip sign of (kx,ky)
                ! NB: J0(kx,ky) = J0(-kx,-ky)
                ! TODO DSO: coordinate change for shearing
-               call swap_kxky(gk, g0k_swap)
-               call transform_ky2y(g0k_swap, g0kxy)
-               call transform_kx2x(g0kxy, gx)
+               call swap_kxky(gk, gk_swap)
+               call transform_ky2y(gk_swap, gkxy)
+               call transform_kx2x(gkxy, gx)
                
          ! Fourier transform g(kx,ky) to g(x,ky) and then to g(x,y)
          else
-               call transform_kx2x_xfirst(gk, g0xky)
-               g0xky = g0xky * prefac_z
-               call transform_ky2y_xfirst(g0xky, gx)
+               call transform_kx2x_xfirst(gk, gxky)
+               gxky = gxky * phase
+               call transform_ky2y_xfirst(gxky, gx)
          end if
-
       end subroutine forward_transform
 
    end subroutine advance_ExB_nonlinearity

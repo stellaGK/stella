@@ -51,6 +51,7 @@ module parameters_numerical
    ! Numerical algorithms
    public :: explicit_algorithm_switch
    public :: flip_flop
+   public :: set_default_flip_flop
    public :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
    public :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
    public :: drifts_implicit
@@ -86,7 +87,7 @@ module parameters_numerical
 
    ! Numerical algorithms
    integer :: explicit_algorithm_switch
-   logical :: flip_flop
+   logical :: flip_flop, flip_flop_is_set
    logical :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
    logical :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
    logical :: drifts_implicit, fully_implicit, fully_explicit
@@ -123,6 +124,7 @@ contains
       use namelist_parameters_numerical, only: read_namelist_numerical_upwinding_for_derivatives
       use namelist_parameters_numerical, only: read_namelist_flux_annulus
       use parameters_physics, only: include_apar
+      use parameters_physics, only: full_flux_surface
 
       implicit none
          
@@ -139,11 +141,11 @@ contains
       if (proc0) call read_namelist_time_trace_options(nstep, tend, autostop, avail_cpu_time)
       if (proc0) call read_namelist_time_step(delt, delt_option_switch, delt_max, delt_min, &
          cfl_cushion_upper, cfl_cushion_middle, cfl_cushion_lower)
-      if (proc0) call read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, &
+      if (proc0) call read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, flip_flop_is_set, &
          stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
          mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
          fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-         use_deltaphi_for_response_matrix, split_parallel_dynamics)
+         use_deltaphi_for_response_matrix, split_parallel_dynamics, full_flux_surface)
       if (proc0) call read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind)
       if (proc0) call read_namelist_flux_annulus(nitt)
       
@@ -221,18 +223,14 @@ contains
             write (*, *) '!!!WARNING!!!'
          end if
 
+         ! The implicit drifts are part of the implicit parallel streaming. They are on by default, so
+         ! without implicit streaming they are switched off with a note rather than a warning
          if (drifts_implicit) then
             if (.not. stream_implicit) then
-               write (*, *) '!!!WARNING!!!'
-               write (*, *) 'drifts_implicit = T requires stream_implicit = T.'
-               write (*, *) 'forcing drifts_implicit = F.'
-               write (*, *) '!!!WARNING!!!'
+               write (*, *) 'drifts_implicit = T requires stream_implicit = T: the drifts are advanced explicitly.'
                drifts_implicit = .false.
             else if (.not. include_parallel_streaming) then
-               write (*, *) '!!!WARNING!!!'
-               write (*, *) 'drifts_implicit = T requires include_parallel_streaming = T.'
-               write (*, *) 'forcing drifts_implicit = F.'
-               write (*, *) '!!!WARNING!!!'
+               write (*, *) 'drifts_implicit = T requires include_parallel_streaming = T: the drifts are advanced explicitly.'
                drifts_implicit = .false.
             end if
          end if
@@ -259,6 +257,15 @@ contains
                write (*, *) 'Forcing mirror_semi_lagrange=F.'
                write (*, *) '!!!WARNING!!!'
                mirror_semi_lagrange = .false.
+            end if
+            if (drifts_implicit) then
+               write (*, *)
+               write (*, *) '!!!WARNING!!!'
+               write (*, *) 'The option drifts_implicit=T only uses the drifts of the first field line (ia = 1),'
+               write (*, *) 'which is not consistent with full_flux_surface=T. Forcing drifts_implicit=F.'
+               write (*, *) '!!!WARNING!!!'
+               write (*, *)
+               drifts_implicit = .false.
             end if
             if (stream_implicit) then
                driftkinetic_implicit = .true.
@@ -351,6 +358,7 @@ contains
          ! Numerical algorithms
          call broadcast(explicit_algorithm_switch)
          call broadcast(flip_flop)
+         call broadcast(flip_flop_is_set)
          call broadcast(stream_implicit)
          call broadcast(stream_iterative_implicit)
          call broadcast(stream_matrix_inversion)
@@ -380,6 +388,42 @@ contains
       end subroutine broadcast_parameters
     
     end subroutine read_parameters_numerical
+
+   !****************************************************************************
+   !                         DEFAULT OF FLIP_FLOP                              !
+   !****************************************************************************
+   ! The default of <flip_flop> depends on the species, which are read after the
+   ! numerical parameters, so it is set here once <adiabatic_electrons> is known
+   ! (init_grids_and_geometry in init_stella.f90). With adiabatic electrons,
+   ! flip_flop = .true. makes two time steps a symmetric splitting of the explicit
+   ! and implicit terms. With kinetic electrons it is unstable at time steps that
+   ! flip_flop = .false. handles (see advance_distribution_function_and_fields in
+   ! stella.f90), so it stays off, and a value set in the input file gets a warning.
+   ! Fully explicit simulations have no splitting, so <flip_flop> stays off, and so
+   ! do full-flux-surface simulations, whose implicit terms are treated differently.
+   !****************************************************************************
+   subroutine set_default_flip_flop(adiabatic_electrons)
+
+      use mp, only: proc0
+      use parameters_physics, only: full_flux_surface
+
+      implicit none
+
+      logical, intent(in) :: adiabatic_electrons
+
+      !-------------------------------------------------------------------------
+
+      if (.not. flip_flop_is_set) flip_flop = adiabatic_electrons .and. .not. (fully_explicit .or. full_flux_surface)
+
+      if (proc0 .and. flip_flop_is_set .and. flip_flop .and. .not. adiabatic_electrons) then
+         write (*, *)
+         write (*, '(A)') 'WARNING: flip_flop = .true. with kinetic electrons can be unstable at time steps that'
+         write (*, '(A)') '         flip_flop = .false. handles (see stella.f90). Remove flip_flop from the input'
+         write (*, '(A)') '         file to use the default for kinetic electrons, flip_flop = .false.'
+         write (*, *)
+      end if
+
+   end subroutine set_default_flip_flop
   
   subroutine finish_read_parameters_numerical
     

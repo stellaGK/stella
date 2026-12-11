@@ -188,7 +188,8 @@ contains
 
       ! Routines
       use namelist_geometry, only: read_namelist_geometry_from_txt, read_namelist_geometry_options
-      use mp, only: proc0
+      use grids_z, only: zed_equal_arc, zed_equal_arc_is_set
+      use mp, only: proc0, broadcast
 
       implicit none
 
@@ -212,6 +213,14 @@ contains
          
          ! Read the <geo_knobs> namelist in the input file
          call read_namelist_geometry_options (geo_option_switch, q_as_x)
+
+         ! In stellarators b . grad(zeta) varies strongly along the field line, so for VMEC
+         ! and GVEC the parallel coordinate is the normalised arc length by default, which
+         ! makes b . grad(z) constant. For the other geometries, z is the poloidal angle by
+         ! default, for which b . grad(theta) is constant on circular unshifted surfaces.
+         if (.not. zed_equal_arc_is_set) then
+            zed_equal_arc = (geo_option_switch == geo_option_vmec .or. geo_option_switch == geo_option_gvec)
+         end if
 
          ! Read the <geometry_from_txt> namelist. This is independent of <geometry_option>:
          ! the geometric coefficients produced by Miller/VMEC/z-pinch/input.profiles can all
@@ -261,6 +270,7 @@ contains
       ! the other processors, and broadcast from proc0 to the other processors
       if (.not. proc0) call allocate_arrays(nalpha, nzgrid) 
       call broadcast_arrays
+      call broadcast(zed_equal_arc)
 
       ! <gfac> will allow us to include the geometric variation
       ! By default <include_geometric_variation> = True

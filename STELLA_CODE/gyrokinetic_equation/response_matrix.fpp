@@ -35,15 +35,30 @@
 ! 
 ! Step 2) LU decompose the matrix.
 ! 
+! Storage:
+! --------
+! The LU factors are the same on every MPI process, and every process reads them
+! in the back substitution of every time step. They are stored once per shared-
+! memory domain (one per NUMA domain by default, see <response_matrix_sharing> in
+! the namelist <parallelisation> and utils/mp_shared_memory) in one MPI shared-
+! memory window for all matrices: the root of the domain builds and LU decomposes
+! them (with PLASMA or LAPACK, using its OpenMP threads), and all processes of the
+! domain read them. A process that does not share its domain (or if the MPI
+! library has no unified shared memory) keeps its own copy, as before. The pivots
+! <idx> are small and every process keeps its own copy.
+! 
+! Files:
+! ------
+! With <save_response_matrix> the LU factors are written to mat/response_mat.<job>,
+! and with <load_response_matrix> they are read from it instead of being built,
+! after checking that they belong to this simulation (see the section on the
+! response matrix file).
+! 
 !###############################################################################
 module response_matrix
 
    ! Load libraries
-   use mpi
    use netcdf
-#ifdef ISO_C_BINDING
-   use, intrinsic :: iso_c_binding, only: c_intptr_t
-#endif
 
    ! Load debug flags
    use debug_flags, only: debug => response_matrix_debug
@@ -53,7 +68,6 @@ module response_matrix
    ! Make routines available to other modules
    public :: init_response_matrix
    public :: finish_response_matrix
-   public :: read_response_matrix
    
    ! Only initialise once
    public :: initialised_response_matrix
@@ -61,12 +75,43 @@ module response_matrix
    private
 
    ! Local variables
-#ifdef ISO_C_BINDING
-   integer(c_intptr_t) :: cur_pos
-#endif
    
    ! Only initialise once
    logical :: initialised_response_matrix = .false.
+
+   ! The shared-memory window that holds the LU factors of all response matrices
+   ! of this shared-memory domain, if they are shared
+   integer :: response_window
+   logical :: shared_response_matrix = .false.
+   logical :: allocated_response_matrix = .false.
+
+   ! Whether this process writes and LU decomposes the matrices: the root of the
+   ! shared-memory domain if they are shared, else every process
+   logical :: builds_response_matrix = .true.
+
+   ! The response matrix is built in blocks of columns of at most this size (bytes)
+   integer, parameter :: block_bytes = 32 * 1024 * 1024
+
+   ! The right-hand side of the GKE of a unit impulse at the point idx of a chain is
+   ! zero beyond idx +- <rhs_reach>, so the right-hand sides of impulses that are
+   ! <impulse_spacing> points apart are computed together, leaving one point between
+   ! their windows to check that it is zero (see get_velocity_integrated_pdf_response)
+   integer, parameter :: rhs_reach = 1
+   integer, parameter :: impulse_spacing = 2 * rhs_reach + 2
+
+   ! Number of columns whose pdfs are swept in zed at once, so that the steps of
+   ! their sweeps (recurrences, each step needing the previous one) can overlap
+   integer, parameter :: sweep_bundle = 8
+
+   ! The response matrix is only read from its file once, at the start
+   logical :: tried_loading_response_matrix = .false.
+
+   ! First record of the response matrix file, to recognise files of other versions
+   character(len=*), parameter :: response_matrix_file_format = 'stella response matrix file, format 2 (November 2026)'
+
+   ! The LU factors read from the file must give back the unit vector of the
+   ! columns built for this simulation to this accuracy (see check_loaded_response_matrix)
+   real, parameter :: load_tolerance = 1.e-6
 
 contains
 
@@ -79,247 +124,59 @@ contains
    !============================================================================
    subroutine init_response_matrix
 
-      use mp, only: proc0, nshared_proc
       use debug_flags, only: print_extra_info_to_terminal
       use parallelisation_layouts, only: verbose
-      use linear_solve, only: lu_decomposition
-      use parallelisation_layouts, only: iv_idx, is_idx
-      use parallelisation_layouts, only: mat_gen
-      use file_units, only: unit_response_matrix
-      use arrays, only: response_matrix
-      use grids_kxky, only: naky
-#ifdef ISO_C_BINDING
-      use arrays, only: response_window
-#endif
+      use parallelisation_layouts, only: save_response_matrix, load_response_matrix
 
       implicit none
 
-      ! Local variables
-      integer :: num_shared_memory_domain
-#ifdef ISO_C_BINDING
-      integer :: ierr
-#endif
+      logical :: loaded
 
       ! ------------------------------------------------------------------------
-      !              Set up memory and timings for response matrix              
+      !              Set up memory and timings for response matrix
       ! ------------------------------------------------------------------------
-      
-      ! Check whether we can create shared memeory windows
-      call check_shared_memory_window(num_shared_memory_domain)
-      
+
       ! Print info to command prompt
       if (verbose .and. print_extra_info_to_terminal) then
          write (*, '(A)') '############################################################'
          write (*, '(A)') '                       RESPONSE MATRIX                      '
          write (*, '(A)') '############################################################'
          write (*, '(A)') ''
-#ifdef ISO_C_BINDING
-         write (*, '(A)') 'Use ISO_C_BINDING to create an MPI shared-memory window.'
-#else
-         write (*, '(A)') 'Warning: ISO_C_BINDING is not available. Response matrix could hit memory limits.'
-#endif
-#ifdef SPLIT_BY_NUMA
-         write (*, '(A)') 'Shared-memory domains are defined per NUMA domain.'
-#else
-         write (*, '(A)') 'Shared-memory domains are defined per node.'
-#endif
-         if (proc0) write (*,'(A, I0, A, I0, A)') 'There are ', num_shared_memory_domain, ' shared-memory domains, with ', nshared_proc, ' CPUs per domain.' 
       end if
-      
-      ! Set up response matrix utils
-      call setup_response_matrix_file_io
 
       ! Only initialise once
       if (initialised_response_matrix) return
       initialised_response_matrix = .true.
 
-      ! Allocate response matrix
-      if (.not. allocated(response_matrix)) allocate (response_matrix(naky))
-      
-#ifdef ISO_C_BINDING
-      call setup_shared_memory_window
-#endif
+      ! Allocate the response matrices, shared by the processes of each
+      ! shared-memory domain if possible
+      call allocate_response_matrix
+
       ! ------------------------------------------------------------------------
-      !                      Construct the response matrix                      
+      !            Read the response matrix from a file, if requested
       ! ------------------------------------------------------------------------
-      
+      ! This is only done at the start of the simulation: when the time step
+      ! changes, the response matrix is built again. If the file does not belong
+      ! to this simulation, a warning is printed and the matrix is built instead.
+      loaded = .false.
+      if (load_response_matrix .and. .not. tried_loading_response_matrix) then
+         tried_loading_response_matrix = .true.
+         loaded = read_response_matrix_file()
+      end if
+
+      ! ------------------------------------------------------------------------
+      !                      Construct the response matrix
+      ! ------------------------------------------------------------------------
+
       ! This is the main routine for computing the response matrix, where all
-      ! the calculations are done.
-      call construct_response_matrix
-
-      ! ------------------------------------------------------------------------
-      !                         Close the initialisation                        
-      ! ------------------------------------------------------------------------
-      
-      ! Close the MPI window
-#ifdef ISO_C_BINDING
-      call mpi_win_fence(0, response_window, ierr)
-#endif
-
-      ! Write the response matrix to an output file if <mat_gen> = True
-      if (proc0 .and. mat_gen) then
-         close (unit=unit_response_matrix)
+      ! the calculations are done. The file is written again whenever the
+      ! matrix is built, so that it holds the matrix of the last time step.
+      if (.not. loaded) then
+         call construct_response_matrix
+         if (save_response_matrix) call write_response_matrix_file
       end if
-      
+
    end subroutine init_response_matrix
-   
-   !============================================================================
-   !         Each shared-memory window should have the same number of CPUs      
-   !============================================================================
-   subroutine check_shared_memory_window(num_shared_memory_domain)
-   
-      use mp, only: nproc, nshared_proc, sgproc0
-      use mp, only: mp_abort, sum_allreduce
-      
-      implicit none
-      
-      integer, intent(in out) :: num_shared_memory_domain
-      integer :: cpus_per_domain
-      
-      ! ------------------------------------------------------------------------
-      
-      ! Get the number of shared memory domains
-      if (sgproc0) num_shared_memory_domain = 1
-      if (.not. sgproc0) num_shared_memory_domain = 0
-      call sum_allreduce(num_shared_memory_domain)
-      
-      ! We needs to be able to divide the CPUs over the shared-memory domains
-      if (mod(nproc,num_shared_memory_domain) /= 0 ) then
-         if (sgproc0) write (*,'(A, I0, A, I0, A)') 'There are ', num_shared_memory_domain, ' shared-memory domains. This domain has ', nshared_proc, ' processes.'
-         call mp_abort('Every shared-memory domain (node) needs the same number of processes, but the processes cannot be '// &
-            'divided evenly over the domains. Give every node the same number of processes, e.g. with the Slurm option '// &
-            '--ntasks-per-node, instead of only --ntasks.')
-      end if
-      
-      ! Ideal number of CPUs per shared-memory domain
-      cpus_per_domain = nproc / num_shared_memory_domain
-      
-      ! Check that each domain has the correct number of CPUs
-      if (nshared_proc /= cpus_per_domain) then
-         if (sgproc0) write (*,'(A, I0, A, I0, A)') 'There are ', num_shared_memory_domain, ' shared-memory domains. This domain has ', nshared_proc, ' processes.'
-         call mp_abort('Every shared-memory domain (node) needs the same number of processes. Give every node the same '// &
-            'number of processes, e.g. with the Slurm option --ntasks-per-node, instead of only --ntasks.')
-      end if
-
-   end subroutine check_shared_memory_window
-
-   !============================================================================
-   !                     Set up .io file for response matrix                    
-   !============================================================================
-   subroutine setup_response_matrix_file_io
-
-      use mp, only: proc0, job
-      use parallelisation_layouts, only: mat_gen
-      use system_fortran, only: systemf
-      use grids_kxky, only: naky
-      use file_units, only: unit_response_matrix
-
-      implicit none
-
-      ! Local variables
-      character(len=15) :: job_str
-      character(len=100) :: file_name
-
-      ! ------------------------------------------------------------------------
-
-      ! All matrices handled by processor i_proc and job are stored
-      ! on a single file named: response_mat_job.iproc
-      if (proc0 .and. mat_gen) then
-         call systemf('mkdir -p mat')
-         write (job_str, '(I1.1)') job
-         file_name = './mat/response_mat_'//trim(job_str)
-         open (unit=unit_response_matrix, status='replace', file=file_name, &
-               position='rewind', action='write', form='unformatted')
-         write (unit=unit_response_matrix) naky
-      end if
-
-   end subroutine setup_response_matrix_file_io
-
-   !============================================================================
-   !                          Set up shared memory window
-   !============================================================================
-   ! Create a single shared memory window for all the response matrices and
-   ! permutation arrays. Creating a window for each matrix/array would lead 
-   ! to performance degradation on some clusters
-   ! 1. Computes the total memory footprint needed to store response matrices/vectors
-   ! 2. Only one process per shared-memory node (sgproc0) computes this size
-   ! 3. Creates an MPI shared-memory window so all local MPI ranks can access it.
-   !============================================================================
-#ifdef ISO_C_BINDING
-   subroutine setup_shared_memory_window
-
-      use mp, only: sgproc0, real_size
-      use mp, only: create_shared_memory_window
-      use arrays, only: response_window
-      use field_equations, only: nfields
-      use grids_kxky, only: naky
-      use grids_extended_zgrid, only: neigen, nzext
-      use grids_extended_zgrid, only: periodic
-      use debug_flags, only: print_extra_info_to_terminal
-      use parallelisation_layouts, only: verbose
-
-      implicit none
-
-      ! Local variables
-      integer(kind=MPI_ADDRESS_KIND) :: win_size
-      integer(kind=MPI_ADDRESS_KIND) :: nresponse
-      integer :: iky, ie
-
-      ! ------------------------------------------------------------------------
-
-      ! Only allocate the window once
-      if (response_window == MPI_WIN_NULL) then
-      
-         ! Initialise the window size
-         win_size = 0
-         
-         ! Only compute the window on the first processor of the shared-memory communicator
-         if (sgproc0) then
-         
-            ! We need to allocate memory for each eigenmode
-            do iky = 1, naky
-               do ie = 1, neigen(iky)
-               
-                  ! Total data points required for the eigenmmode = fields * z-points
-                  ! and +1 for the non-periodic endpoint in the extended z-grid
-                  ! To avoid overflowing the integers, we cast them to 64-bit integers first.
-                  if (periodic(iky)) then
-                     nresponse = int((nzext(ie, iky) - 1) * nfields, MPI_ADDRESS_KIND)
-                  else
-                     nresponse = int(nzext(ie, iky) * nfields, MPI_ADDRESS_KIND)
-                  end if
-                  
-                  ! Memory for integer metadata
-                  win_size = win_size + nresponse * 4_MPI_ADDRESS_KIND
-
-                  ! Memory for complex matrix: (real + imaginary) matrices of size (nresponse x nresponse)
-                  win_size = win_size + nresponse * nresponse * 2_MPI_ADDRESS_KIND * real_size
-
-               end do
-            end do
-         end if
-
-         ! Print info to command prompt (Gigabyte = 10**9 and Gigibyte = 2**20 = 1024**3)
-         if (verbose .and. print_extra_info_to_terminal) write (*,'(A, I0, A, F0.2, A, F0.2, A)') &
-            'Create shared window with ', win_size, ' bytes = ', win_size/1000000., ' Mb = ', win_size/1024./1024./1024., ' GiB.'
-         if (verbose .and. print_extra_info_to_terminal) write(*,*) ''
-         
-         ! Print a warning for 300Gib for now, to avoid hitting memory limits
-         ! For example, Pitagora has 768Gib of RAM per node
-         if (win_size > 300_MPI_ADDRESS_KIND * 1024_MPI_ADDRESS_KIND**3) then
-             write(*,*) 'WARNING: requested shared window is very large and might exceed the node memory!'
-             stop
-         end if
-         
-         ! Only <sgproc0> will pass a non-zero window size to the following function
-         ! Allocates a single contiguous shared-memory region, and initializes the 
-         ! cur_pos pointer. All MPI ranks on the node can now map this memory.
-         call create_shared_memory_window(win_size, response_window, cur_pos)
-         
-      end if
-
-   end subroutine setup_shared_memory_window
-#endif
 
 !===============================================================================
 !===============================================================================
@@ -370,45 +227,28 @@ contains
    !============================================================================
    subroutine construct_response_matrix
 
-      use mp, only: proc0
-      use parallelisation_layouts, only: mat_gen
-      use arrays, only: response_matrix
       use grids_kxky, only: naky
       use grids_extended_zgrid, only: neigen
-      use file_units, only: unit_response_matrix
-#ifdef ISO_C_BINDING
-      use arrays, only: response_window
-#endif
 
       implicit none
 
       ! Local variables
       integer :: iky, ie
-#ifdef ISO_C_BINDING
-      integer :: ierr
-#endif
 
       ! ------------------------------------------------------------------------
       
       ! Loop over all ky modes, as these are all independent of one another.
       do iky = 1, naky
 
-         ! Write the ky-value to the output file
-         if (proc0 .and. mat_gen) then
-            write (unit=unit_response_matrix) iky, neigen(iky)
-         end if
-
          ! ---------------------------------------------------------------------
          !              STEP 1) Find the response matrix to invert              
          ! ---------------------------------------------------------------------
          
-         ! For a given ky, we need to associate an %eigen to it - to denote the
-         ! connected modes. The response matrix for each ky has neigen(ky).
-         if (.not. associated(response_matrix(iky)%eigen)) allocate (response_matrix(iky)%eigen(neigen(iky)))
-
-         !> TO VALENTIN: This part could be parallelised over iky and ie as these 
-         !> are all computed independently. It is not until the LU decomposition
-         !> that they are needed together
+         ! The unit impulses (columns of the response matrix) of each (iky, ie) are
+         ! independent and are computed in parallel over OpenMP threads inside
+         ! calculate_response_matrix_to_invert. The (iky, ie) themselves could
+         ! also be computed independently, as they are not needed together until
+         ! the LU decomposition.
 
          ! Loop over the independent chains of modes for a given ky value. Note
          ! that <neigen> is an integer that depends on ky, as different ky modes
@@ -426,9 +266,6 @@ contains
          ! This is preferable to parallelisation over ky as the LU
          ! decomposition (and perhaps QN) will be dominated by the
          ! ky with the most connections if twist-and-shift is used.
-#ifdef ISO_C_BINDING
-         call mpi_win_fence(0, response_window, ierr)
-#endif
 
          ! ---------------------------------------------------------------------
          !                   STEP 2) LU decompose the matrix 
@@ -437,41 +274,49 @@ contains
          ! LU decompose the matrix
          call lu_decompose_response_matrix(iky)
 
-         ! ---------------------------------------------------------------------
-         !                  Write the response matrix to a file                 
-         ! ---------------------------------------------------------------------
-
-         ! Write response matrix to file
-         do ie = 1, neigen(iky)
-            if (proc0 .and. mat_gen) then
-               write (unit=unit_response_matrix) response_matrix(iky)%eigen(ie)%idx
-               write (unit=unit_response_matrix) response_matrix(iky)%eigen(ie)%zloc
-            end if
-         end do
-
       end do
 
    end subroutine construct_response_matrix
 
    !============================================================================
-   !                Step 1) Find distribution function response                 
+   !                Step 1) Find distribution function response
    !============================================================================
-   ! This subroutine computes the matrix we need to invert. The exact routines 
+   ! This subroutine computes the matrix we need to invert. The exact routines
    ! called will depend on which fields are included in the simulation
    ! (phi, apar, bpar).
+   !
+   ! Each column <icol> of the matrix to invert is the response to a unit impulse
+   ! in one field (phi, apar or bpar) at one point <idx> of the extended zed domain:
+   !        icol = offset_field + idx,    idx = 1, ..., nresponse_per_field
+   ! with offset_field = 0 for phi, offset_apar for apar and offset_bpar for bpar.
+   ! All columns are independent of each other, apart from the sum over the
+   ! velocity space points of the different MPI ranks in the field solve.
+   !
+   ! Parallelisation:
+   ! ----------------
+   !     a) For each column (in parallel over OpenMP threads, with one group of
+   !        consecutive columns and its own work arrays per thread), apply the unit
+   !        impulse, solve the homogeneous gyrokinetic equation for the local
+   !        velocity points (1.A and 1.B) and integrate the response of the pdf
+   !        over the local velocity points (1.C.I). The work that does not depend
+   !        on the column (the coefficients of the sweep and the right-hand side
+   !        of the GKE, see get_velocity_integrated_pdf_response) is done once per
+   !        velocity point for the whole group. The (rank-local) velocity integrals
+   !        are stored directly in the column of the block, whose rows are ordered
+   !        in the same way (phi, apar, bpar), and the pdf itself is never stored.
+   !     b) Sum the block over the MPI ranks with ONE sum_allreduce per block of
+   !        columns (outside the OpenMP parallel region), instead of one per unit impulse.
+   !     c) For each column (in parallel), divide by the prefactors of the field
+   !        equations (1.C.II) and turn it into the column of the matrix to
+   !        invert (1.D), in place.
+   ! The velocity integrals are summed in the same order as in the original
+   ! one-impulse-at-a-time implementation, so the matrix only changes by the
+   ! round-off of the (larger) MPI reduction.
    !============================================================================
    subroutine calculate_response_matrix_to_invert(iky, ie)
 
-      use mp, only: proc0
-      use job_manage, only: time_message
-      use timers, only: time_response_matrix
-      use parallelisation_layouts, only: mat_gen
-      use parameters_physics, only: include_apar, include_bpar
-      use grids_extended_zgrid, only: nzext
-      use grids_extended_zgrid, only: periodic
-      use parallelisation_layouts, only: vmu_lo
-      use field_equations, only: nfields
-      use file_units, only: unit_response_matrix
+      use timers, only: region_start, region_end
+      use arrays, only: response_matrix
 
       implicit none
 
@@ -479,661 +324,655 @@ contains
       integer, intent(in) :: iky, ie
 
       ! Local variables
-      integer :: idx
-      integer :: nz_ext, nresponse, nresponse_per_field
-      complex, dimension(:, :), allocatable :: gext
-      complex, dimension(:), allocatable :: phi_ext, apar_ext, bpar_ext
-      
+      integer :: nresponse, icol, icol_first, ncol_block, ncols
+      complex, dimension(:, :), allocatable :: block
+
       !-------------------------------------------------------------------------
-      
+
       ! Start the timer
-      call time_message(.false., time_response_matrix, 'calculate response matrix')
+      call region_start('response_matrix')
+
+      ! The columns are computed in blocks of <ncol_block> columns, so that every
+      ! process only needs a private copy of one block, and the root of the
+      ! shared-memory domain copies the finished columns into <zloc>
+      nresponse = get_nresponse(iky, ie)
+      ncol_block = max(1, min(nresponse, block_bytes / max(1, nresponse * storage_size(block) / 8)))
+      allocate (block(nresponse, ncol_block))
+
+      do icol_first = 1, nresponse, ncol_block
+         ncols = min(ncol_block, nresponse - icol_first + 1)
+         call compute_response_matrix_columns(iky, ie, [(icol, icol = icol_first, icol_first + ncols - 1)], block(:, :ncols))
+         if (builds_response_matrix) response_matrix(iky)%eigen(ie)%zloc(:, icol_first:icol_first + ncols - 1) = block(:, :ncols)
+      end do
+
+      deallocate (block)
+
+      ! Stop the timer
+      call region_end('response_matrix')
+
+   end subroutine calculate_response_matrix_to_invert
+
+   !============================================================================
+   !        Columns <icols> of the matrix to invert of chain <ie> of <iky>
+   !============================================================================
+   ! Computes the columns <icols> of the matrix to invert into <columns>, on
+   ! every MPI process (see calculate_response_matrix_to_invert for the steps).
+   !============================================================================
+   subroutine compute_response_matrix_columns(iky, ie, icols, columns)
+
+      use mp, only: sum_allreduce, mp_abort
+      use timers, only: region_start, region_end
+      use parameters_physics, only: include_apar, include_bpar
+      use parameters_physics, only: beta
+      use grids_extended_zgrid, only: nzext
+      use grids_extended_zgrid, only: periodic
+      use grids_extended_zgrid, only: map_to_iz_ikx_from_izext
+      use grids_species, only: nspec, spec
+      use grids_species, only: has_electron_species
+      use grids_species, only: adiabatic_option_switch
+      use grids_species, only: adiabatic_option_fieldlineavg
+      use field_equations, only: nfields
+      !$ use omp_lib, only: omp_get_max_threads
+
+      implicit none
+
+      ! Arguments
+      integer, intent(in) :: iky, ie
+      integer, dimension(:), intent(in) :: icols
+      complex, dimension(:, :), intent(out) :: columns
+
+      ! Local variables
+      integer :: nz_ext, nresponse_per_field
+      integer :: offset_apar, offset_bpar
+      integer :: k, ncols, ngroups, igroup, kfirst, klast
+      integer, dimension(:), allocatable :: iz_from_izext, ikx_from_izext
+      real, dimension(:, :), allocatable :: wgts_fields
+
+      !-------------------------------------------------------------------------
 
       ! ------------------------------------------------------------------------
-      !              Set up system to compute response of the pdf               
+      !              Set up system to compute response of the pdf
       ! ------------------------------------------------------------------------
       ! <nz_ext> is the number of points of this chain on the extended zed domain:
       ! for the twist-and-shift chains (number of zeds) x (number of 2pi segments) + 1,
       ! since every segment shares its first point with the previous one
       ! (see <build_chain_points_from_segments> in grids_extended_zgrid).
       ! ------------------------------------------------------------------------
-      
+
       ! Calculate the number of z-points on the extended z-domain
       nz_ext = nzext(ie, iky)
 
       ! We need to treat the zonal mode specially to avoid double counting the end
       ! points in zed, as it is periodic so these end points are the same.
       ! This is also needed if 'periodic' is chosen for the boundary conditions.
-      ! At this point <nresponse> is the number of independednt zed values for
-      ! each field. This is the number of unit impulses we need to apply in order
-      ! to get the response matrix.
+      ! At this point <nresponse_per_field> is the number of independent zed values
+      ! for each field. This is the number of unit impulses we need to apply in order
+      ! to get the response matrix, for each of the fields phi, apar and bpar.
       if (periodic(iky)) then
          nresponse_per_field = nz_ext - 1
       else
          nresponse_per_field = nz_ext
       end if
 
-      ! If electromagnetic, we need to consider the response of phi, apar, and bpar.
-      ! If we have more fields we need to apply more unit impulses -> one for each 
-      ! of the fields phi, apar, and bpar.
-      nresponse = nresponse_per_field * nfields
+      ! Offsets of the apar and bpar blocks in the matrix to invert (rows and columns)
+      offset_apar = 0; offset_bpar = 0
+      if (include_apar) offset_apar = nresponse_per_field
+      if (include_bpar) offset_bpar = offset_apar + nresponse_per_field
 
-      ! Write <ie> and <nresponse> to the output file
-      if (proc0 .and. mat_gen) then
-         write (unit=unit_response_matrix) ie, nresponse
+      ! This combination is not supported, abort here (outside of the OpenMP
+      ! parallel region) rather than inside the field solve of every column
+      if (include_bpar .and. .not. has_electron_species(spec) .and. &
+          adiabatic_option_switch == adiabatic_option_fieldlineavg) then
+         call mp_abort('adiabatic electrons not yet supported for include_bpar = T. aborting.')
       end if
 
-      ! Allocate response_matrix%eigen%zloc = size of response matrix to invert
-      ! Allocate response_matrix%idx = pivot index needed for LU decomposition
-      call setup_response_matrix_zloc_idx(iky, ie, nresponse)
+      ! Map from the extended zed domain to (iz, ikx); shared by all threads
+      allocate (iz_from_izext(nz_ext), ikx_from_izext(nz_ext))
+      call map_to_iz_ikx_from_izext(iky, ie, iz_from_izext, ikx_from_izext)
 
-      ! Allocate arrays on the extended zed domain
-      ! Fields only have 1 index, as we are looping over ky modes, and kx and 
-      ! zed are connected via the extended zed domain, while the distribution 
-      ! function, gext, has 2 dimensions: the extended zed dimension, and velocity.
-      allocate (phi_ext(nz_ext)); phi_ext = 0.0
-      allocate (apar_ext(nz_ext)); apar_ext = 0.0
-      allocate (bpar_ext(nz_ext)); bpar_ext = 0.0
-      allocate (gext(nz_ext, vmu_lo%llim_proc:vmu_lo%ulim_alloc)); gext = 0.0
+      ! Species weights of the velocity integrals for phi, apar and bpar
+      allocate (wgts_fields(nspec, 3))
+      wgts_fields(:, 1) = spec%z * spec%dens_psi0
+      wgts_fields(:, 2) = spec%z * spec%dens_psi0 * spec%stm_psi0 * beta
+      wgts_fields(:, 3) = -2.0 * beta * spec%temp_psi0 * spec%dens_psi0
 
       ! ------------------------------------------------------------------------
-      !    Get the matrix we need to invert depending on the fields included    
+      !    Get the matrix we need to invert depending on the fields included
       ! ------------------------------------------------------------------------
-      
-      ! <idx> here is the index in the extended zed domain that we are giving
-      ! a unit impulse to. Here, we apply a unit impulse at every point of the chain
-      ! (except the repeated end point of a periodic chain), and find the response
-      ! of gext to this unit impulse.
-      do idx = 1, nz_ext - merge(1, 0, periodic(iky))
-         call get_response_matrix_for_phi(iky, ie, idx, nz_ext, nresponse_per_field, phi_ext, apar_ext, bpar_ext, gext)
-         if (include_apar) call get_response_matrix_for_apar(iky, ie, idx, nz_ext, nresponse_per_field, phi_ext, apar_ext, bpar_ext, gext)
-         if (include_bpar) call get_response_matrix_for_bpar(iky, ie, idx, nz_ext, nresponse_per_field, phi_ext, apar_ext, bpar_ext, gext)
+      ncols = size(icols)
+
+      ! a) Response of the pdf to the unit impulses, integrated over the
+      !    velocity points of this rank (1.A, 1.B and 1.C.I). The columns are
+      !    split into one group of consecutive columns per OpenMP thread, since
+      !    the work that does not depend on the column is done once per group.
+      ngroups = 1
+      !$ ngroups = omp_get_max_threads()
+      ngroups = max(1, min(ngroups, ncols))
+      !$omp parallel do default(none) schedule(dynamic, 1) &
+      !$omp private(igroup, kfirst, klast) &
+      !$omp shared(ngroups, ncols, icols, iky, ie, nz_ext, nresponse_per_field, nfields, iz_from_izext, ikx_from_izext, wgts_fields, columns)
+      do igroup = 1, ngroups
+         kfirst = (igroup - 1) * ncols / ngroups + 1
+         klast = igroup * ncols / ngroups
+         call get_velocity_integrated_pdf_response(iky, ie, icols(kfirst:klast), nz_ext, nresponse_per_field, nfields, &
+            iz_from_izext, ikx_from_izext, wgts_fields, columns(:, kfirst:klast))
       end do
+      !$omp end parallel do
 
-      
+      ! b) Sum over the velocity points on all MPI ranks. This ends the
+      !    parallelisation over velocity space, so every rank has the
+      !    velocity integrals of all columns.
+      call region_start('response_matrix_mpi_sum')
+      call sum_allreduce(columns)
+      call region_end('response_matrix_mpi_sum')
+
+      ! c) Divide by the field equations prefactors and turn the columns into
+      !    the columns of the matrix to invert (1.C.II and 1.D)
+      !$omp parallel do default(none) schedule(static) &
+      !$omp private(k) &
+      !$omp shared(ncols, icols, iky, ie, nz_ext, nresponse_per_field, offset_apar, offset_bpar, columns)
+      do k = 1, ncols
+         call fill_response_matrix_column(icols(k), nz_ext, nresponse_per_field, &
+            offset_apar, offset_bpar, columns(:, k), iky, ie)
+      end do
+      !$omp end parallel do
 
       ! Deallocate temporary arrays
-      deallocate (gext, phi_ext, apar_ext, bpar_ext)
+      deallocate (wgts_fields, iz_from_izext, ikx_from_izext)
 
-      ! Stop the timer
-      call time_message(.false., time_response_matrix, 'calculate response matrix') 
-
-   end subroutine calculate_response_matrix_to_invert
+   end subroutine compute_response_matrix_columns
 
    !============================================================================
-   !                      Get response matrix column for phi
+   !         Velocity-integrated response of the pdf to unit impulses
    !============================================================================
-   ! Here, we apply a unit impulse to phi at a given point on the extended zed
-   ! domain. This location is indicated via <idx>
-   ! 
+   ! Here, we apply a unit impulse to phi, apar or bpar at a given point on the
+   ! extended zed domain, solve for the response of the distribution function
+   ! for each velocity point of this MPI rank, and integrate it over the local
+   ! velocity points. This is done for the group of columns <icols>; the routine
+   ! is called inside an OpenMP parallel region, with one group per thread, so
+   ! all work arrays are local.
+   !
    ! Variables:
    ! ----------
    ! <iky> = which ky value (these are all independent, but determines the number
    !                         of eigen chains, and the spacings within each eigen chain)
-   ! <ie>  = identifies which eigen chain we are looking at. Only modes which are in 
+   ! <ie>  = identifies which eigen chain we are looking at. Only modes which are in
    !         the same eigen chain can communicate with eachother
-   ! <idx> = location of unit impulse within the segment 
-   ! <nz_ext>   = length of extended zed domain for the given eigen chain 
-   ! <phi_ext>  = phi on the extended zed domain
-   ! <apar_ext> = apar on the extended zed domain
-   ! <bpar_ext> = bpar on the extended zed domain
-   ! <pdf_ext>  = distribution function on the extended zed domain
-   ! 
-   ! What is being done: 
+   ! <icols> = columns of the response matrix, each of which determines the field
+   !           <ifield> (1 = phi, then apar and bpar if included) and the location
+   !           <idx> of the unit impulse on the extended zed domain
+   ! <nz_ext>   = length of extended zed domain for the given eigen chain
+   ! <nfields>  = number of fields (phi, apar, bpar) included
+   ! <moments>  = velocity integrals of the pdf response for each field and column
+   !              (local to this MPI rank, i.e. not yet summed over ranks),
+   !              laid out like the columns of the response matrix
+   !
+   ! What is being done:
    ! -------------------
-   ! 1.A) First initialise (real) unit impulse phi^{n+1} (or Delta phi^{n+1})
-   !      at each grid point in the extended zed domain for a given connected chain.
-   !      This unit impulse is supplied at the index <idx>.
+   ! 1.A) First initialise (real) unit impulse phi^{n+1} (or apar^{n+1}, bpar^{n+1})
+   !      at the grid point <idx> in the extended zed domain for a given connected chain.
    !      If using periodic boundary conditions/or treating the zonal mode, then
-   !      we need to make sure phi is also periodic in zed - so apply phase shift 
-   !      to opposite mode. This is only important when the unit impulse is applied 
-   !      at the boundary, otherwise both end points are automatically zero. 
+   !      we need to make sure the field is also periodic in zed - so apply phase shift
+   !      to opposite mode. This is only important when the unit impulse is applied
+   !      at the boundary, otherwise both end points are automatically zero.
    ! 1.B) Then solve the homogeneous parallel streaming equation for the response of
    !      the distribution function given a field with a unit impulse.
-   ! 1.C) Then integrate over velocities to get the appropriate field operator that acts
-   !      on the distibution function:
-   !           For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
-   !           For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} int d^2v vpar J_0 g
-   !           For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} int d^2v mu J_1/a_s g 
-   !      Then we need to divide by the appropriate prefactor from the fields equations
-   ! 1.D) Take into account identity matricies that appear in the 
-   !      response equation. (see stella manual - to come!)
-   !============================================================================
-   subroutine get_response_matrix_for_phi(iky, ie, idx, nz_ext, nresponse, phi_ext, apar_ext, bpar_ext, pdf_ext)
-   
-#ifdef ISO_C_BINDING
-      use mp, only: sgproc0
-#endif
-
-      use parallelisation_layouts, only: vmu_lo
-      use parameters_numerical, only: time_upwind_plus
-      use parameters_physics, only: include_apar, include_bpar
-      use gk_implicit_terms, only: get_gke_rhs, sweep_g_zext
-      use arrays, only: response_matrix
-      use grids_extended_zgrid, only: periodic, phase_shift
-
-      implicit none
-
-      ! Arguments
-      integer, intent(in) :: iky, ie, idx, nz_ext, nresponse
-      complex, dimension(:), intent(out) :: phi_ext, apar_ext, bpar_ext
-      complex, dimension(:, vmu_lo%llim_proc:), intent(out) :: pdf_ext
-
-      ! Local variables
-      complex, dimension(:), allocatable :: dum
-      integer :: ivmu, it
-      integer :: offset_apar, offset_bpar
-
-      ! ------------------------------------------------------------------------
-      !                    1.A) Initialise a unit impulse in phi
-      ! ------------------------------------------------------------------------
-      ! Provide a unit impulse to phi^{n+1} (or Delta phi^{n+1}) at the location
-      ! in the extended zed domain corresponding to index 'idx'
-      ! note that it is sufficient to give a unit real impulse (as opposed to
-      ! separately giving real and imaginary impulse) for the following reason:
-      ! split homogeneous GKE, L[f] = R[phi], into L[f1] = R[phir] and L[f2] = i*R[phii],
-      ! with f = f1 + f2; then phi = df1/dphir * phir + df2/dphii * phii.
-      ! however, we see that if phir = phii = 1, L[f1] = R[1] = L[-i*f2],
-      ! and thus f2 = i * f1.  This gives phi = df1/dphir * (phir + i * phii) = df1/dphir * phi
-      ! ------------------------------------------------------------------------
-      
-      ! Initialise
-      phi_ext = 0.0
-      apar_ext = 0.0
-      bpar_ext = 0.0
-      
-      ! How phi^{n+1} enters the GKE depends on whether we are solving for the
-      ! non-Boltzmann pdf, h, or the guiding center pdf, 'g'
-      phi_ext(idx) = time_upwind_plus
-      
-      ! Need to make sure that if the mode is periodic, then the boundaries match up to
-      ! a phase factor. In practice this only matters if the unit impulse is at the 
-      ! boundary (i.e. <idx ==1 ) otherwise phi = 0.0 at both boundary points anyway. 
-      ! TOGO-GA: check division rather than multiplication -- kept division for now to 
-      ! be consistent with parallel_streaming phase shift 
-      if (periodic(iky) .and. idx == 1) phi_ext(nz_ext) = phi_ext(1) / phase_shift(iky)
-
-      ! <dum> is a scratch array that takes the place of the pdf and phi
-      ! at the previous time level. It also replaces the other fields (apar and bpar).
-      ! This is set to zero for the response matrix approach because there is no sources
-      ! coming from the previous time step in the response matrix equation.
-      allocate (dum(nz_ext)); dum = 0.0
-
-      ! ------------------------------------------------------------------------
-      !      1.B) Get distribution function response to unit impulse in phi
-      ! ------------------------------------------------------------------------
-
-      ! Set the flux tube index to one - eed to check, but think this is okay as 
-      ! the homogeneous equation solved here for the response matrix construction 
-      ! is the same for all flux tubes in the flux tube train
-      it = 1
-
-      ! Solve for the response of the distribution function given this unit impulse in <phi>
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-      
-         ! Calculate the RHS of the GK equation (using dum=0 as the pdf at the previous 
-         ! time level, and phi_ext as the input potential) and store it in pdf_ext
-         call get_gke_rhs(ivmu, iky, ie, dum, phi_ext, dum, dum, dum, dum, pdf_ext(:, ivmu))
-         
-         ! Given the RHS of the GK equation (pdf_ext), solve for the pdf at the
-         ! new time level by sweeping in zed on the extended domain; the RHS is
-         ! input as 'pdf_ext' and over-written with the updated solution for the pdf
-         call sweep_g_zext(iky, ie, it, ivmu, pdf_ext(:, ivmu))
-         
-      end do
-
-      deallocate (dum)
-
-      ! ------------------------------------------------------------------------
-      !          1.C) Integrate over velocity to get the matrix to invert
-      ! ------------------------------------------------------------------------
-      ! We now have the pdf on the extended zed domain at this ky and set of 
-      ! connected kx values corresponding to a unit impulse in phi at this 
-      ! location now integrate over velocities to get a square response matrix.
-      ! 
-      ! solve_field_equations_using_pdf_response is the operator that acts on the pdf in 
-      ! quasineutrality. e.g. if using g for the pdf: 
-      ! 
-      !        sum_s Z_s n_s [ (2B/sqrt(pi)) int dvpa int dmu J_0 * g ]
-      ! 
-      ! and divide by the appropriate factors to get the field. 
-      ! 
-      ! This ends the parallelisation over velocity space, so every core 
-      ! should have a copy of phi_ext.
-      ! ------------------------------------------------------------------------
-      call solve_field_equations_using_pdf_response(pdf_ext, phi_ext, apar_ext, bpar_ext, iky, ie, nz_ext)
-
-      ! ------------------------------------------------------------------------
-      !                      1.D) Compute the matrix to invert                
-      ! ------------------------------------------------------------------------
-      ! The response matrix is the output from <get_fields_for_response_matrix>.
-      ! We then just need to compute the matrix that is to be inverted in parallel streaming. 
-      ! ------------------------------------------------------------------------
-
-#ifdef ISO_C_BINDING
-      if (sgproc0) then
-#endif
-         offset_apar = 0
-         if (include_apar) offset_apar = nresponse
-         if (include_bpar) offset_bpar = offset_apar + nresponse
-
-         ! Next need to create column in response matrix from phi_ext, apar_ext and bpar_ext
-         ! The negative sign occurs because the matrix acts on the RHS of the streaming equation.
-         ! For the location where the unit impulse is applied, the matrix to invert is:
-         !                       (identity matrix - response matrix)
-         ! For all other locations the matrix to invert is:
-         !                             (- response_matrix)
-         ! So add in contribution from identity matrix for the <idx> location for the field we are solving for:
-         phi_ext(idx) = phi_ext(idx) - 1.0
-         
-         ! But everywhere else, simply add a negative sign:
-         response_matrix(iky)%eigen(ie)%zloc(:nresponse, idx) = -phi_ext(:nresponse)
-         if (include_apar) response_matrix(iky)%eigen(ie)%zloc(offset_apar + 1:nresponse + offset_apar, idx) = -apar_ext(:nresponse)
-         if (include_bpar) response_matrix(iky)%eigen(ie)%zloc(offset_bpar + 1:nresponse + offset_bpar, idx) = -bpar_ext(:nresponse)
-      
-#ifdef ISO_C_BINDING
-      end if
-#endif
-      ! ------------------------------------------------------------------------
-
-   end subroutine get_response_matrix_for_phi
-
-   !============================================================================
-   !                       Get response matrix for apar
-   !============================================================================
-   ! Here, we apply a unit impulse to apar at a given point on the extended zed
-   ! domain. This location is indicated via <idx>
-   ! 
-   ! Variables:
-   ! ----------
-   ! <iky> = which ky value (these are all independent, but determines the number
-   !                         of eigen chains, and the spacings within each eigen chain)
-   ! <ie>  = identifies which eigen chain we are looking at. Only modes which are in 
-   !         the same eigen chain can communicate with eachother
-   ! <idx> = location of unit impulse within the segment 
-   ! <nz_ext>   = length of extended zed domain for the given eigen chain 
-   ! <phi_ext>  = phi on the extended zed domain
-   ! <apar_ext> = apar on the extended zed domain
-   ! <bpar_ext> = bpar on the extended zed domain
-   ! <pdf_ext>  = distribution function on the extended zed domain
-   ! 
-   ! What is being done: 
-   ! -------------------
-   ! 1.A) First initialise (real) unit impulse apar^{n+1} at each grid point in the
-   !      extended zed domain for a given connected chain. This unit impulse is 
-   !      supplied at the index <idx>. If using periodic boundary conditions/or
-   !      treating the zonal mode, then we need to make sure phi is also periodic
-   !      in zed - so apply phase shift to opposite mode. This is only important 
-   !      when the unit impulse is applied at the boundary, otherwise both end
-   !      points are automatically zero. 
-   ! 1.B) Then solve the homogeneous parallel streaming equation for the response of
-   !      the distribution function given a field with a unit impulse.
-   ! 1.C) Then integrate over velocities to get the appropriate field operator that acts
+   ! 1.C.I) Then integrate over velocities to get the appropriate field operator that acts
    !      on the distibution function:
    !           For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
    !           For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} int d^2v vpar J_0 g
    !           For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} int d^2v mu J_1/a_s g
-   !      Then we need to divide by the appropriate prefactor from the fields equations
-   ! 1.D) Take into account identity matricies that appear in the 
-   !      response equation. (see stella manual - to come!)
+   !      The integrals are accumulated directly for each velocity point, so that
+   !      the pdf response is only needed for one velocity point at a time.
+   !
+   ! Work per velocity point:
+   ! ------------------------
+   ! Everything that does not depend on the column is done once per velocity
+   ! point for all columns of the group: the coefficients of the sweep in zed
+   ! (and the complementary function of periodic chains), the weights of the
+   ! velocity integrals along the chain, and the right-hand side of the GKE.
+   ! The right-hand side of a unit impulse at <idx> is only nonzero within
+   ! <rhs_reach> points of <idx> (the finite differences and the cell centring
+   ! in zed couple neighbouring points only), so the right-hand sides of all
+   ! impulses of one field that are <impulse_spacing> points apart are computed
+   ! together, from one field that holds all of these impulses, and every column
+   ! takes the points within <rhs_reach> of its own impulse. Since these windows
+   ! do not overlap, every point gets exactly the same value as for the impulse
+   ! on its own. The points between the windows must then be zero; if they are
+   ! not (if the right-hand side reaches further), the columns of that field are
+   ! computed one at a time instead. The impulses at the ends of periodic chains
+   ! (whose right-hand side wraps around the chain) are always computed one at a
+   ! time. Finally, the pdf is zero upwind of the right-hand side, so the sweep
+   ! and the velocity integrals start at the upwind end of the window (except
+   ! for periodic chains), and the pdfs of <sweep_bundle> columns are swept at
+   ! once. The columns are the same as those of one impulse at a time with a
+   ! full sweep, apart from the sign of zeros.
    !============================================================================
-   subroutine get_response_matrix_for_apar(iky, ie, idx, nz_ext, nresponse, phi_ext, apar_ext, bpar_ext, pdf_ext)
+   subroutine get_velocity_integrated_pdf_response(iky, ie, icols, nz_ext, nresponse_per_field, nfields, &
+         iz_from_izext, ikx_from_izext, wgts_fields, moments)
 
       use parallelisation_layouts, only: vmu_lo
-      use parameters_numerical, only: time_upwind_plus
+      use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
+      use parameters_numerical, only: driftkinetic_implicit
       use parameters_physics, only: include_apar, include_bpar
-      use gk_implicit_terms, only: get_gke_rhs, sweep_g_zext
-      use arrays, only: response_matrix
-      use grids_extended_zgrid, only: periodic, phase_shift
-#ifdef ISO_C_BINDING
-      use mp, only: sgproc0
-#endif
+      use parameters_physics, only: full_flux_surface
+      use gk_implicit_terms, only: get_sweep_coefficients, sweep_several_g_zext_with_coefficients
+      use gk_implicit_terms, only: sweep_coefficients_type
+      use grids_extended_zgrid, only: periodic
+      use grids_velocity, only: vpa, mu
+      use grids_velocity, only: wgts_mu, wgts_vpa, wgts_mu_bare
+      use arrays_gyro_averages, only: aj0x, aj1x, j0_B_const, aj_index
 
       implicit none
 
       ! Arguments
-      integer, intent(in) :: iky, ie, idx, nz_ext, nresponse
-      complex, dimension(:), intent(out) :: phi_ext, apar_ext, bpar_ext
-      complex, dimension(:, vmu_lo%llim_proc:), intent(out) :: pdf_ext
+      integer, intent(in) :: iky, ie, nz_ext, nresponse_per_field, nfields
+      integer, dimension(:), intent(in) :: icols
+      integer, dimension(:), intent(in) :: iz_from_izext, ikx_from_izext
+      real, dimension(:, :), intent(in) :: wgts_fields
+      complex, dimension(nresponse_per_field, nfields, size(icols)), intent(out) :: moments
 
       ! Local variables
-      complex, dimension(:), allocatable :: dum
-      integer :: ivmu, it
-      integer :: offset_apar, offset_bpar
-      
-      ! ------------------------------------------------------------------------
-      !                   1.A) Initialise a unit impulse in apar
-      ! ------------------------------------------------------------------------
-      ! Provide a unit impulse to apar^{n+1} (or Delta apar^{n+1}) at the location
-      ! in the extended zed domain corresponding to index 'idx'
-      ! note that it is sufficient to give a unit real impulse (as opposed to
-      ! separately giving real and imaginary impulse) for the following reason:
-      ! split homogeneous GKE, L[f] = R[apar], into L[f1] = R[aparr] and L[f2] = i*R[apari],
-      ! with f = f1 + f2; then apar = df1/daparr * aparr + df2/dapari * apari.
-      ! however, we see that if aparr = apari = 1, L[f1] = R[1] = L[-i*f2],
-      ! and thus f2 = i * f1.  This gives apar = df1/daparr * (aparr + i * apari) = df1/daparr * apar
-      ! ------------------------------------------------------------------------
-      
-      ! Initialise
-      phi_ext = 0.0
-      apar_ext = 0.0
-      bpar_ext = 0.0
-      apar_ext(idx) = 1.0
+      integer :: ncols, ncombs, k, j, ic, izext, iz, ikx, ia, irow1, irow2
+      integer :: kfirst, nbundle
+      integer :: istart_bundle
+      integer, dimension(sweep_bundle) :: istart
+      logical, dimension(sweep_bundle) :: combined_bundle
+      integer :: ivmu, iv, imu, is
+      integer :: islot_apar, islot_bpar
+      logical :: gyro_average_phi
+      type(sweep_coefficients_type) :: coefficients
+      integer, dimension(:), allocatable :: ifield, idx, icomb, ilow, iup
+      logical, dimension(:), allocatable :: comb_used, comb_ok
+      logical, dimension(:, :), allocatable :: in_window
+      real, dimension(:), allocatable :: wgts_phi, wgts_other, j_phi, j_apar, j_bpar
+      complex, dimension(:), allocatable :: field_impulse, field_impulse_upwinded, dum, pdf
+      complex, dimension(:, :), allocatable :: rhs_combs, pdfs
 
-      ! Need to make sure that if the mode is periodic, then the boundaries match up to
-      ! a phase factor. In practice this only matters if the unit impulse is at the 
-      ! boundary (i.e. <idx ==1 ) otherwise phi = 0.0 at both boundary points anyway. 
-      if (periodic(iky) .and. idx == 1) apar_ext(nz_ext) = apar_ext(1) / phase_shift(iky)
+      !-------------------------------------------------------------------------
 
-      ! <dum> is a scratch array that takes the place of the pdf and the fields
-      ! at the previous time level. It also replaces the other fields (apar and bpar).
-      ! This is set to zero for the response matrix approach because there is no sources
-      ! coming from the previous time step in the response matrix equation.
-      allocate (dum(nz_ext)); dum = 0.0
+      ncols = size(icols)
+      ia = 1
+      gyro_average_phi = .not. full_flux_surface .and. (.not. driftkinetic_implicit)
+
+      ! Position of the apar and bpar integrals in <moments>
+      islot_apar = 2
+      islot_bpar = 2
+      if (include_apar) islot_bpar = 3
 
       ! ------------------------------------------------------------------------
-      !      1.B) Get distribution function response to unit impulse in apar
+      !              The unit impulses of the columns of this group
       ! ------------------------------------------------------------------------
-
-      ! Set the flux tube index to one - eed to check, but think this is okay as 
-      ! the homogeneous equation solved here for the response matrix construction 
-      ! is the same for all flux tubes in the flux tube train
-      it = 1
-
-      ! Solve for the response of the distribution function given this unit impulse in <apar>
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-      
-         ! Calculate the RHS of the GK equation (using dum=0 as the pdf at the 
-         ! previous time level, and phi_ext as the input potential) and store it in pdf_ext
-         call get_gke_rhs(ivmu, iky, ie, dum, dum, apar_ext * time_upwind_plus, apar_ext, dum, dum, pdf_ext(:, ivmu))
-         
-         ! Given the RHS of the GK equation (pdf_ext), solve for the pdf at the
-         ! new time level by sweeping in zed on the extended domain; the RHS is
-         ! input as 'pdf_ext' and over-written with the updated solution for the pdf
-         call sweep_g_zext(iky, ie, it, ivmu, pdf_ext(:, ivmu))
-         
+      ! Field <ifield> and point <idx> of the unit impulse of every column, the
+      ! window <ilow>:<iup> of its right-hand side, and the set of impulses <icomb>
+      ! of the same field, <impulse_spacing> points apart, that it is computed
+      ! with (0 if it is computed on its own)
+      ncombs = nfields * impulse_spacing
+      allocate (ifield(ncols), idx(ncols), icomb(ncols), ilow(ncols), iup(ncols))
+      allocate (comb_used(ncombs), comb_ok(ncombs), in_window(nz_ext, ncombs))
+      comb_used = .false.; in_window = .false.
+      do k = 1, ncols
+         ifield(k) = (icols(k) - 1) / nresponse_per_field + 1
+         idx(k) = icols(k) - (ifield(k) - 1) * nresponse_per_field
+         ilow(k) = max(1, idx(k) - rhs_reach)
+         iup(k) = min(nz_ext, idx(k) + rhs_reach)
+         if (periodic(iky) .and. (idx(k) <= rhs_reach + 1 .or. idx(k) >= nz_ext - rhs_reach - 1)) then
+            icomb(k) = 0
+         else
+            icomb(k) = (ifield(k) - 1) * impulse_spacing + mod(idx(k) - 1, impulse_spacing) + 1
+            comb_used(icomb(k)) = .true.
+            in_window(ilow(k):iup(k), icomb(k)) = .true.
+         end if
       end do
 
-      deallocate (dum)
+      ! Work arrays
+      allocate (field_impulse(nz_ext), field_impulse_upwinded(nz_ext), dum(nz_ext), pdf(nz_ext))
+      allocate (rhs_combs(nz_ext, ncombs), pdfs(sweep_bundle, nz_ext))
+      allocate (wgts_phi(nresponse_per_field), j_phi(nresponse_per_field))
+      allocate (wgts_other(nresponse_per_field), j_apar(nresponse_per_field), j_bpar(nresponse_per_field))
+      dum = 0.0
+
+      moments = 0.0
+
+      ! Loop over the velocity points of this MPI rank
+      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+
+         iv = iv_idx(vmu_lo, ivmu)
+         imu = imu_idx(vmu_lo, ivmu)
+         is = is_idx(vmu_lo, ivmu)
+
+         ! ---------------------------------------------------------------------
+         !            Work that does not depend on the unit impulse
+         ! ---------------------------------------------------------------------
+         ! Coefficients of the sweep in zed of this velocity point
+         call get_sweep_coefficients(iky, ie, ivmu, coefficients)
+
+         ! Weights of the velocity integrals of 1.C.I) along the chain, which
+         ! are the same factors as those of gyro_average() and integrate_species()
+         do izext = 1, nresponse_per_field
+            iz = iz_from_izext(izext)
+            ikx = ikx_from_izext(izext)
+            if (gyro_average_phi) then
+               wgts_phi(izext) = wgts_mu(ia, iz, imu) * wgts_vpa(iv)
+               j_phi(izext) = aj0x(iky, ikx, iz, aj_index(ivmu))
+            else
+               wgts_phi(izext) = 2.0 * wgts_mu_bare(imu) * wgts_vpa(iv)
+               j_phi(izext) = j0_B_const(iky, ikx, iz, ivmu)
+            end if
+            if (include_apar .or. include_bpar) wgts_other(izext) = wgts_mu(ia, iz, imu) * wgts_vpa(iv)
+            if (include_apar) j_apar(izext) = aj0x(iky, ikx, iz, aj_index(ivmu))
+            if (include_bpar) j_bpar(izext) = aj1x(iky, ikx, iz, aj_index(ivmu))
+         end do
+
+         ! Right-hand side of the GKE of all unit impulses of every set of
+         ! impulses that are <impulse_spacing> points apart, and whether it
+         ! is zero between their windows
+         do ic = 1, ncombs
+            if (.not. comb_used(ic)) cycle
+            field_impulse = 0.0
+            do k = 1, ncols
+               if (icomb(k) == ic) field_impulse(idx(k)) = impulse_amplitude(ifield(k))
+            end do
+            call get_impulse_rhs(ivmu, iky, ie, (ic - 1) / impulse_spacing + 1, field_impulse, &
+               field_impulse_upwinded, dum, rhs_combs(:, ic))
+            comb_ok(ic) = all(in_window(:, ic) .or. rhs_combs(:, ic) == 0.0)
+         end do
+
+         ! The columns are swept in bundles of <sweep_bundle> columns at once
+         do kfirst = 1, ncols, sweep_bundle
+            nbundle = min(sweep_bundle, ncols - kfirst + 1)
+
+            ! ------------------------------------------------------------------
+            !  1.A) and 1.B) Solve the homogeneous GKE for the pdf response
+            ! ------------------------------------------------------------------
+            ! The right-hand side of a combined impulse is the window of its set of
+            ! impulses, and its sweep can start at the upwind end of the window
+            do j = 1, nbundle
+               k = kfirst + j - 1
+               combined_bundle(j) = .false.
+               if (icomb(k) > 0) combined_bundle(j) = comb_ok(icomb(k))
+               istart(j) = coefficients%iz1
+               if (combined_bundle(j)) then
+                  if (coefficients%sgn < 0) then
+                     istart(j) = ilow(k)
+                  else
+                     istart(j) = iup(k)
+                  end if
+               end if
+            end do
+            if (coefficients%sgn < 0) then
+               istart_bundle = minval(istart(:nbundle))
+            else
+               istart_bundle = maxval(istart(:nbundle))
+            end if
+
+            ! The sweep reads the pdfs from the point upwind of <istart_bundle>
+            ! (all of them if periodic), so they are set to zero from there
+            if (coefficients%periodic) then
+               pdfs(:nbundle, :) = 0.0
+            else if (coefficients%sgn < 0) then
+               pdfs(:nbundle, max(1, istart_bundle - 1):) = 0.0
+            else
+               pdfs(:nbundle, :min(nz_ext, istart_bundle + 1)) = 0.0
+            end if
+
+            do j = 1, nbundle
+               k = kfirst + j - 1
+               if (combined_bundle(j)) then
+                  pdfs(j, ilow(k):iup(k)) = rhs_combs(ilow(k):iup(k), icomb(k))
+               else
+                  ! Calculate the RHS of the homogeneous GK equation (i.e. the pdf is
+                  ! zero and only the unit impulse in one field is included). Apply the
+                  ! unit impulse at <idx>. For phi and bpar this is the time-centered
+                  ! field, i.e. time_upwind_plus * field^{n+1}; for apar we need both
+                  ! apar^{n+1} (for gbar -> g) and the time-centered time_upwind_plus *
+                  ! apar^{n+1}. If periodic, make sure the field is periodic in zed via
+                  ! the phase shift.
+                  call get_unit_impulse(iky, ifield(k), idx(k), field_impulse)
+                  call get_impulse_rhs(ivmu, iky, ie, ifield(k), field_impulse, field_impulse_upwinded, dum, pdf)
+                  pdfs(j, :) = pdf
+               end if
+            end do
+
+            ! Given the RHS of the GK equation, solve for the pdf at the new time
+            ! level by sweeping in zed on the extended domain, from the most upwind
+            ! start of the bundle. The rhs is input as <pdfs> and over-written with
+            ! the updated solution for the pdf.
+            call sweep_several_g_zext_with_coefficients(coefficients, nbundle, pdfs, istart_bundle)
+
+            ! ------------------------------------------------------------------
+            !      1.C.I) Integrate the pdf over the local velocity points
+            ! ------------------------------------------------------------------
+            ! These are the same operations, in the same order, as those of
+            ! gyro_average() and integrate_species() for each zed point. Without
+            ! periodic BC, the pdf is zero upwind of <istart>.
+            do j = 1, nbundle
+               k = kfirst + j - 1
+               irow1 = 1; irow2 = nresponse_per_field
+               if (.not. periodic(iky)) then
+                  if (coefficients%sgn < 0) then
+                     irow1 = istart(j)
+                  else
+                     irow2 = min(istart(j), nresponse_per_field)
+                  end if
+               end if
+
+               ! For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
+               do izext = irow1, irow2
+                  moments(izext, 1, k) = moments(izext, 1, k) + wgts_phi(izext) * (j_phi(izext) * pdfs(j, izext)) * wgts_fields(is, 1)
+               end do
+
+               ! For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} \int d^2v vpar J_0 g
+               if (include_apar) then
+                  do izext = irow1, irow2
+                     moments(izext, islot_apar, k) = moments(izext, islot_apar, k) &
+                        + wgts_other(izext) * ((j_apar(izext) * pdfs(j, izext)) * vpa(iv)) * wgts_fields(is, 2)
+                  end do
+               end if
+
+               ! For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g
+               if (include_bpar) then
+                  do izext = irow1, irow2
+                     moments(izext, islot_bpar, k) = moments(izext, islot_bpar, k) &
+                        + wgts_other(izext) * ((j_bpar(izext) * pdfs(j, izext)) * mu(imu)) * wgts_fields(is, 3)
+                  end do
+               end if
+            end do
+
+         end do
+
+      end do
+
+      deallocate (ifield, idx, icomb, ilow, iup, comb_used, comb_ok, in_window)
+      deallocate (field_impulse, field_impulse_upwinded, dum, pdf, rhs_combs, pdfs)
+      deallocate (wgts_phi, j_phi, wgts_other, j_apar, j_bpar)
+
+   end subroutine get_velocity_integrated_pdf_response
+
+   !============================================================================
+   !            Amplitude of the unit impulse in the field <ifield>
+   !============================================================================
+   ! For phi and bpar the impulse is the time-centered field, i.e.
+   ! time_upwind_plus * field^{n+1}; for apar it is apar^{n+1}.
+   !============================================================================
+   real function impulse_amplitude(ifield)
+
+      use parameters_numerical, only: time_upwind_plus
+      use parameters_physics, only: include_apar
+
+      implicit none
+
+      integer, intent(in) :: ifield
+
+      if (include_apar .and. ifield == 2) then
+         impulse_amplitude = 1.0
+      else
+         impulse_amplitude = time_upwind_plus
+      end if
+
+   end function impulse_amplitude
+
+   !============================================================================
+   !           Unit impulse in the field <ifield> at the point <idx>
+   !============================================================================
+   ! If periodic, make sure the field is periodic in zed via the phase shift.
+   !============================================================================
+   subroutine get_unit_impulse(iky, ifield, idx, field_impulse)
+
+      use grids_extended_zgrid, only: periodic, phase_shift
+
+      implicit none
+
+      integer, intent(in) :: iky, ifield, idx
+      complex, dimension(:), intent(out) :: field_impulse
+
+      integer :: nz_ext
+
+      nz_ext = size(field_impulse)
+      field_impulse = 0.0
+      field_impulse(idx) = impulse_amplitude(ifield)
+      if (periodic(iky) .and. idx == 1) field_impulse(nz_ext) = field_impulse(1) / phase_shift(iky)
+
+   end subroutine get_unit_impulse
+
+   !============================================================================
+   !     Right-hand side of the homogeneous GKE for an impulse in one field
+   !============================================================================
+   ! The pdf is zero and only the field <ifield> (1 = phi, 2 = apar if included,
+   ! else bpar) is nonzero, with the value <field_impulse> (for apar, apar^{n+1};
+   ! <field_impulse_upwinded> is a work array for time_upwind_plus * apar^{n+1}).
+   ! <dum> must be zero.
+   !============================================================================
+   subroutine get_impulse_rhs(ivmu, iky, ie, ifield, field_impulse, field_impulse_upwinded, dum, rhs)
+
+      use parameters_numerical, only: time_upwind_plus
+      use parameters_physics, only: include_apar
+      use gk_implicit_terms, only: get_gke_rhs
+
+      implicit none
+
+      integer, intent(in) :: ivmu, iky, ie, ifield
+      complex, dimension(:), intent(in) :: field_impulse, dum
+      complex, dimension(:), intent(out) :: field_impulse_upwinded, rhs
+
+      if (ifield == 1) then
+         call get_gke_rhs(ivmu, iky, ie, dum, field_impulse, dum, dum, dum, dum, rhs)
+      else if (include_apar .and. ifield == 2) then
+         field_impulse_upwinded = field_impulse * time_upwind_plus
+         call get_gke_rhs(ivmu, iky, ie, dum, dum, field_impulse_upwinded, field_impulse, dum, dum, rhs)
+      else
+         call get_gke_rhs(ivmu, iky, ie, dum, dum, dum, dum, dum, field_impulse, rhs)
+      end if
+
+   end subroutine get_impulse_rhs
+
+   !============================================================================
+   !              Fill one column of the response matrix to invert
+   !============================================================================
+   ! <column> (column <icol> of the matrix) holds the velocity integrals of the
+   ! pdf response to its unit impulse (summed over all MPI ranks). Divide by the
+   ! appropriate prefactors of the field equations (1.C.II) and overwrite it with
+   ! the column of the matrix to invert (1.D). Called inside an OpenMP parallel
+   ! region, with each thread working on different columns.
+   !============================================================================
+   subroutine fill_response_matrix_column(icol, nz_ext, nresponse_per_field, &
+         offset_apar, offset_bpar, column, iky, ie)
+
+      use parameters_physics, only: include_apar, include_bpar
+
+      implicit none
+
+      ! Arguments
+      integer, intent(in) :: icol, nz_ext, nresponse_per_field
+      integer, intent(in) :: offset_apar, offset_bpar
+      complex, dimension(:), intent(in out) :: column
+      integer, intent(in) :: iky, ie
+
+      ! Local variables
+      integer :: ifield, idx, nresponse
+      complex, dimension(:), allocatable :: phi_ext, apar_ext, bpar_ext
+
+      !-------------------------------------------------------------------------
+
+      ! Field and location of the unit impulse of this column
+      ifield = (icol - 1) / nresponse_per_field + 1
+      idx = icol - (ifield - 1) * nresponse_per_field
+      nresponse = nresponse_per_field
+
+      ! Velocity integrals of the pdf response for each field
+      allocate (phi_ext(nz_ext), apar_ext(nz_ext), bpar_ext(nz_ext))
+      phi_ext = 0.0; apar_ext = 0.0; bpar_ext = 0.0
+      phi_ext(:nresponse) = column(:nresponse)
+      if (include_apar) apar_ext(:nresponse) = column(offset_apar + 1:offset_apar + nresponse)
+      if (include_bpar) bpar_ext(:nresponse) = column(offset_bpar + 1:offset_bpar + nresponse)
 
       ! ------------------------------------------------------------------------
-      !          1.C) Integrate over velocity to get the matrix to invert
+      !            1.C.II) Divide by the appropriate field prefactors
       ! ------------------------------------------------------------------------
-      ! We now have the pdf on the extended zed domain at this ky and set of 
-      ! connected kx values corresponding to a unit impulse in apar at this 
-      ! location now integrate over velocities to get a square response matrix.
-      ! 
-      ! solve_field_equations_using_pdf_response is the operator that acts on the pdf in 
-      ! Parallel Ampere Law. e.g. if using g for the pdf: 
-      ! 
-      !          β sum_s Z_s n_s vth 2*B0/sqrt{π} \int d^2v vpar J_0 g
-      ! 
-      ! and divide by the appropriate factors to get the field. 
-      ! 
-      ! This ends the parallelisation over velocity space, so every core 
-      ! should have a copy of phi_ext.
-      ! ------------------------------------------------------------------------
-      call solve_field_equations_using_pdf_response(pdf_ext, phi_ext, apar_ext, bpar_ext, iky, ie, nz_ext)
+      call solve_field_equations_using_pdf_response(phi_ext, apar_ext, bpar_ext, iky, ie, nz_ext)
 
       ! ------------------------------------------------------------------------
-      !                    1.D) Compute the matrix to invert                
+      !                      1.D) Compute the matrix to invert
       ! ------------------------------------------------------------------------
-      ! The response matrix is the output from <get_fields_for_response_matrix>.
-      ! We then just need to compute the matrix that is to be inverted in parallel streaming. 
-      ! ------------------------------------------------------------------------
-
-#ifdef ISO_C_BINDING
-      if (sgproc0) then
-#endif
-         offset_apar = 0
-         if (include_apar) offset_apar = nresponse
-         if (include_bpar) offset_bpar = offset_apar + nresponse
-
-         ! Next need to create column in response matrix from phi_ext, apar_ext and bpar_ext
-         ! The negative sign occurs because the matrix acts on the RHS of the streaming equation.
-         ! For the location where the unit impulse is applied, the matrix to invert is:
-         !                       (identity matrix - response matrix)
-         ! For all other locations the matrix to invert is:
-         !                             (- response_matrix)
-         ! So add in contribution from identity matrix for the <idx> location for the field we are solving for:
+      ! Next need to create column in response matrix from phi_ext, apar_ext and bpar_ext
+      ! The negative sign occurs because the matrix acts on the RHS of the streaming equation.
+      ! For the location where the unit impulse is applied, the matrix to invert is:
+      !                       (identity matrix - response matrix)
+      ! For all other locations the matrix to invert is:
+      !                             (- response_matrix)
+      ! So add in contribution from identity matrix for the <idx> location for the field we are solving for:
+      if (ifield == 1) then
+         phi_ext(idx) = phi_ext(idx) - 1.0
+      else if (include_apar .and. ifield == 2) then
          apar_ext(idx) = apar_ext(idx) - 1.0
-         
-         ! But everywhere else simply add a negative sign:
-         response_matrix(iky)%eigen(ie)%zloc(:nresponse, offset_apar + idx) = -phi_ext(:nresponse)
-         response_matrix(iky)%eigen(ie)%zloc(offset_apar + 1:nresponse + offset_apar, offset_apar + idx) = -apar_ext(:nresponse)
-         if (include_bpar) response_matrix(iky)%eigen(ie)%zloc(offset_bpar + 1:nresponse + offset_bpar, offset_apar + idx) = -bpar_ext(:nresponse) 
-
-#ifdef ISO_C_BINDING
-      end if
-#endif
-      
-   end subroutine get_response_matrix_for_apar
-
-   !============================================================================
-   !                         Get response matrix for bpar
-   !============================================================================
-   ! Here, we apply a unit impulse to bpar at a given point on the extended zed
-   ! domain. This location is indicated via <idx>
-   ! 
-   ! Variables:
-   ! ----------
-   ! <iky> = which ky value (these are all independent, but determines the number
-   !                         of eigen chains, and the spacings within each eigen chain)
-   ! <ie>  = identifies which eigen chain we are looking at. Only modes which are in 
-   !         the same eigen chain can communicate with eachother
-   ! <idx> = location of unit impulse within the segment 
-   ! <nz_ext>   = length of extended zed domain for the given eigen chain 
-   ! <phi_ext>  = phi on the extended zed domain
-   ! <apar_ext> = apar on the extended zed domain
-   ! <bpar_ext> = bpar on the extended zed domain
-   ! <pdf_ext>  = distribution function on the extended zed domain
-   ! 
-   ! What is being done: 
-   ! -------------------
-   ! 1.A) First initialise (real) unit impulse bpar^{n+1} at each grid point in the
-   !      extended zed domain for a given connected chain. This unit impulse is 
-   !      supplied at the index <idx>. If using periodic boundary conditions/or
-   !      treating the zonal mode, then we need to make sure phi is also periodic
-   !      in zed - so apply phase shift to opposite mode. This is only important 
-   !      when the unit impulse is applied at the boundary, otherwise both end
-   !      points are automatically zero. 
-   ! 1.B) Then solve the homogeneous parallel streaming equation for the response of
-   !      the distribution function given a field with a unit impulse.
-   ! 1.C) Then integrate over velocities to get the appropriate field operator that acts
-   !      on the distibution function:
-   !           For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
-   !           For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} int d^2v vpar J_0 g
-   !           For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} int d^2v mu J_1/a_s g 
-   !      Then we need to divide by the appropriate prefactor from the fields equations
-   ! 1.D) Take into account identity matricies that appear in the 
-   !      response equation. (see stella manual - to come!)
-   !============================================================================
-   subroutine get_response_matrix_for_bpar(iky, ie, idx, nz_ext, nresponse, phi_ext, apar_ext, bpar_ext, pdf_ext)
-   
-#ifdef ISO_C_BINDING
-      use mp, only: sgproc0
-#endif
-
-      use parallelisation_layouts, only: vmu_lo
-      use parameters_numerical, only: time_upwind_plus
-      use parameters_physics, only: include_apar, include_bpar
-      use gk_implicit_terms, only: get_gke_rhs, sweep_g_zext
-      use arrays, only: response_matrix
-      use grids_extended_zgrid, only: periodic, phase_shift
-
-      implicit none
-
-      ! Arguments
-      integer, intent(in) :: iky, ie, idx, nz_ext, nresponse
-      complex, dimension(:), intent(out) :: phi_ext, apar_ext, bpar_ext
-      complex, dimension(:, vmu_lo%llim_proc:), intent(out) :: pdf_ext
-
-      ! Local variables
-      complex, dimension(:), allocatable :: dum
-      integer :: ivmu, it
-      integer :: offset_apar, offset_bpar
-      
-      ! ------------------------------------------------------------------------
-      !                  1.A) Initialise a unit impulse in bpar
-      ! ------------------------------------------------------------------------
-      ! Provide a unit impulse to bpar^{n+1} (or Delta bpar^{n+1}) at the location
-      ! in the extended zed domain corresponding to index 'idx'
-      ! note that it is sufficient to give a unit real impulse (as opposed to
-      ! separately giving real and imaginary impulse) for the following reason:
-      ! split homogeneous GKE, L[f] = R[bpar], into L[f1] = R[bparr] and L[f2] = i*R[bpari],
-      ! with f = f1 + f2; then bpar = df1/dbparr * bparr + df2/dbpari * bpari.
-      ! however, we see that if bparr = bpari = 1, L[f1] = R[1] = L[-i*f2],
-      ! and thus f2 = i * f1.  This gives bpar = df1/dbparr * (bparr + i * bpari) = df1/dbparr * bpar
-      ! ------------------------------------------------------------------------
-      
-      ! Initialise
-      phi_ext = 0.0
-      apar_ext = 0.0
-      bpar_ext = 0.0
-      
-      ! how phi^{n+1} enters the GKE depends on whether we are solving for the
-      ! non-Boltzmann pdf, h, or the guiding center pdf, 'g'
-      bpar_ext(idx) = time_upwind_plus
-
-      ! Need to make sure that if the mode is periodic, then the boundaries match up to
-      ! a phase factor. In practice this only matters if the unit impulse is at the 
-      ! boundary (i.e. <idx ==1 ) otherwise phi = 0.0 at both boundary points anyway. 
-      if (periodic(iky) .and. idx == 1) bpar_ext(nz_ext) = bpar_ext(1) / phase_shift(iky)
-
-      ! <dum> is a scratch array that takes the place of the pdf and the fields
-      ! at the previous time level. It also replaces the other fields (apar and bpar).
-      ! This is set to zero for the response matrix approach because there is no sources
-      ! coming from the previous time step in the response matrix equation.
-      allocate (dum(nz_ext)); dum = 0.0
-
-      ! ------------------------------------------------------------------------
-      !      1.B) Get distribution function response to unit impulse in bpar
-      ! ------------------------------------------------------------------------
-
-      ! Set the flux tube index to one - eed to check, but think this is okay as 
-      ! the homogeneous equation solved here for the response matrix construction 
-      ! is the same for all flux tubes in the flux tube train
-      it = 1
-
-      ! Solve for the response of the distribution function given this unit impulse in <bpar>
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-      
-         ! Calculate the RHS of the GK equation (using dum=0 as the pdf at the 
-         ! previous time level, and phi_ext as the input potential) and store it in pdf_ext
-         call get_gke_rhs(ivmu, iky, ie, dum, dum, dum, dum, dum, bpar_ext, pdf_ext(:, ivmu))
-         
-         ! Given the RHS of the GK equation (pdf_ext), solve for the pdf at the
-         ! new time level by sweeping in zed on the extended domain; the RHS is
-         ! input as 'pdf_ext' and over-written with the updated solution for the pdf
-         call sweep_g_zext(iky, ie, it, ivmu, pdf_ext(:, ivmu))
-         
-      end do
-
-      deallocate (dum)
-
-      ! ------------------------------------------------------------------------
-      !         1.C) Integrate over velocity to get the matrix to invert
-      ! ------------------------------------------------------------------------
-      ! We now have the pdf on the extended zed domain at this ky and set of 
-      ! connected kx values corresponding to a unit impulse in apar at this 
-      ! location now integrate over velocities to get a square response matrix.
-      ! 
-      ! solve_field_equations_using_pdf_response is the operator that acts on the pdf in 
-      ! quasineutrality and perpendicular Ampere Law. e.g. if using g for the pdf: 
-      ! 
-      !           sum_s Z_s n_s [ (2B/sqrt(pi)) int dvpa int dmu J_0 * g ]
-      ! and
-      !          - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g 
-      ! 
-      ! and divide by the appropriate factors to get the field. 
-      ! 
-      ! This ends the parallelisation over velocity space, so every core 
-      ! should have a copy of phi_ext.
-      ! ------------------------------------------------------------------------
-      call solve_field_equations_using_pdf_response(pdf_ext, phi_ext, apar_ext, bpar_ext, iky, ie, nz_ext)
-
-      ! ------------------------------------------------------------------------
-      !                     1.D) Compute the matrix to invert                
-      ! ------------------------------------------------------------------------
-      ! The response matrix is the output from <get_fields_for_response_matrix>.
-      ! We then just need to compute the matrix that is to be inverted in parallel streaming. 
-
-#ifdef ISO_C_BINDING
-      if (sgproc0) then
-#endif
-
-         offset_apar = 0
-         if (include_apar) offset_apar = nresponse
-         if (include_bpar) offset_bpar = offset_apar + nresponse
-
-         ! Next need to create column in response matrix from phi_ext, apar_ext and bpar_ext
-         ! The negative sign occurs because the matrix acts on the RHS of the streaming equation.
-         ! For the location where the unit impulse is applied, the matrix to invert is:
-         !                       (identity matrix - response matrix)
-         ! For all other locations the matrix to invert is:
-         !                             (- response_matrix)
-         ! So add in contribution from identity matrix for the <idx> location for the field we are solving for:
+      else
          bpar_ext(idx) = bpar_ext(idx) - 1.0
-         
-         ! But everywhere else simply add a negative sign:
-         response_matrix(iky)%eigen(ie)%zloc(:nresponse, offset_bpar + idx) = -phi_ext(:nresponse)
-         if (include_apar) response_matrix(iky)%eigen(ie)%zloc(offset_apar + 1:nresponse + offset_apar, offset_bpar + idx) = -apar_ext(:nresponse)
-         response_matrix(iky)%eigen(ie)%zloc(offset_bpar + 1:nresponse + offset_bpar, offset_bpar + idx) = -bpar_ext(:nresponse) 
-
-#ifdef ISO_C_BINDING
       end if
-#endif
 
-   end subroutine get_response_matrix_for_bpar
+      ! But everywhere else, simply add a negative sign:
+      column(:nresponse) = -phi_ext(:nresponse)
+      if (include_apar) column(offset_apar + 1:nresponse + offset_apar) = -apar_ext(:nresponse)
+      if (include_bpar) column(offset_bpar + 1:nresponse + offset_bpar) = -bpar_ext(:nresponse)
+
+      deallocate (phi_ext, apar_ext, bpar_ext)
+
+   end subroutine fill_response_matrix_column
 
    !============================================================================
    !      Solve the field equations with the distribution function response
    !============================================================================
-   ! We have the response of the distribution function from a unit impulse in the 
-   ! fields. This is incoming as <g>. We now use this and solve the field equations.
-   ! This is done in two steps:
-   ! 1.C.I)  Perform the appropriate velocity integral for the fields: 
+   ! We have the response of the distribution function from a unit impulse in the
+   ! fields, integrated over velocity space (1.C.I, see
+   ! get_velocity_integrated_pdf_response). These velocity integrals come in as
+   ! <phi>, <apar> and <bpar>:
    !         For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
    !         For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} \int d^2v vpar J_0 g
-   !         For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g 
+   !         For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g
    ! 1.C.II) Divide by the appropriate pre-factor in the field equations
    !============================================================================
-   subroutine solve_field_equations_using_pdf_response(g, phi, apar, bpar, iky, ie, nz_ext)
+   subroutine solve_field_equations_using_pdf_response(phi, apar, bpar, iky, ie, nz_ext)
 
-      use parallelisation_layouts, only: vmu_lo
       use parameters_physics, only: include_apar, include_bpar
 
       implicit none
 
       ! Arguments
-      complex, dimension(:, vmu_lo%llim_proc:), intent(in) :: g
-      complex, dimension(:), intent(out) :: phi, apar, bpar
+      complex, dimension(:), intent(in out) :: phi, apar, bpar
       integer, intent(in) :: iky, ie, nz_ext
-
-      ! ------------------------------------------------------------------------
-      !                        1.C.I) Velocity integrals
-      ! ------------------------------------------------------------------------
-      ! For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
-      ! For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} \int d^2v vpar J_0 g
-      ! For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g 
-      ! ------------------------------------------------------------------------
-      call integrate_over_velocity_phi
-      if (include_apar) call integrate_over_velocity_apar
-      if (include_bpar) call integrate_over_velocity_bpar
 
       ! ------------------------------------------------------------------------
       !                  1.C.II) Divide by the appropriate prefactor
       ! ------------------------------------------------------------------------
       ! Call the appropriate subroutines depending on which fields are being simulated.
-      ! 
-      ! In these routine we divide by the appropriate pre-factors that appear in the 
-      ! field equations in front of the fields. The exact factor will depend on 
-      ! which fields are being simulated (as phi and bpar are coupled), and also 
+      !
+      ! In these routine we divide by the appropriate pre-factors that appear in the
+      ! field equations in front of the fields. The exact factor will depend on
+      ! which fields are being simulated (as phi and bpar are coupled), and also
       ! on the species options (e.g. adiabatic, modified Boltzmann etc.)
-      ! 
+      !
       ! These routines cannot just be called from the field_equations modules
-      ! as we need to get the correct factor given the location on the extended 
-      ! zed grid, so much of these routines are about mapping the prefactors onto 
+      ! as we need to get the correct factor given the location on the extended
+      ! zed grid, so much of these routines are about mapping the prefactors onto
       ! the extended zed domain.
       ! ------------------------------------------------------------------------
       if (include_bpar) then
@@ -1145,229 +984,6 @@ contains
       ! ------------------------------------------------------------------------
 
    contains
-
-!===============================================================================
-!                              1.C.I) Velocity integrals
-!===============================================================================
-
-      !*************************************************************************
-      !                       Velocity integral for phi
-      !*************************************************************************
-      !                   2B/sqrt(π) int dvpa int dmu J_0 * g
-      !*************************************************************************
-      subroutine integrate_over_velocity_phi
-
-         use mp, only: sum_allreduce
-         use parallelisation_layouts, only: vmu_lo
-         use grids_species, only: nspec, spec
-         use grids_extended_zgrid, only: izext_iz, izext_ikx
-         use grids_extended_zgrid, only: periodic
-         use calculations_velocity_integrals, only: integrate_species
-         use calculations_gyro_averages, only: gyro_average
-         use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
-         use parameters_numerical, only: driftkinetic_implicit
-         use calculations_velocity_integrals, only: integrate_species_ffs_rm
-         use parameters_physics, only: full_flux_surface
-         use arrays_gyro_averages, only: j0_B_const
-
-         implicit none
-
-         ! Local variables
-         integer :: idx, ikx, iz, ia
-         real, dimension(nspec) :: wgt
-         complex, dimension(:), allocatable :: g0
-         integer :: ivmu, imu, iv, is
-
-         ! ---------------------------------------------------------------------
-         
-         allocate (g0(vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-         phi = 0.
-         wgt = spec%z * spec%dens_psi0
-
-         ia = 1
-         idx = 0
-
-         ! ---------------------------------------------------------------------
-         !                            Integrals
-         ! ---------------------------------------------------------------------
-         ! Do for all segments in the chain
-         do idx = 1, nz_ext - merge(1, 0, periodic(iky))
-            ! (iz, ikx) location of this point of the chain on the extended z-grid
-            iz = izext_iz(idx, ie, iky)
-            ikx = izext_ikx(idx, ie, iky)
-            
-            ! ---------------------------------------------------------------
-            !                            Flux tube
-            ! ---------------------------------------------------------------
-            if (.not. full_flux_surface .and. (.not. driftkinetic_implicit)) then
-            
-               ! First get J0 * g
-               call gyro_average(g(idx, :), iky, ikx, iz, g0)
-               
-               ! Now integrate over vpa, mu and sum over species.
-               ! This returns: 2B/sqrt(π) int dvpa int dmu J_0 * g
-               call integrate_species(g0, iz, wgt, phi(idx), reduce_in=.false.)
-               
-            ! ---------------------------------------------------------------
-            !                       Full Flux Surface
-            ! ---------------------------------------------------------------
-            else
-            
-               ! First multiply by B and gyroaverage, but use the piece that
-               ! is constant in alpha. This is because for FFS the response
-               ! matrix only treats the part that is constant in alpha,
-               ! and the remainder is treated using an iterative approach.
-               do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-                  iv = iv_idx(vmu_lo, ivmu)
-                  imu = imu_idx(vmu_lo, ivmu)
-                  is = is_idx(vmu_lo, ivmu)
-                  g0(ivmu) = g(idx, ivmu) * j0_B_const(iky, ikx, iz, ivmu)
-               end do
-               
-               ! Integrate over species, using the correct weights in order
-               ! to return the constant-in-alpha component of 
-               !              2B/sqrt(π) int dvpa int dmu J_0 * g
-               call integrate_species_ffs_rm(g0, wgt, phi(idx), reduce_in=.false.)
-            end if
-         end do
-         
-         
-
-         ! Collect the parts of <phi> spread out across processors.
-         call sum_allreduce(phi)
-
-      end subroutine integrate_over_velocity_phi
-
-      !*************************************************************************
-      !                            Velocity integral for apar
-      !*************************************************************************
-      !            β sum_s Z_s n_s vth 2*B0/sqrt{π} int d^2v vpar J_0 g        
-      !*************************************************************************
-      subroutine integrate_over_velocity_apar
-
-         use parallelisation_layouts, only: vmu_lo, iv_idx
-         use parameters_physics, only: beta
-         use grids_species, only: nspec, spec
-         use grids_extended_zgrid, only: izext_iz, izext_ikx
-         use grids_extended_zgrid, only: periodic
-         use calculations_velocity_integrals, only: integrate_species
-         use grids_velocity, only: vpa
-         use calculations_gyro_averages, only: gyro_average
-         use mp, only: sum_allreduce
-
-         implicit none
-
-         ! Local variables
-         integer :: idx, ikx, iz, ia
-         integer :: ivmu, iv
-         real, dimension(nspec) :: wgt
-         complex, dimension(:), allocatable :: g0
-
-         ! ---------------------------------------------------------------------
-
-         allocate (g0(vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-         apar = 0.
-         wgt = spec%z * spec%dens_psi0 * spec%stm_psi0 * beta
-
-         ia = 1
-         idx = 0
-
-         ! ---------------------------------------------------------------------
-         !                             Integrals
-         ! ---------------------------------------------------------------------
-         ! Do for all segments in the chain
-         do idx = 1, nz_ext - merge(1, 0, periodic(iky))
-            ! (iz, ikx) location of this point of the chain on the extended z-grid
-            iz = izext_iz(idx, ie, iky)
-            ikx = izext_ikx(idx, ie, iky)
-            
-            ! First get J0 * g
-            call gyro_average(g(idx, :), iky, ikx, iz, g0)
-            
-            ! Multiply by vpa to give: J0 * g * vpa
-            do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-               iv = iv_idx(vmu_lo, ivmu)
-               g0(ivmu) = g0(ivmu) * vpa(iv)
-            end do
-            
-            ! Now integrate over vpa, mu and sum over species.
-            ! This returns: β sum_s Z_s n_s vth 2*B0/sqrt{π} int d^2v vpar J_0 g
-            call integrate_species(g0, iz, wgt, apar(idx), reduce_in=.false.)
-            
-         end do
-         
-         
-
-         ! Collect the parts of <apar> spread out across processors. 
-         call sum_allreduce(apar)
-
-      end subroutine integrate_over_velocity_apar
-
-      !*************************************************************************
-      !                         Velocity integral for bpar                      
-      !*************************************************************************
-      !        - 2β sum_s n_s T_s 2*B0/sqrt{π} int d^2v mu J_1/a_s g          
-      !*************************************************************************
-      subroutine integrate_over_velocity_bpar
-
-         use parallelisation_layouts, only: vmu_lo, imu_idx
-         use grids_species, only: nspec, spec
-         use parameters_physics, only: beta
-         use grids_extended_zgrid, only: izext_iz, izext_ikx
-         use grids_extended_zgrid, only: periodic
-         use calculations_velocity_integrals, only: integrate_species
-         use grids_velocity, only: mu
-         use calculations_gyro_averages, only: gyro_average_j1
-         use mp, only: sum_allreduce
-
-         implicit none
-
-         ! Local variables
-         integer :: idx, ikx, iz, ia, imu, ivmu
-         real, dimension(nspec) :: wgt
-         complex, dimension(:), allocatable :: g0
-
-         ! ---------------------------------------------------------------------
-         
-         allocate (g0(vmu_lo%llim_proc:vmu_lo%ulim_alloc))
-         bpar = 0.
-         wgt = -2.0 * beta * spec%temp_psi0 * spec%dens_psi0
-
-         ia = 1
-         idx = 0
-         
-         ! ---------------------------------------------------------------------
-         !                          Integrals
-         ! ---------------------------------------------------------------------
-         ! Do for all segments in the chain
-         do idx = 1, nz_ext - merge(1, 0, periodic(iky))
-            ! (iz, ikx) location of this point of the chain on the extended z-grid
-            iz = izext_iz(idx, ie, iky)
-            ikx = izext_ikx(idx, ie, iky)
-            
-            ! First get J1/a_s * g , where a_s is the argument of the Bessel
-            ! function. Note that 'J1' in the code is actually J1/a_s
-            call gyro_average_j1(g(idx, :), iky, ikx, iz, g0)
-            
-            ! Multiply by mu to get: J1/a_s * g * mu
-            do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-               imu = imu_idx(vmu_lo, ivmu)
-               g0(ivmu) = g0(ivmu) * mu(imu)
-            end do
-            
-            ! Now integrate over vpa, mu and sum over species.
-            ! This returns: - 2β sum_s n_s T_s 2*B0/sqrt{π} int d^2v mu J_1/a_s g 
-            call integrate_species(g0, iz, wgt, bpar(idx), reduce_in=.false.)
-            
-         end do
-         
-         
-
-         ! Collect the parts of <bpar> spread out across processors. 
-         call sum_allreduce(bpar)
-
-      end subroutine integrate_over_velocity_bpar
-
 
 !===============================================================================
 !                    1.C.II) Divide by the appropriate prefactor
@@ -1597,111 +1213,150 @@ contains
    end subroutine solve_field_equations_using_pdf_response
 
    !============================================================================
-   !                            Allocate zloc and idx                           
+   !                 Size of the response matrix of (iky, ie)
    !============================================================================
-   ! Sets up the response matrix storage for a given (iky, ie) eigenmode.
-   ! 
-   ! Allocate the following:
-   ! ----------------------
-   ! - response_matrix%eigen%zloc is the dimension of the response matrix for a
-   !   given eigen chain 
-   ! - response_matrix%idx is needed to keep track of permutations to the response
-   !   matrix made during LU decomposition it will be input to LU back substitution
-   !   during linear solve
-   ! 
-   ! Memory:
-   ! -------
-   ! - When ISO_C_BINDING is available, it uses MPI’s shared memory buffer
-   !   to avoid redundant allocations across ranks. This is done by mapping
-   !   existing memory into Fortran pointers with c_f_pointer.
-   ! - Otherwise, it allocates fresh Fortran arrays.
-   !   cur_pos acts as a memory cursor that steps through a shared memory block,
-   !   ensuring each zloc and idx block points to its own reserved region.
+   ! For each ky and set of connected kx values, the matrix is N x N, with
+   ! N = (number of zeds per 2pi segment x number of 2pi segments) x nfields.
+   ! The zonal mode (and periodic boundary conditions) do not count the end
+   ! points in zed twice, as they are the same.
    !============================================================================
-   subroutine setup_response_matrix_zloc_idx(iky, ie, nresponse)
+   integer function get_nresponse(iky, ie) result(nresponse)
 
-#ifdef ISO_C_BINDING
-      use, intrinsic :: iso_c_binding, only: c_ptr, c_f_pointer, c_intptr_t
-      use mp, only: nbytes_real, mp_abort
-#endif
-      use arrays, only: response_matrix
+      use grids_extended_zgrid, only: nzext, periodic
+      use field_equations, only: nfields
 
       implicit none
 
-      ! Arguments
-      integer, intent(in) :: iky, ie, nresponse
+      integer, intent(in) :: iky, ie
 
-#ifdef ISO_C_BINDING
-      type(c_ptr) :: cptr
-
-      ! ------------------------------------------------------------------------
-      ! Exploit MPIs shared memory framework to reduce memory consumption 
-      ! of the response matrices by mapping existing memory blocks instead 
-      ! of allocating separately on each process.
-      ! ------------------------------------------------------------------------
-       
-      ! Associate zloc (a 2D response matrix) if not already connected
-      if (.not. associated(response_matrix(iky)%eigen(ie)%zloc)) then
-      
-         ! Convert current memory cursor (cur_pos) into a C pointer
-         cptr = transfer(cur_pos, cptr)
-
-         ! Map the C pointer into Fortran as a 2D array (nresponse x nresponse)
-         call c_f_pointer(cptr, response_matrix(iky)%eigen(ie)%zloc, (/nresponse, nresponse/))
-         
-         ! Advance cursor: nresponse^2 elements, each complex (2 reals)
-         cur_pos = cur_pos + int(nresponse, c_intptr_t) * int(nresponse, c_intptr_t) * 2_c_intptr_t * int(nbytes_real, c_intptr_t)
-         
-         ! Make sure we do not have integer overflows
-         if (cur_pos < 0_c_intptr_t) then
-            call mp_abort("Integer overflow detected for cur_pos. Aborting.")
-         end if
-         
+      if (periodic(iky)) then
+         nresponse = (nzext(ie, iky) - 1) * nfields
+      else
+         nresponse = nzext(ie, iky) * nfields
       end if
 
-      ! Associate idx (pivot indices) if not already connected
-      if (.not. associated(response_matrix(iky)%eigen(ie)%idx)) then
-      
-         ! Convert current memory cursor to a C pointer
-         cptr = transfer(cur_pos, cptr)
+   end function get_nresponse
 
-         ! Map it into Fortran as a 1D integer array of length nresponse
-         call c_f_pointer(cptr, response_matrix(iky)%eigen(ie)%idx, (/nresponse/))
+   !============================================================================
+   !                     Allocate all response matrices
+   !============================================================================
+   ! - response_matrix%eigen%zloc is the (nresponse x nresponse) matrix of the
+   !   chain <ie> of <iky>, which is overwritten by its LU factors. If the
+   !   processes of a shared-memory domain share it, it points into one shared
+   !   window for all matrices, allocated by the root of the domain (a window
+   !   for every matrix would be slow on some clusters).
+   ! - response_matrix%idx keeps track of the permutations made during the LU
+   !   decomposition; it is input to the LU back substitution. Every process
+   !   keeps its own copy.
+   !============================================================================
+   subroutine allocate_response_matrix
 
-         ! Advance cursor: nresponse integers, each assumed to take 4 bytes
-         cur_pos = cur_pos + int(nresponse, c_intptr_t) * 4_c_intptr_t
-         
-         ! Make sure we do not have integer overflows
-         if (cur_pos < 0_c_intptr_t) then
-            call mp_abort("Integer overflow detected for cur_pos. Aborting.")
-         end if
-         
+      use, intrinsic :: iso_c_binding, only: c_ptr, c_intptr_t, c_f_pointer
+      use mpi, only: MPI_ADDRESS_KIND, MPI_WIN_NULL
+      use mp, only: proc0, mp_comm
+      use mp_shared_memory, only: init_shared_memory_domains, allocate_shared_window
+      use mp_shared_memory, only: domain_size, ndomains, min_domain_size, max_domain_size
+      use mp_shared_memory, only: nprivate_processes, domain_root
+      use parallelisation_layouts, only: response_matrix_sharing
+      use debug_flags, only: print_extra_info_to_terminal
+      use parallelisation_layouts, only: verbose
+      use arrays, only: response_matrix
+      use grids_kxky, only: naky
+      use grids_extended_zgrid, only: neigen
+
+      implicit none
+
+      ! Alignment of every matrix in the window (bytes)
+      integer(kind=MPI_ADDRESS_KIND), parameter :: alignment = 64
+
+      integer :: iky, ie, nresponse
+      integer(kind=MPI_ADDRESS_KIND) :: nbytes, offset
+      integer(c_intptr_t) :: address
+      type(c_ptr) :: base
+      complex :: z
+      character(len=12) :: size_mb
+
+      ! -------------------------------------------------------------------------
+
+      ! The matrices are allocated once, and reused when the time step changes
+      if (allocated_response_matrix) return
+      allocated_response_matrix = .true.
+
+      if (.not. allocated(response_matrix)) allocate (response_matrix(naky))
+      do iky = 1, naky
+         if (.not. associated(response_matrix(iky)%eigen)) allocate (response_matrix(iky)%eigen(neigen(iky)))
+      end do
+
+      ! Split the processes into shared-memory domains
+      call init_shared_memory_domains(mp_comm, response_matrix_sharing)
+
+      ! Size of all matrices, each aligned to <alignment> bytes
+      nbytes = 0
+      do iky = 1, naky
+         do ie = 1, neigen(iky)
+            nresponse = get_nresponse(iky, ie)
+            nbytes = nbytes + aligned(int(nresponse, MPI_ADDRESS_KIND)**2 * storage_size(z) / 8)
+         end do
+      end do
+
+      ! One shared window for all matrices of the domain
+      response_window = MPI_WIN_NULL
+      shared_response_matrix = .false.
+      if (domain_size > 1) then
+         call allocate_shared_window(nbytes, response_window, base)
+         shared_response_matrix = (response_window /= MPI_WIN_NULL)
       end if
-#else
-      ! ------------------------------------------------------------------------
-      ! If ISO_C_BINDING is not available:
-      ! Allocate arrays normally in Fortran
-      ! ------------------------------------------------------------------------
-      ! For each ky and set of connected kx values, so we must have a response matrix
-      ! that is N x N , with N = number of zeds per 2pi segment x number of 2pi segments
+      builds_response_matrix = domain_root .or. .not. shared_response_matrix
 
-      ! Allocate zloc as an (nresponse x nresponse) matrix if not already allocated
-      if (.not. associated(response_matrix(iky)%eigen(ie)%zloc)) &
-         allocate (response_matrix(iky)%eigen(ie)%zloc(nresponse, nresponse))
+      ! Print the storage to the command prompt
+      if (proc0 .and. verbose .and. print_extra_info_to_terminal) then
+         write (size_mb, '(F12.1)') real(nbytes) / 1024.**2
+         if (shared_response_matrix) then
+            write (*, '(A, A, A, I0, A, I0, A, I0, A)') 'The response matrices (', trim(adjustl(size_mb)), &
+               ' MiB) are shared by the processes of each of the ', ndomains, ' shared-memory domains (', &
+               min_domain_size, ' to ', max_domain_size, ' processes).'
+            if (nprivate_processes > 0) write (*, '(I0, A)') nprivate_processes, &
+               ' processes keep their own copy, since their cores lie in more than one NUMA domain.'
+         else
+            write (*, '(A, A, A)') 'Every process keeps its own copy of the response matrices (', &
+               trim(adjustl(size_mb)), ' MiB).'
+         end if
+         write (*, *) ''
+      end if
 
-      ! Allocate idx as a length-nresponse vector for LU decomposition pivots
-      if (.not. associated(response_matrix(iky)%eigen(ie)%idx)) &
-         allocate (response_matrix(iky)%eigen(ie)%idx(nresponse))
-#endif
+      ! Point every matrix into the window, or allocate it
+      offset = 0
+      do iky = 1, naky
+         do ie = 1, neigen(iky)
+            nresponse = get_nresponse(iky, ie)
+            if (shared_response_matrix) then
+               address = transfer(base, address) + int(offset, c_intptr_t)
+               call c_f_pointer(transfer(address, base), response_matrix(iky)%eigen(ie)%zloc, [nresponse, nresponse])
+               offset = offset + aligned(int(nresponse, MPI_ADDRESS_KIND)**2 * storage_size(z) / 8)
+            else
+               allocate (response_matrix(iky)%eigen(ie)%zloc(nresponse, nresponse))
+            end if
+            allocate (response_matrix(iky)%eigen(ie)%idx(nresponse))
+         end do
+      end do
 
-   end subroutine setup_response_matrix_zloc_idx
+   contains
+
+      integer(kind=MPI_ADDRESS_KIND) function aligned(n)
+         integer(kind=MPI_ADDRESS_KIND), intent(in) :: n
+         aligned = ((n + alignment - 1) / alignment) * alignment
+      end function aligned
+
+   end subroutine allocate_response_matrix
  
 !===============================================================================
 !                    Step 2) LU decompose the response matrix
 !===============================================================================
 ! This section LU decomposes the response matrix for each eigen chain.
 ! It prepares the matrix for efficient inversion during the implicit solve.
-! The decomposition is performed according to the parallelisation option.
+! The decomposition uses <lu_decomposition> (PLASMA or LAPACK when available,
+! see utils/linear_solve). The root of every shared-memory domain factorises
+! the copy of its domain.
 !===============================================================================
 
    !============================================================================
@@ -1709,17 +1364,11 @@ contains
    !============================================================================
    subroutine lu_decompose_response_matrix(iky)
 
-#ifdef ISO_C_BINDING
-      use mp, only: sgproc0
-#endif
-      use mp, only: mp_abort
-      use job_manage, only: time_message
-      use timers, only: time_lu_decomposition
+      use timers, only: region_start, region_end
       use arrays, only: response_matrix
-      use parallelisation_layouts, only: lu_option_switch
-      use parallelisation_layouts, only: lu_option_none, lu_option_local, lu_option_global
       use grids_extended_zgrid, only: neigen
       use linear_solve, only: lu_decomposition
+      use mp_shared_memory, only: fence_shared_window, broadcast_in_domain
 
       implicit none
 
@@ -1733,589 +1382,281 @@ contains
       ! ------------------------------------------------------------------------
       
       ! Start the timer
-      call time_message(.false., time_lu_decomposition, 'LU decomposition')
+      call region_start('lu_decomposition')
 
-      ! Now we have the full response matrix. Finally, perform its LU decomposition
-      select case (lu_option_switch)
-      case (lu_option_global)
-         call parallel_LU_decomposition_global(iky)
-      case (lu_option_local)
-#ifdef ISO_C_BINDING
-         call parallel_LU_decomposition_local(iky)
-#else
-         call mp_abort('stella must be built with HAS_ISO_BINDING in order to use local parallel LU decomposition.')
-#endif
-      case default
+      ! Now that we have the reponse matrix for this ky and set of connected kx values
+      ! get the LU decomposition so we are ready to solve the linear system. Only
+      ! the root of the shared-memory domain has written the matrix; it decomposes
+      ! it (with its OpenMP threads) and gives the pivots to the other processes.
+      do ie = 1, neigen(iky)
+         if (builds_response_matrix) call lu_decomposition(response_matrix(iky)%eigen(ie)%zloc, response_matrix(iky)%eigen(ie)%idx, dum)
+      end do
+      if (shared_response_matrix) then
+         call fence_shared_window(response_window)
          do ie = 1, neigen(iky)
-#ifdef ISO_C_BINDING
-            if (sgproc0) then
-#endif
-               ! Now that we have the reponse matrix for this ky and set of connected kx values
-               ! get the LU decomposition so we are ready to solve the linear system
-               call lu_decomposition(response_matrix(iky)%eigen(ie)%zloc, response_matrix(iky)%eigen(ie)%idx, dum)
-
-#ifdef ISO_C_BINDING
-            end if
-#endif
+            call broadcast_in_domain(response_matrix(iky)%eigen(ie)%idx)
          end do
-      end select
+      end if
       
       ! Stop the timer
-      call time_message(.false., time_lu_decomposition, 'LU decomposition')
+      call region_end('lu_decomposition')
 
    end subroutine lu_decompose_response_matrix
 
-
-#ifdef ISO_C_BINDING
-
-   !============================================================================
-   !                          LU decomposition - Local
-   !============================================================================
-   ! This subroutine parallelises the LU decomposition on a single
-   ! node using MPIs shared memory interface
-   ! It also splits up jtwist the independent matrices across nodes
-   ! Ideal speed up: cores_per_node*min(jtwist,ncores)
-   !============================================================================
-   subroutine parallel_LU_decomposition_local(iky)
-
-      use, intrinsic :: iso_c_binding, only: c_ptr, c_f_pointer
-      use arrays, only: response_matrix
-      use mp, only: barrier, broadcast, sum_allreduce
-      use mp, only: mp_comm, scope, allprocs, sharedprocs, curr_focus
-      use mp, only: scrossdomprocs, sgproc0, mp_abort, real_size
-      use mp, only: job, iproc, proc0, nproc, numnodes, inode
-      use mp_lu_decomposition, only: lu_decomposition_local
-      use job_manage, only: njobs
-      use grids_extended_zgrid, only: neigen
-
-      implicit none
-
-      ! Arguments
-      integer, intent(in) :: iky
-      
-      ! Local variables
-      integer, dimension(:, :), allocatable :: eig_limits
-      integer, dimension(:), allocatable :: job_list
-      logical, dimension(:, :), allocatable :: node_jobs
-      complex, dimension(:, :), pointer :: lu
-      type(c_ptr) :: bptr
-      logical :: needs_send = .false.
-      integer :: prior_focus, nodes_on_job
-      integer :: ijob, j, ie, n, ediv, emod
-      integer :: jroot, neig, ierr, win, nroot
-      integer(kind=MPI_ADDRESS_KIND) :: win_size
-      integer :: disp_unit = 1
-      real :: dmax
-
-      ! ------------------------------------------------------------------------
-
-      prior_focus = curr_focus
-
-      call scope(sharedprocs)
-
-      allocate (node_jobs(0:(numnodes - 1), 0:(njobs - 1))); node_jobs = .false.
-      allocate (job_list(0:(nproc - 1))); job_list = 0
-      allocate (eig_limits(0:numnodes, 0:(njobs - 1))); eig_limits = 0
-
-      job_list(iproc) = job
-      call sum_allreduce(job_list)
-
-      ! Create a map of which nodes have which jobs
-      if (proc0) then
-         do j = 0, nproc - 1
-            node_jobs(inode, job_list(j)) = .true. 
-         end do
-      end if
-
-      ! Make sure all processors have this map
-      call scope(allprocs)
-      call mpi_allreduce &
-         (MPI_IN_PLACE, node_jobs, size(node_jobs), MPI_LOGICAL, MPI_LOR, mp_comm, ierr)
-      call scope(sharedprocs)
-
-      do ijob = 0, njobs - 1
-         jroot = -1
-         do j = 0, nproc - 1
-            if (job_list(j) == ijob) then
-               jroot = j ! The first processor on this job will be the root process
-               exit
-            end if
-         end do
-
-         if (jroot == -1) cycle ! No processors on this node are on this job
-
-         if (iproc == jroot) neig = neigen(iky)
-
-         ! Broadcast number of matrices
-         call broadcast(neig, jroot)
-
-         ! Split up neig across nodes that have the current job
-         nodes_on_job = count(node_jobs(:, ijob))
-         ediv = neig / nodes_on_job
-         emod = mod(neig, nodes_on_job)
-
-         eig_limits(0, ijob) = 1
-         do j = 1, numnodes
-            if (node_jobs(j - 1, ijob)) then
-               eig_limits(j, ijob) = eig_limits(j - 1, ijob) + ediv
-               if (emod > 0) then
-                  eig_limits(j, ijob) = eig_limits(j, ijob) + 1
-                  emod = emod - 1
-               end if
-            else
-               eig_limits(j, ijob) = eig_limits(j - 1, ijob)
-            end if
-         end do
-
-         do ie = eig_limits(inode, ijob), eig_limits(inode + 1, ijob) - 1
-            win_size = 0
-            if (iproc == jroot) then
-               needs_send = .true.
-               n = size(response_matrix(iky)%eigen(ie)%idx)
-               win_size = int(n * n, MPI_ADDRESS_KIND) * 2 * real_size !complex size
-            end if
-
-            ! Broadcast size of matrix
-            call broadcast(n, jroot)
-
-            ! Allocate the window
-            call mpi_win_allocate_shared(win_size, disp_unit, MPI_INFO_NULL, mp_comm, bptr, win, ierr)
-
-            ! Make sure all the procs have the right memory address
-            if (iproc /= jroot) then
-               call mpi_win_shared_query(win, jroot, win_size, disp_unit, bptr, ierr)
-            end if
-
-            ! Bind this c_ptr to our fortran matrix
-            call c_f_pointer(bptr, lu, (/n, n/))
-
-            ! Load the matrix
-            if (iproc == jroot) lu = response_matrix(iky)%eigen(ie)%zloc
-
-            ! Syncronize the processors
-            call mpi_win_fence(0, win, ierr)
-
-            ! All the processors have the matrix.
-            ! Now perform LU decomposition
-            call lu_decomposition_local(mp_comm, jroot, win, lu, &
-                                        response_matrix(iky)%eigen(ie)%idx, dmax)
-
-            ! Copy the decomposed matrix over
-            if (iproc == jroot) response_matrix(iky)%eigen(ie)%zloc = lu
-
-            call mpi_win_free(win, ierr)
-         end do
-      end do
-
-      call scope(scrossdomprocs)
-
-      ! Copy all the matrices across all nodes
-      if (sgproc0) then
-         do ie = 1, neigen(iky)
-            nroot = 0
-            if (needs_send .and. &
-                (ie >= eig_limits(inode, job) .and. ie < eig_limits(inode + 1, job))) nroot = iproc
-                
-            ! First let processors know who is sending the data
-            call sum_allreduce(nroot)
-            
-            ! Now send the data
-            call broadcast(response_matrix(iky)%eigen(ie)%zloc, nroot)
-            call broadcast(response_matrix(iky)%eigen(ie)%idx, nroot)
-         end do
-      end if
-
-      call scope(prior_focus)
-
-      deallocate (node_jobs, job_list, eig_limits)
-      
-   end subroutine parallel_LU_decomposition_local
-
-#endif /* ISO_C_BINDING */
-
-   !============================================================================
-   !                          LU decomposition - Global
-   !============================================================================
-   ! This subroutine parallelises the LU decomposition across
-   ! all cores. Ideal speed up: ncores
-   !============================================================================
-   subroutine parallel_LU_decomposition_global(iky)
-
-#ifdef ISO_C_BINDING
-      use mp, only: sgproc0, scrossdomprocs
-#endif
-
-      use arrays, only: response_matrix
-      use mp, only: barrier, broadcast, sum_allreduce
-      use mp, only: mp_comm, scope, allprocs, sharedprocs, curr_focus
-      use mp, only: job, iproc, proc0, nproc, mpicmplx
-      use job_manage, only: njobs
-      use grids_extended_zgrid, only: neigen
-      use linear_solve, only: imaxloc
-
-      implicit none
-
-      ! Arguments
-      integer, intent(in) :: iky
-
-      ! Local variables
-      integer, dimension(:), allocatable :: job_roots, eig_roots
-      integer, dimension(:), allocatable :: row_limits, eig_limits
-      integer, dimension(MPI_STATUS_SIZE) :: status
-      real, parameter :: zero = 1.0e-20
-      integer, dimension(:), allocatable :: idx
-      complex, dimension(:, :), allocatable :: lu
-      real, dimension(:), allocatable :: vv
-      complex, dimension(:), allocatable :: dum
-      integer :: sproc
-      logical :: sproc0
-      integer :: eig_comm, ceig_comm !c for 'cross'
-      integer :: ieig_core, ceig_core, eig_cores
-      integer :: ncomm
-      integer :: prior_focus
-      integer :: ie, ie_hi, r_lo, r_hi
-      integer :: ijob, i, j, k, n, n_send, rsize
-      integer :: imax, neig, ierr
-      integer :: istage, nstage
-      integer :: rdiv, rmod
-      integer :: ediv, emod
-      real :: dmax, tmp
-
-      ! ------------------------------------------------------------------------
-
-      prior_focus = curr_focus
-
-      sproc = iproc
-      sproc0 = proc0
-
-      call scope(allprocs)
-
-      allocate (job_roots(0:njobs - 1)); job_roots = 0
-
-      if (sproc0) job_roots(job) = iproc
-
-      call sum_allreduce(job_roots)
-
-      do ijob = 0, njobs - 1
-         if (job == ijob .and. sproc0) then
-            neig = neigen(iky)
-         end if
-
-         ! Broadcast number of matrices for this job
-         call broadcast(neig, job_roots(ijob))
-
-         ! Set up communicator for cores working on a single matrix
-         call mpi_comm_split(mp_comm, mod(iproc, neig), iproc, eig_comm, ierr)
-         call mpi_comm_size(eig_comm, eig_cores, ierr)
-         call mpi_comm_rank(eig_comm, ieig_core, ierr)
-
-         ! Set up a communicator that crosses the previous one
-         call mpi_comm_split(mp_comm, ieig_core, iproc, ceig_comm, ierr)
-         call mpi_comm_rank(ceig_comm, ceig_core, ierr)
-
-         call mpi_bcast(ceig_core, 1, MPI_INT, 0, eig_comm, ierr)
-
-         ncomm = min(neig, nproc) ! Number of communicators
-
-         allocate (eig_roots(0:ncomm - 1)); eig_roots = 0
-         allocate (eig_limits(0:ncomm))
-         allocate (row_limits(0:eig_cores))
-
-         if (ieig_core == 0) eig_roots(ceig_core) = iproc
-
-         call sum_allreduce(eig_roots)
-
-         ! Split up neigen across cores
-         ediv = neig / ncomm
-         emod = mod(neig, ncomm)
-
-         ! How many stages will the LU decomposition take?
-         nstage = ediv
-         if (emod > 0) nstage = nstage + 1
-
-         ! Determine which parts of neigen this communicator processes
-         eig_limits(0) = 1
-         do j = 1, ncomm
-            eig_limits(j) = eig_limits(j - 1) + ediv
-            if (j <= emod) then
-               eig_limits(j) = eig_limits(j) + 1
-            end if
-         end do
-
-         ! Transfer the data from job root to root of subcommunicator
-         do istage = 0, nstage - 1
-            do j = 0, ncomm - 1
-               ie = eig_limits(j) + istage
-               ie_hi = eig_limits(j + 1) - 1
-               if (ie > ie_hi) cycle
-
-               if (iproc == job_roots(ijob) .and. iproc == eig_roots(j)) then ! No need for data transfer
-                  n = size(response_matrix(iky)%eigen(ie)%idx)
-                  allocate (lu(n, n))
-                  lu = response_matrix(iky)%eigen(ie)%zloc
-               else if (iproc == job_roots(ijob)) then ! Send data to subroots
-                  ! Send size of matrix
-                  n_send = size(response_matrix(iky)%eigen(ie)%idx)
-                  call mpi_send(n_send, 1, MPI_INT, eig_roots(j), j, mp_comm, ierr)
-                  ! Send matrix
-                  call mpi_send(response_matrix(iky)%eigen(ie)%zloc, &
-                                n_send * n_send, mpicmplx, eig_roots(j), nproc + j, mp_comm, ierr)
-               else if (iproc == eig_roots(j)) then ! Subroot gets the data
-                  ! Receive size of matrix
-                  call mpi_recv(n, 1, MPI_INT, job_roots(ijob), j, mp_comm, status, ierr)
-                  allocate (lu(n, n))
-                  ! Receive matrix
-                  call mpi_recv(lu, n * n, mpicmplx, job_roots(ijob), nproc + j, mp_comm, status, ierr)
-               end if
-            end do
-
-            if (istage >= (eig_limits(ceig_core + 1) - eig_limits(ceig_core))) cycle ! Nothing for this communicator to do
-
-            ! Broadcast matrix and its size across the communicator
-            call mpi_bcast(n, 1, MPI_INT, 0, eig_comm, ierr)
-            if (.not. allocated(lu)) allocate (lu(n, n))
-            if (.not. allocated(vv)) allocate (vv(n))
-
-            call mpi_bcast(lu, n * n, mpicmplx, 0, eig_comm, ierr)
-
-            allocate (dum(n))
-            allocate (idx(n))
-
-            ! All the processors have the matrix.
-            ! Now perform LU decomposition
-            vv = maxval(cabs(lu), dim=2)
-            if (any(vv == 0.0)) &
-               write (*, *) 'singular matrix in lu_decomposition on job ', job, ', process ', iproc
-            vv = 1.0 / vv
-            do j = 1, n
-            
-               ! Divide up the work using row_limits
-               rdiv = (n - j) / eig_cores
-               rmod = mod(n - j, eig_cores)
-               row_limits(0) = j + 1
-               if (rdiv == 0) then
-                  row_limits(rmod + 1:) = -1
-                  do k = 1, rmod
-                     row_limits(k) = row_limits(k - 1) + 1
-                  end do
-               else
-                  do k = 1, eig_cores
-                     row_limits(k) = row_limits(k - 1) + rdiv
-                     if (k <= rmod) row_limits(k) = row_limits(k) + 1
-                  end do
-               end if
-
-               ! Pivot if needed
-               dmax = -1.0
-               do k = j, n
-                  tmp = vv(k) * abs(lu(k, j))
-                  if (tmp > dmax) then
-                     dmax = tmp
-                     imax = k
-                  end if
-               end do
-
-               if (j /= imax) then
-                  dum = lu(imax, :)
-                  lu(imax, :) = lu(j, :)
-                  lu(j, :) = dum
-                  vv(imax) = vv(j)
-               end if
-               if (ieig_core == 0) idx(j) = imax
-
-               ! Get the lead multiplier
-               if (lu(j, j) == 0.0) lu(j, j) = zero
-               do i = j + 1, n
-                  lu(i, j) = lu(i, j) / lu(j, j)
-               end do
-
-               r_lo = row_limits(ieig_core)
-               r_hi = row_limits(ieig_core + 1) - 1
-
-               do k = r_lo, r_hi
-                  do i = j + 1, n
-                     lu(i, k) = lu(i, k) - lu(i, j) * lu(j, k)
-                  end do
-               end do
-
-               do i = 0, eig_cores - 1
-                  r_lo = row_limits(i)
-                  r_hi = row_limits(i + 1) - 1
-                  rsize = (r_hi - r_lo + 1) * (n - j)
-                  if (r_lo > r_hi) cycle
-                  !call mpi_bcast(lu(j+1:n,r_lo:r_hi),rsize,mpicmplx,i,eig_comm,ierr)
-                  do k = r_lo, r_hi
-                     call mpi_bcast(lu(j + 1:n, k), n - j, mpicmplx, i, eig_comm, ierr)
-                  end do
-               end do
-            end do
-            
-            ! ------------------------------------------------------------------
-            ! LU decomposition ends here
-            ! ------------------------------------------------------------------
-
-            ! Copy the decomposed matrix over
-            do j = 0, ncomm - 1
-
-               ie = eig_limits(j) + istage
-               ie_hi = eig_limits(j + 1) - 1
-               if (ie > ie_hi) cycle
-
-               if (iproc == job_roots(ijob) .and. iproc == eig_roots(j)) then ! No need for data transfer
-                  response_matrix(iky)%eigen(ie)%zloc = lu
-                  response_matrix(iky)%eigen(ie)%idx = idx
-               else if (iproc == eig_roots(j)) then ! Subroot sends the data
-                  ! Send indices
-                  call mpi_send(idx, n, MPI_INT, job_roots(ijob), j, mp_comm, ierr)
-                  ! Send matrix
-                  call mpi_send(lu, n * n, mpicmplx, job_roots(ijob), nproc + j, mp_comm, ierr)
-               else if (iproc == job_roots(ijob)) then ! Receive data from subroot
-                  ! Receive indices
-                  call mpi_recv(response_matrix(iky)%eigen(ie)%idx, &
-                                n, MPI_INT, eig_roots(j), j, mp_comm, status, ierr)
-                  ! Receive matrix
-                  call mpi_recv(response_matrix(iky)%eigen(ie)%zloc, &
-                                n * n, mpicmplx, eig_roots(j), nproc + j, mp_comm, status, ierr)
-               end if
-            end do
-            deallocate (vv, lu, idx, dum)
-         end do
-         deallocate (eig_roots, eig_limits, row_limits)
-      end do
-
-#ifdef ISO_C_BINDING
-      ! Copy all the matrices across all nodes
-      if (sgproc0) then
-         call scope(scrossdomprocs)
-         do ie = 1, neigen(iky)
-            call broadcast(response_matrix(iky)%eigen(ie)%zloc)
-            call broadcast(response_matrix(iky)%eigen(ie)%idx)
-         end do
-      end if
-
-      call scope(prior_focus)
-#else
-      call scope(prior_focus)
-
-      ! Copy all the matrices across all nodes
-      do ie = 1, neigen(iky)
-         call broadcast(response_matrix(iky)%eigen(ie)%zloc)
-         call broadcast(response_matrix(iky)%eigen(ie)%idx)
-      end do
-#endif
-      deallocate (job_roots)
-   end subroutine parallel_LU_decomposition_global
-
-
 !###############################################################################
-!########################### READ RESPONSE MATRIX ##############################
+!################### WRITE AND READ THE RESPONSE MATRIX FILE ###################
+!###############################################################################
+! With <save_response_matrix> = .true., the LU factors and pivots of all
+! response matrices are written to the Fortran unformatted file
+! mat/response_mat.<job> (by proc0, every time the matrix is built), and with
+! <load_response_matrix> = .true. they are read from it at the start of the
+! simulation instead of being built. The file holds:
+!     <response_matrix_file_format>
+!     naky, nfields, code_dt
+!     for every ky:          iky, neigen(iky)
+!        for every chain:    ie, nresponse
+!                            idx (pivots)
+!                            zloc (LU factors)
+! The matrix depends on every input of the simulation (grids, geometry, species,
+! physics, time step and its centring), while only the sizes and the time step
+! are stored. A matrix that is read is therefore only used if
+!   1) the file has this format, the same naky, nfields and time step, and
+!      the same number and sizes of the chains, and
+!   2) it solves the response matrix of this simulation: for every chain, the
+!      first and the middle column of every field are built (a unit impulse
+!      each, which costs a small part of building the whole matrix), and the
+!      loaded LU factors must give back the unit vector to <load_tolerance>.
+! Otherwise a warning says why, and the matrix is built instead.
 !###############################################################################
 
    !============================================================================
-   !                           Read the response matrix                         
+   !                     Name of the response matrix file
    !============================================================================
-   subroutine read_response_matrix
+   function response_matrix_file_name() result(file_name)
 
+      use mp, only: job
+
+      implicit none
+
+      character(len=100) :: file_name
+
+      write (file_name, '(A, I0)') './mat/response_mat.', job
+
+   end function response_matrix_file_name
+
+   !============================================================================
+   !                   Write the response matrices to the file
+   !============================================================================
+   subroutine write_response_matrix_file
+
+      use mp, only: proc0
+      use system_fortran, only: systemf
       use arrays, only: response_matrix
-      use common_types, only: response_matrix_type
       use grids_kxky, only: naky
       use grids_extended_zgrid, only: neigen
-      use grids_extended_zgrid, only: nzext
-      use grids_extended_zgrid, only: periodic
-      use mp, only: proc0, job, broadcast, mp_abort
+      use grids_time, only: code_dt
       use field_equations, only: nfields
       use file_units, only: unit_response_matrix
 
       implicit none
 
-      ! Local variables
-      integer :: iky, ie, nz_ext
-      integer :: iky_dump, neigen_dump, naky_dump, nresponse_dump
-      integer :: nresponse, nresponse_per_field
-      character(len=15) :: job_str
-      character(len=100) :: file_name
-      integer :: ie_dump, istat
-      logical, parameter :: debug = .false.
+      integer :: iky, ie
 
       ! ------------------------------------------------------------------------
 
-      ! All matrices handled for the job i_job are read
-      ! from a single file named: responst_mat.ijob by that
-      ! jobs root process
-      if (proc0) then
-         write (job_str, '(I1.1)') job
-         file_name = './mat/response_mat.'//trim(job_str)
+      ! proc0 is the root of its shared-memory domain, so it holds the factors
+      if (.not. proc0) return
 
-         open (unit=unit_response_matrix, status='old', file=file_name, &
-               action='read', form='unformatted', iostat=istat)
-         if (istat /= 0) then
-            print *, 'Error opening response_matrix by root processor for job ', job_str
-         end if
-
-         read (unit=unit_response_matrix) naky_dump
-         if (naky /= naky_dump) call mp_abort('mismatch in naky and naky_dump')
-      end if
-
-      if (.not. allocated(response_matrix)) allocate (response_matrix(naky))
-
+      call systemf('mkdir -p mat')
+      open (unit=unit_response_matrix, file=trim(response_matrix_file_name()), status='replace', &
+            action='write', form='unformatted')
+      write (unit_response_matrix) response_matrix_file_format
+      write (unit_response_matrix) naky, nfields, code_dt
       do iky = 1, naky
-         if (proc0) then
-            read (unit=unit_response_matrix) iky_dump, neigen_dump
-            if (iky_dump /= iky .or. neigen_dump /= neigen(iky)) &
-               call mp_abort('mismatch in iky_dump/neigen_dump')
-         end if
-
-         if (.not. associated(response_matrix(iky)%eigen)) &
-            allocate (response_matrix(iky)%eigen(neigen(iky)))
-
-         ! Loop over the sets of connected kx values
+         write (unit_response_matrix) iky, neigen(iky)
          do ie = 1, neigen(iky)
-         
-            ! Number of zeds x number of segments
-            nz_ext = nzext(ie, iky)
-
-            ! Treat zonal mode specially to avoid double counting as it is periodic
-            if (periodic(iky)) then
-               nresponse_per_field = nz_ext - 1
-            else
-               nresponse_per_field = nz_ext
-            end if
-            nresponse = nresponse_per_field * nfields
-
-            if (proc0) then
-               read (unit=unit_response_matrix) ie_dump, nresponse_dump
-               if (ie_dump /= ie .or. nresponse /= nresponse_dump) &
-                  call mp_abort('mismatch in ie/nresponse_dump')
-            end if
-
-            ! For each ky and set of connected kx values,
-            ! must have a response matrix that is N x N
-            ! with N = number of zeds per 2pi segment x number of 2pi segments
-            if (.not. associated(response_matrix(iky)%eigen(ie)%zloc)) &
-               allocate (response_matrix(iky)%eigen(ie)%zloc(nresponse, nresponse))
-
-            ! response_matrix%idx is needed to keep track of permutations
-            ! to the response matrix made during LU decomposition
-            ! it will be input to LU back substitution during linear solve
-            if (.not. associated(response_matrix(iky)%eigen(ie)%idx)) &
-               allocate (response_matrix(iky)%eigen(ie)%idx(nresponse))
-            if (proc0) then
-               read (unit=unit_response_matrix) response_matrix(iky)%eigen(ie)%idx
-               read (unit=unit_response_matrix) response_matrix(iky)%eigen(ie)%zloc
-            end if
-
-            call broadcast(response_matrix(iky)%eigen(ie)%idx)
-            call broadcast(response_matrix(iky)%eigen(ie)%zloc)
-
+            write (unit_response_matrix) ie, get_nresponse(iky, ie)
+            write (unit_response_matrix) response_matrix(iky)%eigen(ie)%idx
+            write (unit_response_matrix) response_matrix(iky)%eigen(ie)%zloc
          end do
       end do
+      close (unit_response_matrix)
 
-      if (proc0) close (unit_response_matrix)
+   end subroutine write_response_matrix_file
 
-      if (debug) then
-         print *, 'File', file_name, ' successfully read by root proc for job: ', job_str
+   !============================================================================
+   !       Read the response matrices from the file, and check them
+   !============================================================================
+   ! Returns .true. if the matrices were read and belong to this simulation.
+   ! proc0 first reads the whole file into its own copy (the shared window of its
+   ! domain, or its private copy), then the factors are sent to the other copies.
+   !============================================================================
+   logical function read_response_matrix_file() result(loaded)
+
+      use mp, only: proc0, broadcast, mpicmplx
+      use mp_shared_memory, only: broadcast_to_domain_roots, fence_shared_window
+      use arrays, only: response_matrix
+      use grids_kxky, only: naky
+      use grids_extended_zgrid, only: neigen
+      use grids_time, only: code_dt
+      use field_equations, only: nfields
+      use file_units, only: unit_response_matrix
+      use timers, only: region_start, region_end
+
+      implicit none
+
+      ! Local variables
+      character(len=len(response_matrix_file_format)) :: format_in_file
+      integer :: naky_in_file, nfields_in_file, iky_in_file, neigen_in_file
+      integer :: ie_in_file, nresponse_in_file
+      real :: code_dt_in_file
+      integer :: iky, ie, ios
+      character(len=300) :: problem
+      character(len=100) :: file_name
+
+      ! ------------------------------------------------------------------------
+
+      call region_start('response_matrix')
+      file_name = response_matrix_file_name()
+      problem = ''
+
+      ! 1) proc0 reads the file and checks its format and sizes
+      if (proc0) then
+         open (unit=unit_response_matrix, file=trim(file_name), status='old', action='read', &
+               form='unformatted', iostat=ios)
+         if (ios /= 0) then
+            problem = 'it does not exist'
+         else
+            read (unit_response_matrix, iostat=ios) format_in_file
+            if (ios /= 0 .or. format_in_file /= response_matrix_file_format) then
+               problem = 'it was not written in this format (it may have been written by another version of stella)'
+            end if
+            if (problem == '') then
+               read (unit_response_matrix, iostat=ios) naky_in_file, nfields_in_file, code_dt_in_file
+               if (ios /= 0) then
+                  problem = 'it could not be read'
+               else if (naky_in_file /= naky) then
+                  write (problem, '(A, I0, A, I0)') 'it has naky = ', naky_in_file, ' instead of ', naky
+               else if (nfields_in_file /= nfields) then
+                  write (problem, '(A, I0, A, I0)') 'it has ', nfields_in_file, ' fields instead of ', nfields
+               else if (abs(code_dt_in_file - code_dt) > 1.e-10 * abs(code_dt)) then
+                  write (problem, '(A, ES12.5, A, ES12.5)') 'it was made with the time step code_dt = ', &
+                     code_dt_in_file, ' instead of ', code_dt
+               end if
+            end if
+            do iky = 1, naky
+               if (problem /= '') exit
+               read (unit_response_matrix, iostat=ios) iky_in_file, neigen_in_file
+               if (ios /= 0 .or. iky_in_file /= iky .or. neigen_in_file /= neigen(iky)) then
+                  write (problem, '(A, I0)') 'it has another number of chains of connected kx modes for iky = ', iky
+                  exit
+               end if
+               do ie = 1, neigen(iky)
+                  read (unit_response_matrix, iostat=ios) ie_in_file, nresponse_in_file
+                  if (ios /= 0 .or. ie_in_file /= ie .or. nresponse_in_file /= get_nresponse(iky, ie)) then
+                     write (problem, '(A, I0, A, I0)') 'it has another size of the response matrix for iky = ', &
+                        iky, ' and chain ', ie
+                     exit
+                  end if
+                  read (unit_response_matrix, iostat=ios) response_matrix(iky)%eigen(ie)%idx
+                  if (ios == 0) read (unit_response_matrix, iostat=ios) response_matrix(iky)%eigen(ie)%zloc
+                  if (ios /= 0) then
+                     problem = 'it could not be read'
+                     exit
+                  end if
+               end do
+            end do
+            close (unit_response_matrix)
+         end if
       end if
-   end subroutine read_response_matrix
+
+      ! 2) Every process needs the pivots, and every copy of the factors (the root
+      !    of every shared-memory domain, or every process) is filled
+      call broadcast(problem)
+      if (problem == '') then
+         do iky = 1, naky
+            do ie = 1, neigen(iky)
+               call broadcast(response_matrix(iky)%eigen(ie)%idx)
+               if (shared_response_matrix) then
+                  call broadcast_to_domain_roots(response_matrix(iky)%eigen(ie)%zloc, mpicmplx)
+               else
+                  call broadcast(response_matrix(iky)%eigen(ie)%zloc)
+               end if
+            end do
+         end do
+         if (shared_response_matrix) call fence_shared_window(response_window)
+
+         ! 3) The factors must solve the response matrix of this simulation
+         call check_loaded_response_matrix(problem)
+      end if
+
+      loaded = (problem == '')
+      if (proc0) then
+         if (loaded) then
+            write (*, '(A)') 'The response matrix has been read from '//trim(file_name)//'.'
+         else
+            write (*, '(A)') 'WARNING: the response matrix is not read from '//trim(file_name)//', since '// &
+               trim(problem)//'. It is built instead.'
+         end if
+      end if
+      call region_end('response_matrix')
+
+   end function read_response_matrix_file
+
+   !============================================================================
+   !      Check that the loaded LU factors solve this simulation's matrix
+   !============================================================================
+   ! For every chain, the first and the middle column of every field are built
+   ! for this simulation and solved with the loaded LU factors, which must give
+   ! back the unit vector of that column. <problem> is set if they do not.
+   !============================================================================
+   subroutine check_loaded_response_matrix(problem)
+
+      use mp, only: max_allreduce
+      use arrays, only: response_matrix
+      use grids_kxky, only: naky
+      use grids_extended_zgrid, only: neigen
+      use field_equations, only: nfields
+      use linear_solve, only: lu_back_substitution
+
+      implicit none
+
+      character(len=*), intent(in out) :: problem
+
+      integer :: iky, ie, ifield, k, nresponse, nresponse_per_field
+      integer, dimension(2 * 3) :: icols
+      complex, dimension(:, :), allocatable :: columns
+      real :: error
+
+      ! ------------------------------------------------------------------------
+
+      error = 0.
+      do iky = 1, naky
+         do ie = 1, neigen(iky)
+            nresponse = get_nresponse(iky, ie)
+            nresponse_per_field = nresponse / nfields
+            do ifield = 1, nfields
+               icols(2 * ifield - 1) = (ifield - 1) * nresponse_per_field + 1
+               icols(2 * ifield) = (ifield - 1) * nresponse_per_field + (nresponse_per_field + 1) / 2
+            end do
+            allocate (columns(nresponse, 2 * nfields))
+            call compute_response_matrix_columns(iky, ie, icols(:2 * nfields), columns)
+            do k = 1, 2 * nfields
+               call lu_back_substitution(response_matrix(iky)%eigen(ie)%zloc, response_matrix(iky)%eigen(ie)%idx, columns(:, k))
+               columns(icols(k), k) = columns(icols(k), k) - 1.0
+               error = max(error, maxval(abs(columns(:, k))))
+            end do
+            deallocate (columns)
+         end do
+      end do
+      call max_allreduce(error)
+
+      if (error > load_tolerance) then
+         write (problem, '(A, ES9.2, A)') 'its LU factors do not solve the response matrix of this simulation (error ', &
+            error, '), so the input file was changed after the file was written'
+      end if
+
+   end subroutine check_loaded_response_matrix
 
 
 !###############################################################################
@@ -2325,23 +1666,32 @@ contains
    subroutine finish_response_matrix
 
       use arrays, only: response_matrix
-#if !defined ISO_C_BINDING
+      use mp_shared_memory, only: free_shared_window, finish_shared_memory_domains
 
       implicit none
 
-#else
-      use arrays, only: response_window
+      integer :: iky, ie
 
-      implicit none
-
-      integer :: ierr
-
-      ! ------------------------------------------------------------------------
-
-      if (response_window /= MPI_WIN_NULL) call mpi_win_free(response_window, ierr)
-#endif
-
-      if (allocated(response_matrix)) deallocate (response_matrix)
+      if (allocated(response_matrix)) then
+         do iky = 1, size(response_matrix)
+            if (.not. associated(response_matrix(iky)%eigen)) cycle
+            do ie = 1, size(response_matrix(iky)%eigen)
+               if (shared_response_matrix) then
+                  nullify (response_matrix(iky)%eigen(ie)%zloc)
+               else if (associated(response_matrix(iky)%eigen(ie)%zloc)) then
+                  deallocate (response_matrix(iky)%eigen(ie)%zloc)
+               end if
+               if (associated(response_matrix(iky)%eigen(ie)%idx)) deallocate (response_matrix(iky)%eigen(ie)%idx)
+            end do
+            deallocate (response_matrix(iky)%eigen)
+         end do
+         deallocate (response_matrix)
+      end if
+      if (shared_response_matrix) call free_shared_window(response_window)
+      if (allocated_response_matrix) call finish_shared_memory_domains
+      shared_response_matrix = .false.
+      allocated_response_matrix = .false.
+      builds_response_matrix = .true.
       initialised_response_matrix = .false.
 
    end subroutine finish_response_matrix

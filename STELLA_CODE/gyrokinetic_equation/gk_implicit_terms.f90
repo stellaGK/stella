@@ -41,15 +41,43 @@ module gk_implicit_terms
    public :: advance_implicit_terms
    public :: get_gke_rhs
    public :: sweep_g_zext
+   public :: get_sweep_coefficients, sweep_several_g_zext_with_coefficients
+   public :: sweep_coefficients_type
 
    private
 
+   ! Coefficients of the sweep of the pdf along one chain of the extended z-grid, for one velocity point
+   ! (see get_sweep_coefficients): the pdf at the point izext of the chain follows from the point upwind
+   ! of it as pdf(izext) = (-pdf(izext + sgn) * fac2(izext) + 2 * pdf(izext)) / fac1(izext), from iz1 to iz2;
+   ! the most upwind point is divided by fac_first/2 (zero-incoming BC), or periodic chains add the
+   ! complementary function pdf_cf with the phase factor of the periodic BC
+   type :: sweep_coefficients_type
+      integer :: sgn, iz1, iz2, nz_ext
+      logical :: periodic
+      complex :: fac_first, phase_factor
+      complex, dimension(:), allocatable :: fac1, fac2, pdf_cf
+   end type sweep_coefficients_type
+
    ! Work arrays of get_gke_rhs, sweep_g_zext and the routines they call, which are called for every chain of the
-   ! extended z-grid; allocated by get_chain_work_arrays at the length of the longest chain, so that they are
-   ! not allocated and freed for every chain
+   ! extended z-grid; one set per OpenMP thread, allocated by get_chain_work_arrays at the length of the longest
+   ! chain, so that they are not allocated and freed for every chain
    complex, dimension(:), allocatable :: work_rhs_fields, work_scratch2, work_dpdf_dz, work_field, work_gyro_field
    complex, dimension(:), allocatable :: work_wdrift_ext, work_pdf_cf
    integer, dimension(:), allocatable :: work_iz_from_izext, work_ikx_from_izext, work_iz_ext
+   ! The chains (iky, ie, it) of the extended z-grid in the order of the back substitution (longest first),
+   ! and the length of the longest vector of the response matrix systems (see get_chain_order)
+   integer :: nchains = 0, nresponse_max = 0
+   integer, dimension(:), allocatable :: chain_iky, chain_ie, chain_it
+   ! The smallest system that all threads solve together when there are fewer chains than threads
+   integer, parameter :: nresponse_team_min = 512
+
+   ! The z-dependent factors of the streaming terms of the velocity point work_zfac_ivmu and time step work_zfac_dt,
+   ! one set per OpenMP thread (see get_streaming_zed_factors)
+   real, dimension(:), allocatable :: work_zfac_maxwell, work_zfac_phi, work_zfac_dpdf
+   integer :: work_zfac_ivmu = -1
+   real :: work_zfac_dt = -1.0
+   !$omp threadprivate(work_rhs_fields, work_scratch2, work_dpdf_dz, work_field, work_gyro_field, work_wdrift_ext, work_pdf_cf, work_iz_from_izext, work_ikx_from_izext, work_iz_ext)
+   !$omp threadprivate(work_zfac_maxwell, work_zfac_phi, work_zfac_dpdf, work_zfac_ivmu, work_zfac_dt)
 
 contains
 
@@ -62,9 +90,7 @@ contains
    !****************************************************************************
    subroutine advance_implicit_terms(g, phi, apar, bpar)
 
-      use mp, only: proc0
-      use job_manage, only: time_message
-      use timers, only: time_implicit_advance
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
       use arrays_distribution_function, only: g1, g2
@@ -107,7 +133,7 @@ contains
 
       if (debug) write (*, *) 'implicit_solve::advance_implicit_terms'
       ! Start timer 
-      if (proc0) call time_message(.false., time_implicit_advance(:, 1), ' Implicit time advance')
+      call region_start('implicit_advance')
 
       ! =====================================================================
       ! Allocate arrays that act as source terms for the RHS of the equation
@@ -142,13 +168,16 @@ contains
       ! in parallel streaming or if the guiding center distribution (g = <f>) is evolved
       dist_choice = 'g'
       
-      ! Store g_n from pervious time step 
-      g1 = g
-      g2 = g
+      ! Store g_n from pervious time step. In the flux tube, the 'inhomogeneous' piece of the pdf is
+      ! written to g1 instead, and g keeps g_n until the final sweep, so that g is not copied
+      if (driftkinetic_implicit) then
+         g1 = g
+         g2 = g
+      end if
 
       ! =====================================================================
       ! Advance fields and save phi as phi_old
-      call advance_fields(g2, phi, apar, bpar, dist=trim(dist_choice))
+      call advance_fields(g, phi, apar, bpar, dist=trim(dist_choice))
       phi_old = phi
 
       ! ========================================================================
@@ -205,18 +234,20 @@ contains
             ! FFS will have a RHS source term
             ! modify being passes in will make sure that this source is included
             modify = .true.
-            call update_pdf(modify)
+            call update_pdf(g, g_in=g1, mod=modify)
          !----------------------------------------------------------------------
          !                             Flux Tube simulation
          !----------------------------------------------------------------------
          else
-            call update_pdf
+            ! g_{inh} is stored in g1, and g keeps g^n
+            call update_pdf(g1, g_in=g)
          end if
 
          ! =====================================================================
-         ! We now have g_{inh}^{n+1, i+1} stored in g
+         ! We now have g_{inh}^{n+1, i+1} stored in g (in g1 for the flux tube)
          ! calculate associated fields (phi_{inh}^{n+1, i+1})
          fields_updated = .false. 
+         call region_start('implicit_fields')
          !----------------------------------------------------------------------
          !                      Full Flux Surface simulation
          !----------------------------------------------------------------------
@@ -232,8 +263,9 @@ contains
          !                         Flux Tube simulation
          !----------------------------------------------------------------------
          else
-            call advance_fields(g, phi, apar, bpar, dist=trim(dist_choice)) 
+            call advance_fields(g1, phi, apar, bpar, dist=trim(dist_choice)) 
          end if
+         call region_end('implicit_fields')
 
          ! =====================================================================
          ! Solve response_matrix*(phi^{n+1}-phi^{n*}) = phi_{inh}^{n+1}-phi^{n*}
@@ -241,10 +273,10 @@ contains
          !----------------------------------------------------------------------
          if (use_deltaphi_for_response_matrix) phi = phi - phi_old
          if (use_deltaphi_for_response_matrix .and. include_bpar) bpar = bpar - bpar_old
-         if (proc0) call time_message(.false., time_implicit_advance(:, 3), ' (back substitution)')
+         call region_start('back_substitution')
          ! For Drift kinetic implicit this is full phi^{n+1, i+1}
          call invert_parstream_response(phi, apar, bpar)
-         if (proc0) call time_message(.false., time_implicit_advance(:, 3), ' (back substitution)')
+         call region_end('back_substitution')
          
          ! If using deltaphi formulation, must account for fact that phi = phi^{n+1}-phi^{n*}, but
          ! tupwnd_p should multiply phi^{n+1}
@@ -280,14 +312,14 @@ contains
             ! Pass in modify to include RHS source term
             ! solving for full g = g_{inh} + g_{hom} 
             modify = .true.
-            call update_pdf(modify)
+            call update_pdf(g, g_in=g1, mod=modify)
             g2 = g 
          else
             !-------------------------------------------------------------------
             !                      Flux Tube simulation
             !-------------------------------------------------------------------
-            ! Flux tube routine:
-            call update_pdf
+            ! Flux tube routine: g = g^n is updated in place
+            call update_pdf(g)
          end if
          
          itt = itt + 1
@@ -300,7 +332,7 @@ contains
       if(driftkinetic_implicit) deallocate (fields_source_ffs)
       if(driftkinetic_implicit) deallocate (phi_source_ffs, drifts_source_ffs)
 
-      if (proc0) call time_message(.false., time_implicit_advance(:, 1), ' Stream advance')
+      call region_end('implicit_advance')
 
    contains
 
@@ -310,8 +342,12 @@ contains
       ! For each velocity-space grid point, the algorithm solves for the updated 
       ! distribution function by mapping to the extended zed domain, assembling the RHS,
       ! and sweeping in zed to obtain the new distribtion function.
+      !
+      ! The pdf on the RHS is taken from <g_in> and the new pdf is written to
+      ! <g_out>; without <g_in>, <g_out> is updated in place: every point belongs
+      ! to one chain, which is read completely before it is written.
       !*************************************************************************
-      subroutine update_pdf(mod)
+      subroutine update_pdf(g_out, g_in, mod)
 
          use grids_extended_zgrid, only: neigen
 
@@ -322,17 +358,22 @@ contains
          complex, dimension(:), allocatable :: aparext, aparext_new, aparext_old
          complex, dimension(:), allocatable :: phiffsext
 
+         complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: g_out
+         complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), optional, intent(in) :: g_in
          logical, optional, intent(in) :: mod
          
          !-------------------------------------------------------------------------
           
          if (debug) write (*, *) 'implicit_solve::update_pdf'
          ! Start the timer for the pdf update
-         if (proc0) call time_message(.false., time_implicit_advance(:, 2), ' (bidiagonal solve)')
+         call region_start('bidiagonal_solve')
 
-         ! The scratch arrays are allocated once, at the length of the longest chain
+         ! The scratch arrays are allocated once per thread at the length of the longest chain
          nz_ext_max = maxval(nzext)
 
+         !$omp parallel default(none) &
+         !$omp private(ivmu, iky, it, ie, nz_ext, pdf1, pdf2, phiext, bparext, aparext, aparext_new, aparext_old, phiffsext, ulim) &
+         !$omp shared(vmu_lo, neigen, ntubes, naky, nzext, nz_ext_max, g_in, phi_source, apar_source, apar, apar_old, bpar_source, phi_source_ffs, include_apar, include_bpar, mod, g_out)
          ! pdf1 and pdf2 will be scratch arrays needed to compute the pdf itself,
          ! as well as contributions to the GK equation
          allocate (pdf1(nz_ext_max), pdf2(nz_ext_max))
@@ -356,6 +397,7 @@ contains
          ! the implicit time advance; needed to convert from g^{n} to gbar^{n}
          allocate (aparext_old(nz_ext_max)); aparext_old = 0.0
          if (present(mod)) allocate (phiffsext(nz_ext_max))
+         !$omp do collapse(3)
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             ! Solve for the pdf, given the sources for phi and the pdf on the RHS of the GK equation
             ! we do this on set of connected zed segments at a time
@@ -364,8 +406,12 @@ contains
                   do ie = 1, neigen(iky)
                      ! nz_ext is the number of grid points in the extended zed domain
                      nz_ext = nzext(ie, iky)
-                     ! Map the incoming pdf 'g1' onto the extended zed domain and call it 'pdf1'
-                     call map_to_extended_zgrid(it, ie, iky, g1(iky, :, :, :, ivmu), pdf1(:nz_ext), ulim)
+                     ! Map the incoming pdf 'g_in' (or 'g_out') onto the extended zed domain and call it 'pdf1'
+                     if (present(g_in)) then
+                        call map_to_extended_zgrid(it, ie, iky, g_in(iky, :, :, :, ivmu), pdf1(:nz_ext), ulim)
+                     else
+                        call map_to_extended_zgrid(it, ie, iky, g_out(iky, :, :, :, ivmu), pdf1(:nz_ext), ulim)
+                     end if
                      ! Map the incoming potential 'phi_source' onto the extended zed domain and call it 'phiext'
                      call map_to_extended_zgrid(it, ie, iky, phi_source(iky, :, :, :), phiext(:nz_ext), ulim)
                      ! Map incoming parallel magnetic vector potetial 'apar_sosurce' onto
@@ -392,17 +438,20 @@ contains
                      ! the rhs is input as 'pdf2' and over-written with the updated solution for the pdf
                      call sweep_g_zext(iky, ie, it, ivmu, pdf2(:nz_ext))
                      ! Map the pdf 'pdf2' from the extended zed domain
-                     ! to the standard zed domain; the mapped pdf is called 'g'
-                     call map_from_extended_zgrid(it, ie, iky, pdf2(:nz_ext), g(iky, :, :, :, ivmu))
+                     ! to the standard zed domain; the mapped pdf is called 'g_out'
+                     ! Every point of g belongs to one chain (ie, it), so the threads write to different points
+                     call map_from_extended_zgrid(it, ie, iky, pdf2(:nz_ext), g_out(iky, :, :, :, ivmu))
                   end do
                end do
             end do
          end do
+         !$omp end do
          deallocate (pdf1, pdf2, phiext, aparext, aparext_new, aparext_old, bparext)
          if (present(mod)) deallocate (phiffsext)
+         !$omp end parallel
 
          ! Stop the timer for the pdf update
-         if (proc0) call time_message(.false., time_implicit_advance(:, 2), ' (bidiagonal solve)')
+         call region_end('bidiagonal_solve')
 
       end subroutine update_pdf
 
@@ -437,7 +486,7 @@ contains
       ! nz_ext is the number of grid points in this extended zed domain
       nz_ext = size(pdf)
 
-      ! Allocate the work arrays if they are shorter than the chain
+      ! Allocate the work arrays of this thread if they are shorter than the chain
       call get_chain_work_arrays(nz_ext)
 
       ! work_rhs_fields will be the contribution to the GKE RHS from the given fields
@@ -514,16 +563,9 @@ contains
    !****************************************************************************
    subroutine get_contributions_from_phi(phi, ivmu, iky, iz_from_izext, ikx_from_izext, scratch, rhs)
 
-      use grids_time, only: code_dt
-      use grids_species, only: spec
-      use grids_z, only: nzgrid
-      use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac, maxwell_mu_avg
-      use grids_velocity, only: vpa
       use parameters_numerical, only: driftkinetic_implicit
       use parameters_numerical, only: drifts_implicit
-      use parallelisation_layouts, only: vmu_lo, iv_idx, imu_idx, is_idx
-      use neoclassical_terms, only: include_neoclassical_terms
-      use neoclassical_terms, only: dfneo_dvpa
+      use parallelisation_layouts, only: vmu_lo, iv_idx
 
       implicit none
 
@@ -532,16 +574,13 @@ contains
       integer, dimension(:), intent(in) :: iz_from_izext, ikx_from_izext
       complex, dimension(:), intent(out) :: scratch, rhs
 
-      real, dimension(-nzgrid:nzgrid) :: z_scratch
-      integer :: ia, iz, iv, imu, is
+      integer :: ia, iv
       integer :: nz_ext
 
       !-------------------------------------------------------------------------
 
       ia = 1
       iv = iv_idx(vmu_lo, ivmu)
-      imu = imu_idx(vmu_lo, ivmu)
-      is = is_idx(vmu_lo, ivmu)
 
       ! nz_ext is the number of grid points in the extended zed domain
       nz_ext = size(phi)
@@ -576,9 +615,6 @@ contains
 
          use grids_extended_zgrid, only: fill_zext_ghost_zones
          use gk_parallel_streaming, only: get_zed_derivative_extended_domain
-         use gk_parallel_streaming, only: center_zed
-         use gk_parallel_streaming, only: b_dot_gradz_centeredinz, stream_sign
-         use parameters_numerical, only: driftkinetic_implicit
 
          integer :: izext
          complex :: scratch_left, scratch_right
@@ -592,46 +628,18 @@ contains
          ! Obtain the zed derivative of <phi> (stored in scratch) and store in rhs
          call get_zed_derivative_extended_domain(iv, scratch, scratch_left, scratch_right, rhs)
 
-         ! Center the Maxwellian factor in mu and store in dummy variable z_scratch
-         if(driftkinetic_implicit) then
-            z_scratch = maxwell_mu_avg(ia, :, imu, is)
-            call center_zed(iv, z_scratch, -nzgrid)
-         else
-            z_scratch = maxwell_mu(ia, :, imu, is)
-            call center_zed(iv, z_scratch, -nzgrid)
-         end if
+         ! The z-dependent factors of this velocity point (see get_streaming_zed_factors)
+         call get_streaming_zed_factors(ivmu)
 
-         ! Multiply by Maxwellian factor
+         ! Multiply by the Maxwellian factor, centred in zed
          do izext = 1, nz_ext
-            rhs(izext) = rhs(izext) * z_scratch(iz_from_izext(izext))
+            rhs(izext) = rhs(izext) * work_zfac_maxwell(iz_from_izext(izext))
          end do         
-
-         ! NB: could do this once at beginning of simulation to speed things up
-         ! this is vpa*Z/T*exp(-vpa^2)
-         z_scratch = vpa(iv) * spec(is)%zt * maxwell_vpa(iv, is) * maxwell_fac(is)
-         ! If including neoclassical correction to equilibrium distribution function
-         ! then must also account for -vpa*dF_neo/dvpa*Z/T
-         ! CHECK TO ENSURE THAT DFNEO_DVPA EXCLUDES EXP(-MU*B/T) FACTOR !!
-         if (include_neoclassical_terms) then
-            do iz = -nzgrid, nzgrid
-               z_scratch(iz) = z_scratch(iz) - 0.5 * dfneo_dvpa(ia, iz, ivmu) * spec(is)%zt
-            end do
-            call center_zed(iv, z_scratch, -nzgrid)
-         end if
-
-         ! Make sure to use the correctly centered (b . grad z) pre-factor 
-         ! This will depend on the sign of vpa
-         ! Note that stream_sign = -1 corresponds to positive advection velocity
-         if (stream_sign(iv) > 0) then
-            z_scratch = z_scratch * b_dot_gradz_centeredinz(:, -1) * code_dt * spec(is)%stm_psi0
-         else
-            z_scratch = z_scratch * b_dot_gradz_centeredinz(:, 1) * code_dt * spec(is)%stm_psi0
-         end if
 
          ! Add -(b . grad z)*F_0*J_0*phi term to the RHS of the GK equaiton
          ! NB: the upwinding factor is added in the main advance_implicit_terms routine
          do izext = 1, nz_ext
-            rhs(izext) = -z_scratch(iz_from_izext(izext)) * rhs(izext)
+            rhs(izext) = -work_zfac_phi(iz_from_izext(izext)) * rhs(izext)
          end do
 
       end subroutine add_streaming_contribution_phi
@@ -1043,7 +1051,7 @@ contains
    !****************************************************************************
    subroutine gyro_average_zext(iky, ivmu, ikx_from_izext, iz_from_izext, fld, gyro_fld)
 
-      use calculations_gyro_averages, only: gyro_average
+      use arrays_gyro_averages, only: aj0x, aj_index
 
       implicit none
 
@@ -1052,14 +1060,16 @@ contains
       complex, dimension(:), intent(in) :: fld
       complex, dimension(:), intent(out) :: gyro_fld
 
-      integer :: izext, nz_ext
+      integer :: izext, nz_ext, imus
 
       !-------------------------------------------------------------------------
 
       nz_ext = size(fld)
 
+      ! The same as gyro_average for one point, written out so that it is not a call for every point
+      imus = aj_index(ivmu)
       do izext = 1, nz_ext
-         call gyro_average(fld(izext), iky, ikx_from_izext(izext), iz_from_izext(izext), ivmu, gyro_fld(izext))
+         gyro_fld(izext) = aj0x(iky, ikx_from_izext(izext), iz_from_izext(izext), imus) * fld(izext)
       end do
 
    end subroutine gyro_average_zext
@@ -1072,7 +1082,7 @@ contains
    !****************************************************************************
    subroutine gyro_average_j1_zext(iky, ivmu, ikx_from_izext, iz_from_izext, fld, gyro_fld)
 
-      use calculations_gyro_averages, only: gyro_average_j1
+      use arrays_gyro_averages, only: aj1x, aj_index
 
       implicit none
 
@@ -1081,14 +1091,16 @@ contains
       complex, dimension(:), intent(in) :: fld
       complex, dimension(:), intent(out) :: gyro_fld
 
-      integer :: izext, nz_ext
+      integer :: izext, nz_ext, imus
 
       !-------------------------------------------------------------------------
 
       nz_ext = size(fld)
 
+      ! The same as gyro_average_j1 for one point, written out so that it is not a call for every point
+      imus = aj_index(ivmu)
       do izext = 1, nz_ext
-         call gyro_average_j1(fld(izext), iky, ikx_from_izext(izext), iz_from_izext(izext), ivmu, gyro_fld(izext))
+         gyro_fld(izext) = aj1x(iky, ikx_from_izext(izext), iz_from_izext(izext), imus) * fld(izext)
       end do
 
    end subroutine gyro_average_j1_zext
@@ -1105,17 +1117,12 @@ contains
    subroutine get_contributions_from_pdf(pdf, apar, ivmu, iky, ie, rhs, source_ffs)
 
       use constants, only: zi
-      use grids_time, only: code_dt
       use parameters_physics, only: include_apar
-      use grids_species, only: spec
-      use grids_z, only: nzgrid
       use grids_kxky, only: aky, akx, kx_shift
-      use grids_velocity, only: vpa
-      use parallelisation_layouts, only: vmu_lo, iv_idx, is_idx
+      use parallelisation_layouts, only: vmu_lo, iv_idx
       use parameters_numerical, only: time_upwind_minus
       use parameters_numerical, only: drifts_implicit
       use gk_parallel_streaming, only: get_zed_derivative_extended_domain, center_zed
-      use gk_parallel_streaming, only: b_dot_gradz_centeredinz, stream_sign
       use arrays, only: wdriftx_g, wdrifty_g
       use grids_extended_zgrid, only: fill_zext_ghost_zones
       use grids_extended_zgrid, only: map_to_iz_ikx_from_izext
@@ -1127,9 +1134,7 @@ contains
       integer, intent(in) :: ivmu, iky, ie
       complex, dimension(:), intent(out) :: rhs
 
-      real, dimension(-nzgrid:nzgrid) :: b_dot_gradz_fac
-      real :: constant_factor
-      integer :: iv, is, iz
+      integer :: iv, iz
       integer :: ia, ikx
 
       integer :: nz_ext, izext
@@ -1141,7 +1146,6 @@ contains
 
       ia = 1
       iv = iv_idx(vmu_lo, ivmu)
-      is = is_idx(vmu_lo, ivmu)
 
       ! nz_ext is the number of grid points in the extended zed domain
       nz_ext = size(pdf)
@@ -1157,14 +1161,8 @@ contains
       ! Obtain the zed derivative of the pdf and store in work_dpdf_dz
       call get_zed_derivative_extended_domain(iv, pdf, pdf_left, pdf_right, work_dpdf_dz(:nz_ext))
 
-      ! Compute the z-independent factor appearing in front of the d(pdf)/dz term on the RHS of the Gk equation
-      constant_factor = -code_dt * spec(is)%stm_psi0 * vpa(iv) * time_upwind_minus
-      ! Use the correctly centered (b . grad z) pre-factor for this sign of vpa
-      if (stream_sign(iv) > 0) then
-         b_dot_gradz_fac = b_dot_gradz_centeredinz(:, -1) * constant_factor
-      else
-         b_dot_gradz_fac = b_dot_gradz_centeredinz(:, 1) * constant_factor
-      end if
+      ! The factor in front of the d(pdf)/dz term on the RHS of the Gk equation (see get_streaming_zed_factors)
+      call get_streaming_zed_factors(ivmu)
 
       rhs = pdf
       ! If advancing apar, need to use gbar rather than g=<f> for part of source on RHS of GKE,
@@ -1192,11 +1190,11 @@ contains
       ! If we are on a full flux surface, then we have an additional source term
       if(present(source_ffs)) then 
          do izext = 1, nz_ext
-            rhs(izext) = rhs(izext) + b_dot_gradz_fac(work_iz_from_izext(izext)) * work_dpdf_dz(izext) + source_ffs(izext)
+            rhs(izext) = rhs(izext) + work_zfac_dpdf(work_iz_from_izext(izext)) * work_dpdf_dz(izext) + source_ffs(izext)
          end do
       else
          do izext = 1, nz_ext
-            rhs(izext) = rhs(izext) + b_dot_gradz_fac(work_iz_from_izext(izext)) * work_dpdf_dz(izext)
+            rhs(izext) = rhs(izext) + work_zfac_dpdf(work_iz_from_izext(izext)) * work_dpdf_dz(izext)
          end do
       end if
 
@@ -1253,7 +1251,7 @@ contains
       iv = iv_idx(vmu_lo, ivmu)
       is = is_idx(vmu_lo, ivmu)
 
-      ! Allocate the work arrays if they are shorter than the chain
+      ! Allocate the work arrays of this thread if they are shorter than the chain
       nz_ext = size(pdf)
       call get_chain_work_arrays(nz_ext)
 
@@ -1349,7 +1347,7 @@ contains
       integer, dimension(:), intent(in) :: iz_ext
 
       integer :: izext
-      real :: stream_term
+      real :: stream_term, fac1_real, fac2_real
       real :: tupwnd_p, zupwnd_p, zupwnd_m
       complex :: wd_factor, wd_factor_up, fac1, fac2
 
@@ -1359,10 +1357,6 @@ contains
       zupwnd_p = 2.0 * zed_upwind_plus
       zupwnd_m = 2.0 * zed_upwind_minus
 
-      ! wd_factor will be modified from below unity to account for magnetic drifts
-      ! if the drifts are treated implicitly
-      wd_factor = 1.0
-
       do izext = iz1 - sgn, iz2, -sgn
          if (non_twisting) then
             iz = iz_ext(izext)
@@ -1371,26 +1365,356 @@ contains
          else
             iz = iz - sgn
          end if
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
          ! The drift term is cell-centred in z in the same way as on the RHS (center_zed of wdrift * g),
          ! so every point keeps its own drift frequency
+         ! pdf(izext) = (2 pdf(izext) - fac2 * pdf(izext + sgn)) / fac1 is computed with the coefficients 2 / fac1 and
+         ! fac2 / fac1, which do not depend on the pdf, so that only a multiplication and a subtraction wait for the
+         ! previous point of this recurrence, instead of a (complex) division, which takes several times longer
          if (drifts_implicit) then
             wd_factor = 1.0 + 0.5 * tupwnd_p * wdrift_ext(izext)
             wd_factor_up = 1.0 + 0.5 * tupwnd_p * wdrift_ext(izext + sgn)
+            fac1 = zupwnd_p * wd_factor + sgn * stream_term
+            fac2 = zupwnd_m * wd_factor_up - sgn * stream_term
+            fac1 = 1.0 / fac1
+            pdf(izext) = (2.0 * fac1) * pdf(izext) - (fac2 * fac1) * pdf(izext + sgn)
          else
-            wd_factor_up = 1.0
+            ! Without the drifts the factors are real
+            fac1_real = 1.0 / (zupwnd_p + sgn * stream_term)
+            fac2_real = zupwnd_m - sgn * stream_term
+            pdf(izext) = (2.0 * fac1_real) * pdf(izext) - (fac2_real * fac1_real) * pdf(izext + sgn)
          end if
-         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
-         fac1 = zupwnd_p * wd_factor + sgn * stream_term
-         fac2 = zupwnd_m * wd_factor_up - sgn * stream_term
-         pdf(izext) = (-pdf(izext + sgn) * fac2 + 2.0 * pdf(izext)) / fac1
       end do
 
    end subroutine get_updated_pdf
 
    !****************************************************************************
+   !                    COEFFICIENTS OF THE SWEEP OF G IN ZED
+   !****************************************************************************
+   ! Computes the coefficients of the sweep of chain <ie> of <iky> for the
+   ! velocity point <ivmu> (see sweep_g_zext) into <coefficients>, whose arrays
+   ! are (re)allocated if they are shorter than the chain. For periodic chains
+   ! this includes the complementary function, which does not depend on the pdf.
+   ! These are the factors that get_updated_pdf computes inside its recurrence:
+   ! the response matrix sweeps many unit impulses with the same coefficients, so
+   ! it computes them once, while the time step uses them once per chain and
+   ! keeps computing them inside the recurrence, where they cost no extra time
+   ! (storing them first made the implicit streaming of the time steps slower).
+   !****************************************************************************
+   subroutine get_sweep_coefficients(iky, ie, ivmu, coefficients)
+
+      use constants, only: zi
+      use grids_z, only: nzgrid, delzed
+      use parameters_numerical, only: drifts_implicit
+      use parameters_numerical, only: zed_upwind_plus, zed_upwind_minus
+      use parameters_numerical, only: time_upwind_plus
+      use grids_kxky, only: akx, aky, kx_shift
+      use arrays, only: wdriftx_g, wdrifty_g
+      use grids_extended_zgrid, only: map_to_iz_ikx_from_izext, nzext, izext_iz
+      use grids_kxky, only: non_twisting
+      use grids_extended_zgrid, only: periodic, phase_shift
+      use gk_parallel_streaming, only: stream_sign, stream_c
+      use parallelisation_layouts, only: vmu_lo, iv_idx, is_idx
+
+      implicit none
+
+      integer, intent(in) :: iky, ie, ivmu
+      type(sweep_coefficients_type), intent(in out) :: coefficients
+
+      complex :: wd_factor, wd_factor_up
+      real :: zupwnd_p, zupwnd_m, tupwnd_p
+      real :: stream_term
+      integer :: iz, ikx, ia
+      integer :: iv, is
+      integer :: sgn, iz1, iz2, izext, nz_ext
+
+      !-------------------------------------------------------------------------
+
+      iv = iv_idx(vmu_lo, ivmu)
+      is = is_idx(vmu_lo, ivmu)
+
+      ! Allocate the work arrays of this thread if they are shorter than the chain
+      nz_ext = nzext(ie, iky)
+      call get_chain_work_arrays(nz_ext)
+      if (allocated(coefficients%fac1)) then
+         if (size(coefficients%fac1) < nz_ext) deallocate (coefficients%fac1, coefficients%fac2, coefficients%pdf_cf)
+      end if
+      if (.not. allocated(coefficients%fac1)) then
+         allocate (coefficients%fac1(nz_ext), coefficients%fac2(nz_ext), coefficients%pdf_cf(nz_ext))
+      end if
+
+      sgn = stream_sign(iv)
+      ! Avoid repeated calculation of constants
+      zupwnd_p = 2.0 * zed_upwind_plus
+      zupwnd_m = 2.0 * zed_upwind_minus
+      tupwnd_p = 2.0 * time_upwind_plus
+
+      ! If treating magentic drifts implicitly in time,
+      ! get the drift frequency on the extended zed grid
+      if (drifts_implicit) then
+         ia = 1
+         ! Sum up the kx and ky contributions to the magnetic drift frequency at every point of the chain.
+         ! The drift frequency is a coefficient, not a field, so it must not pick up the phase factor of the
+         ! twist-and-shift boundary condition that map_to_extended_zgrid applies to the segments of a chain
+         call map_to_iz_ikx_from_izext(iky, ie, work_iz_from_izext(:nz_ext), work_ikx_from_izext(:nz_ext))
+         do izext = 1, nz_ext
+            iz = work_iz_from_izext(izext)
+            ikx = work_ikx_from_izext(izext)
+            work_wdrift_ext(izext) = -zi * (wdriftx_g(ia, iz, ivmu) * (akx(ikx) + kx_shift(iky, iz)) + wdrifty_g(ia, iz, ivmu) * aky(iky))
+         end do
+      end if
+      ! Determine the starting and ending indices for sweep over the extended zed grid.
+      ! As we are using a zero-incoming BC, these indices depend on the sign of the advection velocity
+      ! note that sgn < 0 actually corresponds to positive advection velocity
+      if (sgn < 0) then
+         iz1 = 1; iz2 = nz_ext
+      else
+         iz1 = nz_ext; iz2 = 1
+      end if
+      coefficients%sgn = sgn
+      coefficients%iz1 = iz1
+      coefficients%iz2 = iz2
+      coefficients%nz_ext = nz_ext
+      coefficients%periodic = periodic(iky)
+
+      ! The chains of the non-twisting flux tube can start and end at any z, so the z index of
+      ! every point of the chain is taken from the chain itself (the chains of the twist-and-shift
+      ! BC always run from z(-nzgrid) to z(nzgrid), and the loop below steps through z)
+      if (non_twisting) then
+         do izext = 1, nz_ext
+            work_iz_ext(izext) = izext_iz(izext, ie, iky)
+         end do
+      end if
+
+      ! Specially treat the most upwind grid point (only used without periodic BC)
+      iz = sgn * nzgrid
+      if (.not. periodic(iky)) then
+         if (non_twisting) iz = work_iz_ext(iz1)
+         wd_factor = 1.0
+         if (drifts_implicit) wd_factor = 1.0 + 0.5 * tupwnd_p * work_wdrift_ext(iz1)
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
+         coefficients%fac_first = zupwnd_p * wd_factor + sgn * stream_term
+      end if
+
+      ! wd_factor will be modified from below unity to account for magnetic drifts
+      ! if the drifts are treated implicitly
+      wd_factor = 1.0
+      do izext = iz1 - sgn, iz2, -sgn
+         if (non_twisting) then
+            iz = work_iz_ext(izext)
+         else if (iz == -sgn * nzgrid) then
+            iz = sgn * nzgrid - sgn
+         else
+            iz = iz - sgn
+         end if
+         ! The drift term is cell-centred in z in the same way as on the RHS (center_zed of wdrift * g),
+         ! so every point keeps its own drift frequency
+         if (drifts_implicit) then
+            wd_factor = 1.0 + 0.5 * tupwnd_p * work_wdrift_ext(izext)
+            wd_factor_up = 1.0 + 0.5 * tupwnd_p * work_wdrift_ext(izext + sgn)
+         else
+            wd_factor_up = 1.0
+         end if
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
+         coefficients%fac1(izext) = zupwnd_p * wd_factor + sgn * stream_term
+         coefficients%fac2(izext) = zupwnd_m * wd_factor_up - sgn * stream_term
+      end do
+
+      ! The case of periodic BC must be treated separately from the zero-incoming-BC case.
+      ! To enforce periodicity, the pdf is decomposed into a particular integral and the
+      ! complementary function, which is calculated here with unit BC and no source
+      if (periodic(iky)) then
+         coefficients%pdf_cf(:nz_ext) = 0.0; coefficients%pdf_cf(iz1) = 1.0
+         call get_updated_pdf_with_coefficients(coefficients, iz1 - sgn, coefficients%pdf_cf(:nz_ext))
+         coefficients%phase_factor = phase_shift(iky)**(-sgn)
+      end if
+
+   end subroutine get_sweep_coefficients
+
+   !****************************************************************************
+   !       SWEEP SEVERAL PDFS IN ZED WITH THE SAME COEFFICIENTS AT ONCE
+   !****************************************************************************
+   ! The same as sweep_g_zext_with_coefficients for the <npdf> pdfs pdf(1:npdf, :),
+   ! which are swept together, since the sweep of one pdf is a recurrence whose
+   ! steps cannot overlap, while those of different pdfs can. Every pdf gets
+   ! exactly the same values as if it were swept on its own. If <istart> is
+   ! present, the rhs of all pdfs is zero upwind of the point <istart>.
+   !****************************************************************************
+   subroutine sweep_several_g_zext_with_coefficients(coefficients, npdf, pdf, istart)
+
+      implicit none
+
+      type(sweep_coefficients_type), intent(in) :: coefficients
+      integer, intent(in) :: npdf
+      complex, dimension(:, :), intent(in out) :: pdf
+      integer, intent(in), optional :: istart
+
+      integer :: sgn, iz1, iz2, ifirst, izext, j
+      complex, dimension(npdf) :: factor
+
+      !-------------------------------------------------------------------------
+
+      sgn = coefficients%sgn
+      iz1 = coefficients%iz1
+      iz2 = coefficients%iz2
+
+      ! First point of the sweep (see sweep_g_zext_with_coefficients)
+      ifirst = iz1 - sgn
+      if (present(istart)) then
+         if ((istart - ifirst) * (-sgn) > 0) ifirst = istart
+      end if
+
+      ! Calculate the particular integral, with zero BC, for periodic BC, or
+      ! specially treat the most upwind grid point for the zero-incoming BC
+      if (coefficients%periodic) then
+         pdf(:npdf, iz1) = 0.0
+      else if (ifirst == iz1 - sgn) then
+         do j = 1, npdf
+            pdf(j, iz1) = pdf(j, iz1) * 2.0 / coefficients%fac_first
+         end do
+      end if
+
+      ! Sweep over the rest of the extended zed domain
+      do izext = ifirst, iz2, -sgn
+         do j = 1, npdf
+            pdf(j, izext) = (-pdf(j, izext + sgn) * coefficients%fac2(izext) + 2.0 * pdf(j, izext)) / coefficients%fac1(izext)
+         end do
+      end do
+
+      ! Construct pdf = pdf_PI + (pdf_PI(zend)/(1-pdf_CF(zend))) * pdf_CF
+      if (coefficients%periodic) then
+         do j = 1, npdf
+            factor(j) = coefficients%phase_factor * pdf(j, iz2) / (1.0 - coefficients%phase_factor * coefficients%pdf_cf(iz2))
+         end do
+         do izext = 1, coefficients%nz_ext
+            do j = 1, npdf
+               pdf(j, izext) = pdf(j, izext) + factor(j) * coefficients%pdf_cf(izext)
+            end do
+         end do
+      end if
+
+   end subroutine sweep_several_g_zext_with_coefficients
+
+   !****************************************************************************
+   ! Update the pdf from the point <ifirst> to the downwind end of the chain, with
+   ! the coefficients of get_sweep_coefficients
+   !****************************************************************************
+   subroutine get_updated_pdf_with_coefficients(coefficients, ifirst, pdf)
+
+      implicit none
+
+      type(sweep_coefficients_type), intent(in) :: coefficients
+      integer, intent(in) :: ifirst
+      complex, dimension(:), intent(in out) :: pdf
+
+      integer :: izext, sgn
+
+      !-------------------------------------------------------------------------
+
+      sgn = coefficients%sgn
+      do izext = ifirst, coefficients%iz2, -sgn
+         pdf(izext) = (-pdf(izext + sgn) * coefficients%fac2(izext) + 2.0 * pdf(izext)) / coefficients%fac1(izext)
+      end do
+
+   end subroutine get_updated_pdf_with_coefficients
+
+   !****************************************************************************
+   !               Z-DEPENDENT FACTORS OF THE STREAMING TERMS
+   !****************************************************************************
+   ! The factors of the streaming terms on the RHS of the GK equation depend on
+   ! z and on the velocity point, but not on the chain. They are kept per thread
+   ! (see the module variables) for the last velocity point and time step, since
+   ! the chains of one velocity point are mostly done one after the other, so
+   ! that they are not computed again for every chain:
+   !     work_zfac_maxwell  the Maxwellian factor in mu, centred in zed;
+   !     work_zfac_phi      the factor in front of the phi term, vpa * Z/T *
+   !                        exp(-vpa^2) * (b . grad z) * dt * vth (the cell-centred
+   !                        b . grad z of the sign of vpa);
+   !     work_zfac_dpdf     the factor in front of d(pdf)/dz, -dt * vth * vpa *
+   !                        time_upwind_minus * (b . grad z).
+   !****************************************************************************
+   subroutine get_streaming_zed_factors(ivmu)
+
+      use grids_time, only: code_dt
+      use grids_species, only: spec
+      use grids_z, only: nzgrid
+      use grids_velocity, only: maxwell_vpa, maxwell_mu, maxwell_fac, maxwell_mu_avg
+      use grids_velocity, only: vpa
+      use parameters_numerical, only: driftkinetic_implicit
+      use parameters_numerical, only: time_upwind_minus
+      use parallelisation_layouts, only: vmu_lo, iv_idx, imu_idx, is_idx
+      use neoclassical_terms, only: include_neoclassical_terms
+      use neoclassical_terms, only: dfneo_dvpa
+      use gk_parallel_streaming, only: center_zed
+      use gk_parallel_streaming, only: b_dot_gradz_centeredinz, stream_sign
+
+      implicit none
+
+      integer, intent(in) :: ivmu
+
+      integer :: ia, iz, iv, imu, is
+      real :: constant_factor
+
+      !-------------------------------------------------------------------------
+
+      if (ivmu == work_zfac_ivmu .and. code_dt == work_zfac_dt) return
+
+      if (.not. allocated(work_zfac_maxwell)) then
+         allocate (work_zfac_maxwell(-nzgrid:nzgrid), work_zfac_phi(-nzgrid:nzgrid), work_zfac_dpdf(-nzgrid:nzgrid))
+      end if
+
+      ia = 1
+      iv = iv_idx(vmu_lo, ivmu)
+      imu = imu_idx(vmu_lo, ivmu)
+      is = is_idx(vmu_lo, ivmu)
+
+      ! Center the Maxwellian factor in mu
+      if (driftkinetic_implicit) then
+         work_zfac_maxwell = maxwell_mu_avg(ia, :, imu, is)
+      else
+         work_zfac_maxwell = maxwell_mu(ia, :, imu, is)
+      end if
+      call center_zed(iv, work_zfac_maxwell, -nzgrid)
+
+      ! this is vpa*Z/T*exp(-vpa^2)
+      work_zfac_phi = vpa(iv) * spec(is)%zt * maxwell_vpa(iv, is) * maxwell_fac(is)
+      ! If including neoclassical correction to equilibrium distribution function
+      ! then must also account for -vpa*dF_neo/dvpa*Z/T
+      ! CHECK TO ENSURE THAT DFNEO_DVPA EXCLUDES EXP(-MU*B/T) FACTOR !!
+      if (include_neoclassical_terms) then
+         do iz = -nzgrid, nzgrid
+            work_zfac_phi(iz) = work_zfac_phi(iz) - 0.5 * dfneo_dvpa(ia, iz, ivmu) * spec(is)%zt
+         end do
+         call center_zed(iv, work_zfac_phi, -nzgrid)
+      end if
+
+      ! Make sure to use the correctly centered (b . grad z) pre-factor 
+      ! This will depend on the sign of vpa
+      ! Note that stream_sign = -1 corresponds to positive advection velocity
+      if (stream_sign(iv) > 0) then
+         work_zfac_phi = work_zfac_phi * b_dot_gradz_centeredinz(:, -1) * code_dt * spec(is)%stm_psi0
+      else
+         work_zfac_phi = work_zfac_phi * b_dot_gradz_centeredinz(:, 1) * code_dt * spec(is)%stm_psi0
+      end if
+
+      ! Compute the z-independent factor appearing in front of the d(pdf)/dz term on the RHS of the Gk equation
+      constant_factor = -code_dt * spec(is)%stm_psi0 * vpa(iv) * time_upwind_minus
+      ! Use the correctly centered (b . grad z) pre-factor for this sign of vpa
+      if (stream_sign(iv) > 0) then
+         work_zfac_dpdf = b_dot_gradz_centeredinz(:, -1) * constant_factor
+      else
+         work_zfac_dpdf = b_dot_gradz_centeredinz(:, 1) * constant_factor
+      end if
+
+      work_zfac_ivmu = ivmu
+      work_zfac_dt = code_dt
+
+   end subroutine get_streaming_zed_factors
+
+   !****************************************************************************
    !                  WORK ARRAYS OF THE SWEEP OVER THE CHAINS
    !****************************************************************************
-   ! Allocate the work arrays (see the module variables)
+   ! Allocate the work arrays of this OpenMP thread (see the module variables)
    ! if they are shorter than nz_ext, at the length of the longest chain
    !****************************************************************************
    subroutine get_chain_work_arrays(nz_ext)
@@ -1482,145 +1806,289 @@ contains
    !****************************************************************************
    ! use the LU-decomposed response matrix and the contributions from the
    ! 'inhomogeneous' fields (phi, apar) to solve for (phi^{n+1}, apar^{n+1})
+   !
+   ! Every chain (iky, ie, it) of the extended z-grid has its own response matrix,
+   ! and every point of the fields belongs to one chain, so the chains are solved
+   ! independently. When there are at least as many chains as OpenMP threads, the
+   ! threads take the chains one at a time, the longest chains (the largest
+   ! matrices) first, so that the threads finish at about the same time. With
+   ! fewer chains than threads (e.g. a linear run with one long chain) all threads
+   ! solve every chain of at least <nresponse_team_min> unknowns together (see
+   ! lu_back_substitution_team), whose result does not depend on the number of
+   ! threads and agrees with the LAPACK solve of one thread to round-off.
    !****************************************************************************
    subroutine invert_parstream_response(phi, apar, bpar)
 
-      use linear_solve, only: lu_back_substitution
-      use parameters_physics, only: include_apar, include_bpar
-      use grids_z, only: nzgrid, ntubes
-      use grids_extended_zgrid, only: neigen
-      use grids_extended_zgrid, only: nzext
-      use grids_extended_zgrid, only: map_to_extended_zgrid
-      use grids_extended_zgrid, only: map_from_extended_zgrid
-      use grids_extended_zgrid, only: izext_ikx
-      use grids_extended_zgrid, only: periodic, phase_shift
-      use grids_kxky, only: non_twisting
-      use grids_kxky, only: naky
-      use field_equations, only: nfields
+      !$ use omp_lib, only: omp_get_max_threads
+      use linear_solve, only: lu_back_substitution, lu_back_substitution_team
+      use grids_z, only: nzgrid
       use arrays, only: response_matrix
 
       implicit none
 
       complex, dimension(:, :, -nzgrid:, :), intent(in out) :: phi, apar, bpar
 
-      integer :: iky, ie, it, ulim
-      integer :: ikx
-      integer :: offset_apar, offset_bpar
-      integer :: nresponse_per_field, nresponse, nzp, nz_ext
-      complex, dimension(:), allocatable :: fld_ext, phi_ext, apar_ext, bpar_ext
+      integer :: ichain, iky, ie, nresponse, nthreads
+      logical :: solve_chains_together
       complex, dimension(:), allocatable :: fld
 
       !-------------------------------------------------------------------------
 
       if (debug) write (*, *) 'implicit_solve::invert_parstream_response'
 
-      ! Put the fields onto the extended zed grid and use LU back substitution
-      do iky = 1, naky
-         ! Avoid double counting of periodic endpoints for zonal (and any other periodic) modes.
-         ! In the non-twisting flux tube a periodic chain can change kx along z, so it uses the
-         ! general branch below, which maps the chain to the extended zed grid
-         if (periodic(iky) .and. .not. non_twisting) then
-            nzp = 2 * nzgrid
-            allocate (fld(nzp * nfields))
-            ! Set offset integers for array slices involving apar and bpar
-            if (include_apar) then
-               offset_apar = nzp
+      ! The chains of this process, the longest first
+      call get_chain_order
+
+      nthreads = 1
+      !$ nthreads = omp_get_max_threads()
+      solve_chains_together = (nchains < nthreads)
+
+      if (solve_chains_together) then
+         ! All threads solve one chain at a time, in the shared vector <fld>
+         allocate (fld(nresponse_max + 1))
+         !$omp parallel default(none) &
+         !$omp private(ichain, iky, ie) &
+         !$omp shared(nchains, chain_iky, chain_ie, chain_it, phi, apar, bpar, fld, nresponse, response_matrix)
+         do ichain = 1, nchains
+            iky = chain_iky(ichain)
+            ie = chain_ie(ichain)
+            !$omp single
+            call pack_chain(iky, ie, chain_it(ichain), phi, apar, bpar, fld, nresponse)
+            !$omp end single
+            if (nresponse >= nresponse_team_min) then
+               call lu_back_substitution_team(response_matrix(iky)%eigen(ie)%zloc, &
+                                              response_matrix(iky)%eigen(ie)%idx, fld(:nresponse))
+               !$omp single
+               call unpack_chain(iky, ie, chain_it(ichain), fld, phi, apar, bpar)
+               !$omp end single
             else
-               offset_apar = 0
+               ! A small system is solved faster by one thread than with the barriers of the shared solve
+               !$omp single
+               call lu_back_substitution(response_matrix(iky)%eigen(ie)%zloc, &
+                                         response_matrix(iky)%eigen(ie)%idx, fld(:nresponse))
+               call unpack_chain(iky, ie, chain_it(ichain), fld, phi, apar, bpar)
+               !$omp end single
             end if
-            if (include_bpar) offset_bpar = offset_apar + nzp
-            do it = 1, ntubes
-               do ie = 1, neigen(iky)
-                  ikx = izext_ikx(1, ie, iky)
-                  ! Construct the field vector, consisting of phi (and apar if evolving)
-                  fld(:nzp) = phi(iky, ikx, -nzgrid:nzgrid - 1, it)
-                  if (include_apar) fld(offset_apar + 1:nzp + offset_apar) = apar(iky, ikx, -nzgrid:nzgrid - 1, it)
-                  if (include_bpar) fld(offset_bpar + 1:nzp + offset_bpar) = bpar(iky, ikx, -nzgrid:nzgrid - 1, it)
-                  ! Use LU back substitution to solve the linear response matrix system
-                  call lu_back_substitution(response_matrix(iky)%eigen(ie)%zloc, &
-                                            response_matrix(iky)%eigen(ie)%idx, fld)
-                  ! Unpack phi (and apar if evolving) from the field vector;
-                  ! also apply phase shift at periodic point
-                  phi(iky, ikx, -nzgrid:nzgrid - 1, it) = fld(:nzp)
-                  phi(iky, ikx, nzgrid, it) = phi(iky, ikx, -nzgrid, it) / phase_shift(iky)
-                  if (include_apar) then
-                     apar(iky, ikx, -nzgrid:nzgrid - 1, it) = fld(offset_apar + 1:nzp + offset_apar)
-                     apar(iky, ikx, nzgrid, it) = apar(iky, ikx, -nzgrid, it) / phase_shift(iky)
-                  end if
-                  if (include_bpar) then
-                     bpar(iky, ikx, -nzgrid:nzgrid - 1, it) = fld(offset_bpar + 1:nzp + offset_bpar)
-                     bpar(iky, ikx, nzgrid, it) = bpar(iky, ikx, -nzgrid, it) / phase_shift(iky)
-                  end if
-               end do
-            end do
-            deallocate (fld)
-         else
-            do it = 1, ntubes
-               do ie = 1, neigen(iky)
-                  ! Solve response_matrix*(phi^{n+1}, apar^{n+1}) = (phi_{inh}^{n+1}, apar_{inh}^{n+1})
-                  ! The last point of a periodic chain is the same as the first one
-                  nz_ext = nzext(ie, iky)
-                  nresponse_per_field = nz_ext - merge(1, 0, periodic(iky))
-                  nresponse = nresponse_per_field * nfields
-                  ! fld_ext will contain phi or (phi, apar), depending on whether apar is evolved
-                  allocate (fld_ext(nresponse))
-                  ! Set offset integers for array slices involving apar and bpar
-                  if (include_apar) then
-                     offset_apar = nresponse_per_field
-                  else
-                     offset_apar = 0
-                  end if
-                  if (include_bpar) offset_bpar = offset_apar + nresponse_per_field
-                  
-                  ! phi_ext contains phi on the extended zed domain
-                  allocate (phi_ext(nz_ext))
-                  call map_to_extended_zgrid(it, ie, iky, phi(iky, :, :, :), phi_ext, ulim)
-                  ! Include the phi_ext contribution to fld_ext
-                  fld_ext(:nresponse_per_field) = phi_ext(:nresponse_per_field)
-
-                  ! If apar evolved, obtain apar on the extended zed domain (apar_ext)
-                  ! and include its contribution to fld_ext
-                  if (include_apar) then
-                     allocate (apar_ext(nz_ext))
-                     call map_to_extended_zgrid(it, ie, iky, apar(iky, :, :, :), apar_ext, ulim)
-                     fld_ext(offset_apar + 1:nresponse_per_field + offset_apar) = apar_ext(:nresponse_per_field)
-                  end if
-                  if (include_bpar) then
-                     allocate (bpar_ext(nz_ext))
-                     call map_to_extended_zgrid(it, ie, iky, bpar(iky, :, :, :), bpar_ext, ulim)
-                     fld_ext(offset_bpar + 1:nresponse_per_field + offset_bpar) = bpar_ext(:nresponse_per_field)
-                  end if
-
-                  ! Use LU back substitution to solve linear response matrix system
-                  call lu_back_substitution(response_matrix(iky)%eigen(ie)%zloc, &
-                                            response_matrix(iky)%eigen(ie)%idx, fld_ext)
-
-                  ! Get phi_ext contribution from fld_ext and map back to normal (z, kx) grid
-                  phi_ext(:nresponse_per_field) = fld_ext(:nresponse_per_field)
-                  if (periodic(iky)) phi_ext(nz_ext) = phi_ext(1) / phase_shift(iky)
-                  call map_from_extended_zgrid(it, ie, iky, phi_ext, phi(iky, :, :, :))
-
-                  ! If advancing apar, get apar_ext from fld_ext and map back to (z, kx) grid
-                  if (include_apar) then
-                     apar_ext(:nresponse_per_field) = fld_ext(offset_apar + 1:nresponse_per_field + offset_apar)
-                     if (periodic(iky)) apar_ext(nz_ext) = apar_ext(1) / phase_shift(iky)
-                     call map_from_extended_zgrid(it, ie, iky, apar_ext, apar(iky, :, :, :))
-                  end if
-                  if (include_bpar) then
-                     bpar_ext(:nresponse_per_field) = fld_ext(offset_bpar + 1:nresponse_per_field + offset_bpar)
-                     if (periodic(iky)) bpar_ext(nz_ext) = bpar_ext(1) / phase_shift(iky)
-                     call map_from_extended_zgrid(it, ie, iky, bpar_ext, bpar(iky, :, :, :))
-                  end if
-
-                  deallocate (fld_ext)
-                  deallocate (phi_ext)
-                  if (allocated(apar_ext)) deallocate (apar_ext)
-                  if (allocated(bpar_ext)) deallocate (bpar_ext)
-               end do
-            end do
-         end if
-      end do
+         end do
+         !$omp end parallel
+         deallocate (fld)
+      else
+         ! Every thread solves its own chains; every point of the fields belongs to one chain,
+         ! so the threads write to different points
+         !$omp parallel default(none) &
+         !$omp private(ichain, iky, ie, fld, nresponse) &
+         !$omp shared(nchains, nresponse_max, chain_iky, chain_ie, chain_it, phi, apar, bpar, response_matrix)
+         allocate (fld(nresponse_max + 1))
+         !$omp do schedule(dynamic, 1)
+         do ichain = 1, nchains
+            iky = chain_iky(ichain)
+            ie = chain_ie(ichain)
+            call pack_chain(iky, ie, chain_it(ichain), phi, apar, bpar, fld, nresponse)
+            ! Use LU back substitution to solve the linear response matrix system
+            call lu_back_substitution(response_matrix(iky)%eigen(ie)%zloc, &
+                                      response_matrix(iky)%eigen(ie)%idx, fld(:nresponse))
+            call unpack_chain(iky, ie, chain_it(ichain), fld, phi, apar, bpar)
+         end do
+         !$omp end do
+         deallocate (fld)
+         !$omp end parallel
+      end if
 
    end subroutine invert_parstream_response
+
+   !****************************************************************************
+   !                   ORDER OF THE CHAINS IN THE BACK SUBSTITUTION
+   !****************************************************************************
+   ! Lists the chains (iky, ie, it) of the extended z-grid from the longest to
+   ! the shortest, as the back substitution of a chain of nz_ext points takes a
+   ! time proportional to nz_ext^2, and gets the length of the longest vector of
+   ! fields of a chain (nresponse_max). The list is made once.
+   !****************************************************************************
+   subroutine get_chain_order
+
+      use grids_z, only: nzgrid, ntubes
+      use grids_kxky, only: naky, non_twisting
+      use grids_extended_zgrid, only: neigen, nzext, periodic
+      use field_equations, only: nfields
+
+      implicit none
+
+      integer :: iky, ie, it, ichain, nz_ext, nresponse
+
+      !-------------------------------------------------------------------------
+
+      if (allocated(chain_iky)) return
+
+      nchains = ntubes * sum(neigen(1:naky))
+      allocate (chain_iky(nchains), chain_ie(nchains), chain_it(nchains))
+
+      ! Sort the chains by their length, longest first (the order within one length is that of the loops)
+      nresponse_max = 1
+      ichain = 0
+      do nz_ext = maxval(nzext), 1, -1
+         do iky = 1, naky
+            do it = 1, ntubes
+               do ie = 1, neigen(iky)
+                  if (nzext(ie, iky) /= nz_ext) cycle
+                  ichain = ichain + 1
+                  chain_iky(ichain) = iky
+                  chain_ie(ichain) = ie
+                  chain_it(ichain) = it
+                  if (periodic(iky) .and. .not. non_twisting) then
+                     nresponse = 2 * nzgrid * nfields
+                  else
+                     nresponse = (nz_ext - merge(1, 0, periodic(iky))) * nfields
+                  end if
+                  nresponse_max = max(nresponse_max, nresponse)
+               end do
+            end do
+         end do
+      end do
+
+   end subroutine get_chain_order
+
+   !****************************************************************************
+   !            FIELDS OF A CHAIN TO AND FROM THE RESPONSE VECTOR
+   !****************************************************************************
+   ! pack_chain puts the fields of the chain (iky, ie, it) into the vector <fld>
+   ! of the response matrix system, (phi, apar, bpar) for the fields that are
+   ! evolved, of length <nresponse>; unpack_chain puts the solution back into the
+   ! fields. The last point of a periodic chain is the same as the first one, and
+   ! is not part of the system, but <fld> needs one more element for it.
+   !****************************************************************************
+   subroutine pack_chain(iky, ie, it, phi, apar, bpar, fld, nresponse)
+
+      use parameters_physics, only: include_apar, include_bpar
+      use grids_z, only: nzgrid
+      use grids_kxky, only: non_twisting
+      use grids_extended_zgrid, only: nzext, periodic, izext_ikx
+      use grids_extended_zgrid, only: map_to_extended_zgrid
+      use field_equations, only: nfields
+
+      implicit none
+
+      integer, intent(in) :: iky, ie, it
+      complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi, apar, bpar
+      complex, dimension(:), intent(out) :: fld
+      integer, intent(out) :: nresponse
+
+      integer :: ikx, ulim, nresponse_per_field, offset_apar, offset_bpar
+
+      !-------------------------------------------------------------------------
+
+      ! Avoid double counting of periodic endpoints for zonal (and any other periodic) modes.
+      ! In the non-twisting flux tube a periodic chain can change kx along z, so it uses the
+      ! general branch below, which maps the chain to the extended zed grid
+      if (periodic(iky) .and. .not. non_twisting) then
+         nresponse_per_field = 2 * nzgrid
+      else
+         nresponse_per_field = nzext(ie, iky) - merge(1, 0, periodic(iky))
+      end if
+      nresponse = nresponse_per_field * nfields
+      call get_field_offsets(nresponse_per_field, offset_apar, offset_bpar)
+
+      if (periodic(iky) .and. .not. non_twisting) then
+         ikx = izext_ikx(1, ie, iky)
+         ! Construct the field vector, consisting of phi (and apar and bpar if evolving)
+         fld(:nresponse_per_field) = phi(iky, ikx, -nzgrid:nzgrid - 1, it)
+         if (include_apar) fld(offset_apar + 1:offset_apar + nresponse_per_field) = apar(iky, ikx, -nzgrid:nzgrid - 1, it)
+         if (include_bpar) fld(offset_bpar + 1:offset_bpar + nresponse_per_field) = bpar(iky, ikx, -nzgrid:nzgrid - 1, it)
+      else
+         ! The fields on the extended zed domain; the last point of a periodic chain is
+         ! overwritten by the next field, or is the element after <nresponse>
+         call map_to_extended_zgrid(it, ie, iky, phi(iky, :, :, :), fld(1:), ulim)
+         if (include_apar) then
+            call map_to_extended_zgrid(it, ie, iky, apar(iky, :, :, :), fld(offset_apar + 1:), ulim)
+         end if
+         if (include_bpar) then
+            call map_to_extended_zgrid(it, ie, iky, bpar(iky, :, :, :), fld(offset_bpar + 1:), ulim)
+         end if
+      end if
+
+   end subroutine pack_chain
+
+   subroutine unpack_chain(iky, ie, it, fld, phi, apar, bpar)
+
+      use parameters_physics, only: include_apar, include_bpar
+      use grids_z, only: nzgrid
+      use grids_kxky, only: non_twisting
+      use grids_extended_zgrid, only: nzext, periodic, phase_shift, izext_ikx
+      use grids_extended_zgrid, only: map_from_extended_zgrid
+
+      implicit none
+
+      integer, intent(in) :: iky, ie, it
+      ! The solution of the system, of length nresponse + 1 or more (see pack_chain)
+      complex, dimension(:), intent(in out) :: fld
+      complex, dimension(:, :, -nzgrid:, :), intent(in out) :: phi, apar, bpar
+
+      integer :: ikx, nz_ext, nresponse_per_field, offset_apar, offset_bpar
+
+      !-------------------------------------------------------------------------
+
+      if (periodic(iky) .and. .not. non_twisting) then
+         nresponse_per_field = 2 * nzgrid
+         call get_field_offsets(nresponse_per_field, offset_apar, offset_bpar)
+         ikx = izext_ikx(1, ie, iky)
+         ! Unpack phi (and apar and bpar if evolving) from the field vector;
+         ! also apply phase shift at periodic point
+         phi(iky, ikx, -nzgrid:nzgrid - 1, it) = fld(:nresponse_per_field)
+         phi(iky, ikx, nzgrid, it) = phi(iky, ikx, -nzgrid, it) / phase_shift(iky)
+         if (include_apar) then
+            apar(iky, ikx, -nzgrid:nzgrid - 1, it) = fld(offset_apar + 1:offset_apar + nresponse_per_field)
+            apar(iky, ikx, nzgrid, it) = apar(iky, ikx, -nzgrid, it) / phase_shift(iky)
+         end if
+         if (include_bpar) then
+            bpar(iky, ikx, -nzgrid:nzgrid - 1, it) = fld(offset_bpar + 1:offset_bpar + nresponse_per_field)
+            bpar(iky, ikx, nzgrid, it) = bpar(iky, ikx, -nzgrid, it) / phase_shift(iky)
+         end if
+      else
+         nz_ext = nzext(ie, iky)
+         nresponse_per_field = nz_ext - merge(1, 0, periodic(iky))
+         call get_field_offsets(nresponse_per_field, offset_apar, offset_bpar)
+         ! Map the fields on the extended zed domain back to the normal (z, kx) grid. The last point of a
+         ! periodic chain is put after the field in <fld>, which is the first point of the next field,
+         ! so the fields are unpacked from the last one
+         if (include_bpar) call unpack_field(offset_bpar, bpar)
+         if (include_apar) call unpack_field(offset_apar, apar)
+         call unpack_field(0, phi)
+      end if
+
+   contains
+
+      subroutine unpack_field(offset, field)
+
+         integer, intent(in) :: offset
+         complex, dimension(:, :, -nzgrid:, :), intent(in out) :: field
+
+         if (periodic(iky)) fld(offset + nz_ext) = fld(offset + 1) / phase_shift(iky)
+         call map_from_extended_zgrid(it, ie, iky, fld(offset + 1:offset + nz_ext), field(iky, :, :, :))
+
+      end subroutine unpack_field
+
+   end subroutine unpack_chain
+
+   !****************************************************************************
+   ! The offsets of apar and bpar in the vector of the response matrix system,
+   ! (phi, apar, bpar) for the fields that are evolved
+   !****************************************************************************
+   subroutine get_field_offsets(nresponse_per_field, offset_apar, offset_bpar)
+
+      use parameters_physics, only: include_apar, include_bpar
+
+      implicit none
+
+      integer, intent(in) :: nresponse_per_field
+      integer, intent(out) :: offset_apar, offset_bpar
+
+      if (include_apar) then
+         offset_apar = nresponse_per_field
+      else
+         offset_apar = 0
+      end if
+      offset_bpar = 0
+      if (include_bpar) offset_bpar = offset_apar + nresponse_per_field
+
+   end subroutine get_field_offsets
 
 end module gk_implicit_terms
