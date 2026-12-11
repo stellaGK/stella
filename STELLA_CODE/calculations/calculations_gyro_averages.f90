@@ -529,6 +529,7 @@ contains
       use grids_z, only: nzgrid, ntubes
       use grids_kxky, only: naky, nakx
       use grids_velocity, only: wgts_mu, wgts_vpa, vpa, mu
+      use calculations_velocity_integrals, only: get_thread_block, get_z_chunk_size
 
       implicit none
 
@@ -538,7 +539,7 @@ contains
       integer, intent(in) :: bessel
       character(*), intent(in), optional :: moment
 
-      integer :: ivmu, iv, imu, is, it, iz, ikx, iky, ia, imus, factor_option
+      integer :: ivmu, iv, imu, is, it, iz, ikx, iky, ia, imus, factor_option, iz_first, iz_last, iz_chunk, nz_chunk
       real :: factor
       complex :: gyro_g
 
@@ -554,30 +555,43 @@ contains
       total = 0.
       ia = 1
 
-      do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
-         iv = iv_idx(vmu_lo, ivmu)
-         imu = imu_idx(vmu_lo, ivmu)
-         is = is_idx(vmu_lo, ivmu)
-         imus = aj_index(ivmu)
-         factor = 1.0
-         if (factor_option == 1) factor = vpa(iv)
-         if (factor_option == 2) factor = mu(imu)
-         do it = 1, ntubes
-            do iz = -nzgrid, nzgrid
-               do ikx = 1, nakx
-                  do iky = 1, naky
-                     if (bessel == 0) then
-                        gyro_g = aj0x(iky, ikx, iz, imus) * g(iky, ikx, iz, it, ivmu)
-                     else
-                        gyro_g = aj1x(iky, ikx, iz, imus) * g(iky, ikx, iz, it, ivmu)
-                     end if
-                     if (factor_option > 0) gyro_g = gyro_g * factor
-                     total(iky, ikx, iz, it) = total(iky, ikx, iz, it) + wgts_mu(ia, iz, imu) * wgts_vpa(iv) * gyro_g * weights(is)
+      ! Every thread adds all velocity points to its own block of z points of <total>, in the same order as without
+      ! threads, so that the sum does not depend on the number of threads (an OpenMP reduction would need a private
+      ! copy of <total> on the stack of every thread). The block is done in chunks of <nz_chunk> z points, small
+      ! enough for their part of <total> and of the Bessel functions to stay in the cache
+      nz_chunk = get_z_chunk_size(2 * naky * nakx * ntubes * storage_size(total) / 8)
+      !$omp parallel default(none) &
+      !$omp firstprivate(vmu_lo, ia, nzgrid, ntubes, naky, nakx, bessel, factor_option, nz_chunk) &
+      !$omp private(ivmu, iv, imu, is, imus, it, iz, ikx, iky, factor, gyro_g, iz_first, iz_last, iz_chunk) &
+      !$omp shared(g, weights, wgts_mu, wgts_vpa, vpa, mu, aj0x, aj1x, aj_index, total)
+      call get_thread_block(-nzgrid, nzgrid, iz_first, iz_last)
+      do iz_chunk = iz_first, iz_last, nz_chunk
+         do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
+            iv = iv_idx(vmu_lo, ivmu)
+            imu = imu_idx(vmu_lo, ivmu)
+            is = is_idx(vmu_lo, ivmu)
+            imus = aj_index(ivmu)
+            factor = 1.0
+            if (factor_option == 1) factor = vpa(iv)
+            if (factor_option == 2) factor = mu(imu)
+            do it = 1, ntubes
+               do iz = iz_chunk, min(iz_chunk + nz_chunk - 1, iz_last)
+                  do ikx = 1, nakx
+                     do iky = 1, naky
+                        if (bessel == 0) then
+                           gyro_g = aj0x(iky, ikx, iz, imus) * g(iky, ikx, iz, it, ivmu)
+                        else
+                           gyro_g = aj1x(iky, ikx, iz, imus) * g(iky, ikx, iz, it, ivmu)
+                        end if
+                        if (factor_option > 0) gyro_g = gyro_g * factor
+                        total(iky, ikx, iz, it) = total(iky, ikx, iz, it) + wgts_mu(ia, iz, imu) * wgts_vpa(iv) * gyro_g * weights(is)
+                     end do
                   end do
                end do
             end do
          end do
       end do
+      !$omp end parallel
 
       ! Each processor has a few [ivmu] points, so sum all calculations
       call sum_allreduce(total)

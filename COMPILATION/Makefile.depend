@@ -168,6 +168,7 @@ $(OBJ_DIR)/calculations_gyro_averages.o: \
 	 $(OBJ_DIR)/arrays_gyro_averages.o \
 	 $(OBJ_DIR)/banded_lu.o \
 	 $(OBJ_DIR)/calculations_kxky.o \
+	 $(OBJ_DIR)/calculations_velocity_integrals.o \
 	 $(OBJ_DIR)/common_types.o \
 	 $(OBJ_DIR)/debug_flags.o \
 	 $(OBJ_DIR)/grids_kxky.o \
