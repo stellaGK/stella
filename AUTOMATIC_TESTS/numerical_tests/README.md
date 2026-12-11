@@ -40,3 +40,5 @@ Perform some simulations and check whether the time trace of the potential match
  On 03/12/2026 test 2b checks the new inputs npoloidal_turns and ntoroidal_turns of the VMEC geometry: ntoroidal_turns = 1 gives the geometry of nfield_periods = 5 for W7-X, npoloidal_turns = 1 spans 2*pi*|q| in zeta, and stella stops when more than one length is set.
 
  On 03/12/2026 zed_equal_arc has become .true. by default for VMEC and GVEC. The VMEC inputs of tests 2b, 5b, 5c and 5e did not set it, and now set zed_equal_arc = .false., so that they keep the geometry of their expected output (test 2b compares with a reference geometry of 2024, and tests 5b, 5c and 5e test the boundary conditions and input flags rather than the parallel coordinate); test 2c tests both choices. No expected output changed.
+
+ On 03/12/2026 test 9a checks that stella stops when a simulation is restarted with another geometry (an elongated instead of a circular flux surface), since the restart files only contain the distribution function.

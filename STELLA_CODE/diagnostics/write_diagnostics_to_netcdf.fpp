@@ -275,6 +275,10 @@ contains
             ncid = neasyf_open(trim(filename), "w")
          end if
 
+         ! A restarted simulation has to have the z-grid and geometry of the simulation that it
+         ! continues, which are still in the file, since they are only overwritten below
+         if (restart) call check_geometry_of_restarted_simulation(ncid, filename)
+
          ! Add meta data
          call neasyf_metadata(ncid, title="stella simulation data", software_name="stella", &
             software_version=get_git_version(), auto_date=.true.)
@@ -297,6 +301,89 @@ contains
       end if
 
    end subroutine init_write_diagnostics_to_netcdf_file
+
+   !****************************************************************************
+   !            Check the geometry of a restarted simulation                    
+   !****************************************************************************
+   ! The restart files only contain the distribution function on the (kx,ky,z,vpa,mu,s)
+   ! grid, so a simulation can be restarted with a different parallel coordinate or
+   ! geometry without any error, e.g. a VMEC simulation of stella before December 2026,
+   ! when zed_equal_arc = .false. was the default, with the newer stella, in which
+   ! zed_equal_arc = .true. is the default for VMEC and GVEC. The distribution function
+   ! would then be continued on the wrong z-points. The netcdf file of the simulation
+   ! that is restarted contains its z-grid <zed>, its magnetic field <bmag> and <b_dot_gradz>,
+   ! so compare these with the ones of the restarted simulation (a variable that is missing
+   ! from the file of an older version of stella is skipped). The z-grid itself is the same
+   ! with and without zed_equal_arc, but <bmag> and <b_dot_gradz> as functions of z are not.
+   !****************************************************************************
+   subroutine check_geometry_of_restarted_simulation(file_id, filename)
+
+      use mp, only: mp_abort
+      use netcdf, only: nf90_inq_varid, nf90_inquire_variable, nf90_inquire_dimension, nf90_get_var
+      use grids_z, only: zed
+      use geometry, only: bmag, b_dot_gradz
+
+      implicit none
+
+      integer, intent(in) :: file_id
+      character(*), intent(in) :: filename
+
+      !-------------------------------------------------------------------------
+
+      call compare_with_netcdf_file('zed', zed)
+      call compare_with_netcdf_file('bmag', reshape(bmag, [size(bmag)]))
+      call compare_with_netcdf_file('b_dot_gradz', reshape(b_dot_gradz, [size(b_dot_gradz)]))
+
+   contains
+
+      subroutine compare_with_netcdf_file(name, values)
+
+         implicit none
+
+         character(*), intent(in) :: name
+         real, dimension(:), intent(in) :: values
+
+         integer :: status, varid, ndims, idim, npoints
+         integer, dimension(10) :: dimids, lengths
+         real, dimension(:), allocatable :: values_in_file
+         real :: difference
+
+         ! Skip variables that are not in the file (older versions of stella)
+         status = nf90_inq_varid(file_id, name, varid)
+         if (status /= nf90_noerr) return
+
+         ! The number of points of the restarted simulation has to be the same
+         status = nf90_inquire_variable(file_id, varid, ndims=ndims, dimids=dimids)
+         npoints = 1
+         do idim = 1, ndims
+            status = nf90_inquire_dimension(file_id, dimids(idim), len=lengths(idim))
+            npoints = npoints * lengths(idim)
+         end do
+         if (npoints /= size(values)) then
+            write (*, '(A)') 'ERROR: <'//name//'> of the simulation that is restarted, in '//trim(filename)// &
+               ', has a different number of points than the restarted simulation.'
+            call mp_abort('The restarted simulation has a different z-grid than the simulation that it continues. Aborting.')
+         end if
+
+         ! The values have to be the same, apart from round-off
+         allocate (values_in_file(npoints))
+         status = nf90_get_var(file_id, varid, values_in_file, start=[(1, idim=1, ndims)], count=lengths(1:ndims))
+         if (status /= nf90_noerr) call netcdf_error(status, file_id, varid)
+         difference = maxval(abs(values_in_file - values)) / max(maxval(abs(values)), tiny(1.0))
+         deallocate (values_in_file)
+         if (difference > 1.e-6) then
+            write (*, '(A)') ''
+            write (*, '(A, ES10.2, A)') 'ERROR: <'//name//'> of the restarted simulation differs (by a relative ', &
+               difference, ') from the one of the simulation that it continues, in '//trim(filename)//'.'
+            write (*, '(A)') '       Restart with the z-grid and geometry of that simulation. Note that since December 2026'
+            write (*, '(A)') '       zed_equal_arc = .true. by default for VMEC and GVEC: set zed_equal_arc = .false. in'
+            write (*, '(A)') '       &z_grid to restart a simulation of an older stella version that did not set it.'
+            call mp_abort('The restarted simulation has a different z-grid or geometry than the simulation that it continues. Aborting.')
+         end if
+
+      end subroutine compare_with_netcdf_file
+
+   end subroutine check_geometry_of_restarted_simulation
 #endif
 
 #ifdef NETCDF
