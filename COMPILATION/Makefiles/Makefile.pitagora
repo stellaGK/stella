@@ -15,16 +15,6 @@ USE_FFT = fftw3
 USE_NETCDF = on
 USE_HDF5 =
 
-# It is more efficient to create shared memory domains across a NUMA
-# (Non-Uniform Memory Access) domain than across an entire node. 
-# Each Pitagora node has 256 cores, located on 2 sockets, therefore we
-# encounter performance uses for the response matrix's shared memory
-# domain when using more than 128 cpus, as they cross NUMA domains.
-# Every socket needs the same number of processes, e.g. with
-# #SBATCH --ntasks-per-node=256 --ntasks-per-socket=128 --distribution=block:block
-# and mpirun; otherwise stella warns and uses one shared-memory domain per node.
-SPLIT_BY_NUMA = on
-
 # Set the system compiler
 # In the loaded modules we use "--gcc--", so we use gnu-gfortran
 COMPILER = gnu-gfortran

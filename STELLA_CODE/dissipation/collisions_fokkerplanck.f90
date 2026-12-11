@@ -691,6 +691,18 @@ contains
       bb_blcs = 0.
       cc_blcs = 0.
 
+      !$omp parallel do default(none) &
+      !$omp   firstprivate(kxkyzt_lo, ikxkyzt_first, ikxkyzt_last, ia, nspec, nvpa, nmu) &
+      !$omp   private(imu, iv, ikxkyzt, iky, ikx, iz, is, isb, &
+      !$omp           vpap, vpam, mum, mup, xpv, xmv, &
+      !$omp           nupapv, nupamv, nuDpv, nuDmv, mwpv, mwmv, &
+      !$omp           gam_mu, gam_mum, gam_mup, mwm, mwp, &
+      !$omp           nuDm, nuDp, nupam, nupap, xm, xp, &
+      !$omp           massr, scale_energy_diffusion_ab, scale_pitch_angle_scattering_ab) &
+      !$omp   shared(aa_blcs, bb_blcs, cc_blcs, nux, mw, maxwell_mu, maxwell_vpa, &
+      !$omp          vpa, mu, bmag, dmu, dvpa, spec, code_dt, &
+      !$omp          spitzer_problem, conservative_test_particle_density, include_mu_derivatives,nupa, &
+      !$omp          mass_ratio_approximation_ei, spitzer_scale_energy_diffusion_ei, spitzer_scale_pitch_angle_scattering_ei, scale_pitch_angle_scattering, nuD)
       do imu = 1, nmu
          do iv = 1, nvpa
             do ikxkyzt = ikxkyzt_first, ikxkyzt_last
@@ -1508,6 +1520,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          end do
       end do
       end do
+      !$omp end parallel do
 
       ! Without the test-particle part (include_test_particle_part = .false., to test the field-particle part alone) all blocks
       ! are zero: the identity of 1 - C^{ab} is added once below, after the blocks of all species are summed.
@@ -1552,6 +1565,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! kxkyzt_lo with all species local on each rank, so the assembly is
       ! fully local: no global temporary, no sum_allreduce, no copy step.
 
+      !$omp parallel do default(none) &
+      !$omp   firstprivate(kxkyzt_lo, ikxkyzt_first, ikxkyzt_last, nmu, nvpa, nspec) &
+      !$omp   private(ikxkyzt, iky, ikx, iz, is, iv, imu, imu2, isb, bm_colind, bm_rowind) &
+      !$omp   shared(cdiffmat_band, aa_blcs, bb_blcs, cc_blcs)
       do ikxkyzt = ikxkyzt_first, ikxkyzt_last
          iky = iky_idx(kxkyzt_lo, ikxkyzt)
          ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
@@ -1643,6 +1660,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          end do  ! is (target species)
 
       end do  ! ikxkyzt
+      !$omp end parallel do
 
       if (exact_conservation_block_products) call get_tp_f0moments(ikxkyzt_first, ikxkyzt_last)
 
@@ -1650,6 +1668,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       end do  ! chunks of ikxkyzt
 
       ! add the gyro-diffusive term to cdiffmat (diagonal)
+      !$omp parallel do default(none) &
+      !$omp   firstprivate(kxkyzt_lo, nmu, nvpa, nspec, ia) &
+      !$omp   private(ikxkyzt, iky, ikx, iz, is, iv, imu, ivv) &
+      !$omp   shared(cdiffmat_band, kperp2, code_dt, scale_flr_terms, include_test_particle_part)
       do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
          iky = iky_idx(kxkyzt_lo, ikxkyzt)
          ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
@@ -1664,6 +1686,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
          end do
       end do
+      !$omp end parallel do
 
       ! add 1 to the diagonal, since the matrix operator is 1 - C^{ab}[h_a].
       ! All ranks operate on their own kxkyzt slices independently -- no
@@ -1680,12 +1703,17 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       nc = nvpa * nmu
       nb = nmu + 1
       lldab = 3 * (nmu + 1) + 1
+      !$omp parallel do default(none) collapse(2) &
+      !$omp   firstprivate(kxkyzt_lo, nc, nb, lldab, nspec) &
+      !$omp   private(ikxkyzt, is, info) &
+      !$omp   shared(cdiffmat_band, ipiv)
       do is = 1, nspec
          do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
             call zgbtrf(nc, nc, nb, nb, cdiffmat_band(:, :, ikxkyzt, is), lldab, &
                         ipiv(:, ikxkyzt, is), info)
          end do
       end do
+      !$omp end parallel do
 
    end subroutine init_fp_diffmatrix
 
@@ -1767,6 +1795,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       ia = 1
 
+      !$omp parallel do default(none) &
+      !$omp   firstprivate(nvpa, nmu, nz_local, lmax, ia) &
+      !$omp   private(iv, imu, iz, izs, ll, mm, xi) &
+      !$omp   shared(legendre_vpamu, vpa, mu, bmag, iz_of_izl)
       do iv = 1, nvpa
          do imu = 1, nmu
             do izs = 1, nz_local
@@ -1780,6 +1812,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
          end do
       end do
+      !$omp end parallel do
 
    end subroutine init_legendre
 
@@ -2057,6 +2090,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! on its share of the z points (iz_share_lo to iz_share_hi, see init_local_z) and the sum over the processors
       ! gives it everywhere
       psijnorm = 0.
+      !$omp parallel do default(none) collapse(4) &
+      !$omp   firstprivate(nspec, lmax, jmax, ia, iz_share_lo, iz_share_hi) &
+      !$omp   private(isa, isb, ll, iz, jj) &
+      !$omp   shared(psijnorm, legendre_vpamu, vlaguerre_vmu, deltaj, velvpamu, spec, izl, &
+      !$omp          exact_conservation_block_products, exact_conservation_test_particle_matrix)
       do isa = 1, nspec
          do isb = 1, nspec
             do ll = 0, lmax
@@ -2112,6 +2150,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
          end do
       end do
+      !$omp end parallel do
       call sum_allreduce(psijnorm)
 
       psijnorm = psijnorm / (4 * pi) ! account for theta and phi integrals included in integrate_vmu
@@ -2828,6 +2867,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ia = 1
 
       if (isb == 0) then
+         !$omp parallel do default(none) &
+         !$omp   firstprivate(kxkyz_lo, isa, isb, ll, mm, jj, clm, ia, nvpa, nmu) &
+         !$omp   private(ikxkyz, ikxkyzt, iky, ikx, iz, it, is, iv, g0, ghrs) &
+         !$omp   shared(g, fld, mw, jm, legendre_vpamu, deltaj, deltaj_tp, spec, blockmatrix, code_dt, vpa, velvpamu, &
+         !$omp          kxkyzt_lo, exact_conservation_block_products, exact_conservation_test_particle_matrix, izl)
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -2899,10 +2943,16 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
             call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
          end do
+         !$omp end parallel do
 
       else ! isb /= 0:
          ! apply the operator \psi_ab^jlm[] to every species index of g; only used in the calculation of the response matrix
          ! where the species index, is, of g contains the response \delta h_a / \delta \psi^{a,is}
+         !$omp parallel do default(none) &
+         !$omp   firstprivate(kxkyz_lo, isa, isb, ll, mm, jj, clm, ia, nvpa, nmu) &
+         !$omp   private(ikxkyz, ikxkyzt, iky, ikx, iz, it, is, iv, g0, ghrs) &
+         !$omp   shared(g, fld, mw, jm, legendre_vpamu, deltaj, deltaj_tp, spec, blockmatrix, code_dt, vpa, velvpamu, &
+         !$omp          kxkyzt_lo, exact_conservation_block_products, exact_conservation_test_particle_matrix, izl)
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -2974,6 +3024,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
             call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
          end do
+         !$omp end parallel do
       end if
 
       ! Leave out some of the moments (and, for the Spitzer problem, all but the electron-electron ones); this
@@ -3232,6 +3283,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       if (jj == 0) then
          ! Only on the z points of this processor (local_z, see init_local_z), zero elsewhere
          deltj = 0.
+         !$omp parallel do default(none) collapse(3) &
+         !$omp   firstprivate(nvpa, nmu, nn, ll, isa, isb, ia) &
+         !$omp   private(iv, imu, iz, v) &
+         !$omp   shared(nzgrid, local_z, vpa, mu, bmag, deltj)
          do iv = 1, nvpa
             do imu = 1, nmu
                do iz = -nzgrid, nzgrid
@@ -3241,6 +3296,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                end do
             end do
          end do
+         !$omp end parallel do
       else
          ! get Delta_[j-1]^{ab,l}[x_b^l L_n^{l+0.5}(x_b^2) exp(-x_b^2)](xa)
          call calc_deltaj_vmu(jj - 1, nn, ll, isa, isb, deltajm1_n)
@@ -3484,10 +3540,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
    !****************************************************************************
    !                                      Title
    !****************************************************************************
-   subroutine advance_collisions_fp_explicit(g, phi, bpar, gke_rhs, time_collisions)
+   subroutine advance_collisions_fp_explicit(g, phi, bpar, gke_rhs)
 
       use mp, only: proc0, mp_abort
-      use job_manage, only: time_message
+      use timers, only: region_start, region_end
       use redistribute, only: scatter, gather
       use grids_time, only: code_dt
       use grids_z, only: nzgrid, ntubes
@@ -3507,7 +3563,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi, bpar
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: gke_rhs
-      real, dimension(:, :), intent(in out) :: time_collisions
 
       integer :: is, ikxkyz, imu, iv, ivmu, ikx, iky, iz, ia
       logical :: conservative_wgts
@@ -3525,7 +3580,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          call mp_abort("collisions not currently supported for full_flux_surface=T.  Aborting.")
       end if
 
-      if (proc0) call time_message(.false., time_collisions(:, 1), ' collisions')
+      call region_start('collisions')
 
       allocate (tmp_vmulo(naky, nakx, -nzgrid:nzgrid, ntubes, vmu_lo%llim_proc:vmu_lo%ulim_alloc))
 
@@ -3538,9 +3593,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       call g_to_h(tmp_vmulo, phi, bpar, fphi)
 
       ! remap so that (vpa,mu) local
-      if (proc0) call time_message(.false., time_collisions(:, 2), ' coll_redist')
+      call region_start('collisions_redistribute')
       call scatter(kxkyz2vmu, tmp_vmulo, gvmu)
-      if (proc0) call time_message(.false., time_collisions(:, 2), ' coll_redist')
+      call region_end('collisions_redistribute')
 
       ia = 1
 
@@ -3549,6 +3604,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       allocate (mucoll_fp(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc)); mucoll_fp = 0.0
 
       if (conservative_test_particle_density) then
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nmu, nvpa, ia, include_vpa_derivatives, include_mu_derivatives, scale_flr_terms) &
+         !$omp private(ikxkyz, iky, ikx, iz, is, imu, iv) &
+         !$omp shared(gvmu, coll_fp, mucoll_fp)
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -3566,7 +3626,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end if
             gvmu(:, :, ikxkyz) = coll_fp(:, :, ikxkyz) + mucoll_fp(:, :, ikxkyz)
          end do
+         !$omp end do
+         !$omp end parallel
       else
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nmu, nvpa, ia, include_vpa_derivatives, include_mu_derivatives, scale_flr_terms) &
+         !$omp private(ikxkyz, iky, ikx, iz, is, imu, iv) &
+         !$omp shared(gvmu, coll_fp, mucoll_fp)
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -3584,6 +3651,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end if
             gvmu(:, :, ikxkyz) = coll_fp(:, :, ikxkyz) + mucoll_fp(:, :, ikxkyz)
          end do
+         !$omp end do
+         !$omp end parallel
       end if
 
       deallocate (coll_fp, mucoll_fp)
@@ -3600,7 +3669,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       conservative_wgts = .false.
       call set_vpa_weights(conservative_wgts)
 
-      if (proc0) call time_message(.false., time_collisions(:, 1), ' collisions')
+      call region_end('collisions')
 
    end subroutine advance_collisions_fp_explicit
 
@@ -4252,7 +4321,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          call g_to_h(g, phi_zero, bpar_old, fphi)
       end if
 
-      allocate (ghrs(nmu * nvpa))
       allocate (field(naky, nakx, -nzgrid:nzgrid, ntubes, nspec))
       allocate (flds(naky, nakx, -nzgrid:nzgrid, ntubes, nresponse))
 
@@ -4262,6 +4330,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! the RHS / result are redistributed via kxkyz2kxkyzt.
       allocate (g_kxkyzt(nvpa, nmu, kxkyzt_lo%llim_proc:kxkyzt_lo%ulim_alloc, nspec))
       call gather(kxkyz2kxkyzt, g, g_kxkyzt)
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyzt_lo, nvpa, nmu, nspec) &
+      !$omp private(ikxkyzt, is, iv, ghrs) &
+      !$omp shared(g_kxkyzt)
+      allocate (ghrs(nmu * nvpa))
+      !$omp do collapse(2)
       do is = 1, nspec
          do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
             do iv = 1, nvpa
@@ -4273,6 +4347,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
          end do
       end do
+      !$omp end do
+      deallocate (ghrs)
+      !$omp end parallel
       call scatter(kxkyz2kxkyzt, g_kxkyzt, g)
       deallocate (g_kxkyzt)
 
@@ -4400,6 +4477,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! the RHS / result are redistributed via kxkyz2kxkyzt.
       allocate (g_kxkyzt(nvpa, nmu, kxkyzt_lo%llim_proc:kxkyzt_lo%ulim_alloc, nspec))
       call gather(kxkyz2kxkyzt, g, g_kxkyzt)
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyzt_lo, nvpa, nmu, nspec) &
+      !$omp private(ikxkyzt, is, iv, ghrs) &
+      !$omp shared(g_kxkyzt)
+      allocate (ghrs(nmu * nvpa))
+      !$omp do collapse(2)
       do is = 1, nspec
          do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
             do iv = 1, nvpa
@@ -4411,6 +4494,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
          end do
       end do
+      !$omp end do
+      deallocate (ghrs)
+      !$omp end parallel
       call scatter(kxkyz2kxkyzt, g_kxkyzt, g)
       deallocate (g_kxkyzt)
 
@@ -4420,7 +4506,6 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       deallocate (g_in)
       if (em_fields) deallocate (apar_old, bpar_old, phi_zero)
       deallocate (field)
-      deallocate (ghrs)
 
    end subroutine advance_implicit_fp
 
