@@ -35,6 +35,8 @@
   zeta_center = 0.0
   rectangular_cross_section = .false.
   nfield_periods = -1.0
+  npoloidal_turns = -1.0
+  ntoroidal_turns = -1.0
   torflux = 0.6354167
   z_grid_refinement_factor = 1
   surface_option = 0

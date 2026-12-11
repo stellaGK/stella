@@ -105,8 +105,9 @@ def test_whether_vmec_geometry_data_in_netcdf_file_is_correct(stella_run, error=
 #               Check whether stella stops without <nfield_periods>            #
 #-------------------------------------------------------------------------------
 def test_whether_vmec_geometry_stops_without_nfield_periods(tmp_path, stella_version):
-    '''<nfield_periods> has no default: with nfield_periods <= 0 the parallel
-    coordinate z = zeta*nfp/nfield_periods would run against zeta, so stella stops.'''
+    '''The length of the flux tube has no default: without <nfield_periods>,
+    <npoloidal_turns> or <ntoroidal_turns> the parallel coordinate
+    z = zeta*nfp/nfield_periods would run against zeta, so stella stops.'''
     if stella_version!='master': pytest.skip('This check has not been implemented for older stella versions.')
 
     # Write the input file of the VMEC geometry test without <nfield_periods>
@@ -121,4 +122,49 @@ def test_whether_vmec_geometry_stops_without_nfield_periods(tmp_path, stella_ver
     with pytest.raises(subprocess.CalledProcessError):
         run_stella(get_stella_path(stella_version), input_filename, nproc=1)
     print('  -->  stella stops when <nfield_periods> is not set for the VMEC geometry.')
+    return
+
+#-------------------------------------------------------------------------------
+#        Check the length of the flux tube in poloidal or toroidal turns       #
+#-------------------------------------------------------------------------------
+def run_vmec_geometry_with_length(tmp_path, stella_version, name, length_lines):
+    '''Run the VMEC geometry test with <length_lines> instead of its <nfield_periods>
+    line, and return the path of the netcdf file.'''
+    run_directory = tmp_path / name
+    run_directory.mkdir()
+    with open(get_stella_expected_run_directory() / input_filename, 'r') as file:
+        text = file.read()
+    old_line = '  nfield_periods = 6.073867\n'
+    assert text.count(old_line) == 1, f'<{old_line.strip()}> not found once in {input_filename}.'
+    with open(run_directory / input_filename, 'w') as file:
+        file.write(text.replace(old_line, ''.join(f'  {line}\n' for line in length_lines)))
+    copy_vmec_file(vmec_filename, run_directory)
+    os.chdir(run_directory)
+    run_stella(get_stella_path(stella_version), input_filename, nproc=1)
+    return run_directory / input_filename.replace('.in', '.out.nc')
+
+def test_whether_vmec_geometry_stops_with_two_lengths(tmp_path, stella_version):
+    '''Only one of <nfield_periods>, <npoloidal_turns> and <ntoroidal_turns> may be set.'''
+    if stella_version!='master': pytest.skip('This check has not been implemented for older stella versions.')
+    with pytest.raises(subprocess.CalledProcessError):
+        run_vmec_geometry_with_length(tmp_path, stella_version, 'two_lengths', ['nfield_periods = 5.0', 'npoloidal_turns = 1.0'])
+    print('  -->  stella stops when more than one length of the VMEC flux tube is set.')
+    return
+
+def test_whether_vmec_flux_tube_length_can_be_given_in_turns(tmp_path, stella_version):
+    '''One toroidal turn is nfp field periods (nfp = 5 for W7-X), and one poloidal turn
+    along the field line spans 2*pi*|q| in zeta.'''
+    if stella_version!='master': pytest.skip('This check has not been implemented for older stella versions.')
+    field_periods = run_vmec_geometry_with_length(tmp_path, stella_version, 'field_periods', ['nfield_periods = 5.0'])
+    toroidal_turns = run_vmec_geometry_with_length(tmp_path, stella_version, 'toroidal_turns', ['ntoroidal_turns = 1.0'])
+    poloidal_turns = run_vmec_geometry_with_length(tmp_path, stella_version, 'poloidal_turns', ['npoloidal_turns = 1.0'])
+    with xr.open_dataset(field_periods) as reference, xr.open_dataset(toroidal_turns) as toroidal:
+        for key in ['zeta', 'bmag', 'b_dot_gradz', 'grady_dot_grady', 'B_times_gradB_dot_grady']:
+            assert np.array_equal(reference[key].values, toroidal[key].values), \
+                f'ntoroidal_turns = 1 does not give the {key} of nfield_periods = nfp = 5.'
+    with xr.open_dataset(poloidal_turns) as poloidal:
+        zeta, q = poloidal['zeta'].values, float(poloidal['q'])
+        assert np.isclose(zeta.max() - zeta.min(), 2 * np.pi * abs(q), rtol=1e-10), \
+            f'npoloidal_turns = 1 spans {zeta.max() - zeta.min()} in zeta instead of 2*pi*|q| = {2 * np.pi * abs(q)}.'
+    print('  -->  The length of the VMEC flux tube can be given in poloidal or toroidal turns.')
     return

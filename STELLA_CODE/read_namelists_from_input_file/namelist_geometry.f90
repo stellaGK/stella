@@ -31,7 +31,9 @@
 !     alpha0 = 0.0
 !     zeta_center = 0.0
 !     rectangular_cross_section = .false.
-!     nfield_periods = -1.0 (must be set, > 0)
+!     nfield_periods = -1.0 (set exactly one of nfield_periods, npoloidal_turns and ntoroidal_turns > 0)
+!     npoloidal_turns = -1.0
+!     ntoroidal_turns = -1.0
 !     torflux = 0.6354167
 !     z_grid_refinement_factor = 1.0
 !     surface_option = 0
@@ -472,7 +474,7 @@ contains
    !                          GEOMETRY OPTIONS: VMEC                           !
    !****************************************************************************
    subroutine read_namelist_geometry_vmec(alpha0, zeta_center, rectangular_cross_section, & 
-      nfield_periods, torflux, z_grid_refinement_factor, surface_option, radial_coordinate_switch, &
+      nfield_periods, npoloidal_turns, ntoroidal_turns, torflux, z_grid_refinement_factor, surface_option, radial_coordinate_switch, &
       verbose, vmec_filename, n_tolerated_test_arrays_inconsistencies)
 
       use mp, only: proc0, mp_abort
@@ -482,7 +484,7 @@ contains
 
       ! Variables that are read from the input file
       real, intent (out) :: alpha0, zeta_center
-      real, intent (out) :: nfield_periods, torflux
+      real, intent (out) :: nfield_periods, npoloidal_turns, ntoroidal_turns, torflux
       logical, intent (out) :: verbose, rectangular_cross_section
       integer, intent (out) :: radial_coordinate_switch
       integer, intent (out) :: n_tolerated_test_arrays_inconsistencies
@@ -521,6 +523,8 @@ contains
          alpha0 = 0.0
          zeta_center = 0.0
          nfield_periods = -1.0
+         npoloidal_turns = -1.0
+         ntoroidal_turns = -1.0
          torflux = 0.6354167d+0
          surface_option = 0
          verbose = .true.
@@ -565,7 +569,8 @@ contains
                text_option('r', radial_coordinate_r)/)
 
          ! Variables in the <geometry_vmec> namelist
-         namelist /geometry_vmec/ alpha0, zeta_center, rectangular_cross_section, nfield_periods, &
+         namelist /geometry_vmec/ alpha0, zeta_center, rectangular_cross_section, &
+             nfield_periods, npoloidal_turns, ntoroidal_turns, &
              torflux, z_grid_refinement_factor, surface_option, radial_coordinate, &
              verbose, vmec_filename, n_tolerated_test_arrays_inconsistencies
          
@@ -575,11 +580,18 @@ contains
          in_file = input_unit_exist('geometry_vmec', dexist)
          if (dexist) read (unit=in_file, nml=geometry_vmec)
 
-         ! The number of field periods has no default: with <nfield_periods> <= 0 the
-         ! parallel coordinate z = zeta*nfp/nfield_periods would run against zeta
-         if (nfield_periods <= 0.0) then
-            call mp_abort('&geometry_vmec: set <nfield_periods> to the number of field periods '// &
-               'of the flux tube (nfield_periods > 0). Aborting.')
+         ! The length of the flux tube has no default. It is given in field periods of the device
+         ! (<nfield_periods>), in poloidal turns along the field line (<npoloidal_turns>, one turn
+         ! is |q| toroidal turns) or in toroidal turns (<ntoroidal_turns>, one turn is nfp field
+         ! periods). Exactly one of them has to be positive: with none, the parallel coordinate
+         ! z = zeta*nfp/nfield_periods would run against zeta, and two would contradict each other
+         if (count([nfield_periods, npoloidal_turns, ntoroidal_turns] > 0.0) == 0) then
+            call mp_abort('&geometry_vmec: set the length of the flux tube with one of <nfield_periods>, '// &
+               '<npoloidal_turns> or <ntoroidal_turns> (> 0). Aborting.')
+         end if
+         if (count([nfield_periods, npoloidal_turns, ntoroidal_turns] > 0.0) > 1) then
+            call mp_abort('&geometry_vmec: set only one of <nfield_periods>, <npoloidal_turns> and '// &
+               '<ntoroidal_turns>; leave the others out (they are -1 by default). Aborting.')
          end if
 
          ! Read the text option in <radial_coordinate> and store it in <radial_coordinate_switch>
@@ -603,6 +615,8 @@ contains
          write (unit, '(A, ES12.4)') '  alpha0 = ', alpha0
          write (unit, '(A, ES12.4)') '  zeta_center = ', zeta_center
          write (unit, '(A, ES16.8)') '  nfield_periods = ', nfield_periods
+         write (unit, '(A, ES16.8)') '  npoloidal_turns = ', npoloidal_turns
+         write (unit, '(A, ES16.8)') '  ntoroidal_turns = ', ntoroidal_turns
          write (unit, '(A, ES12.4)') '  torflux = ', torflux
          write (unit, '(A, I0)') '  z_grid_refinement_factor = ', z_grid_refinement_factor 
          write (unit, '(A, I0)') '  surface_option = ', surface_option 
