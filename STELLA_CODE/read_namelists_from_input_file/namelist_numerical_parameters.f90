@@ -21,7 +21,7 @@
 !   
 !   numerical_algorithms
 !     explicit_algorithm = 'rk3'
-!     flip_flop = .false.  
+!     flip_flop = .true. with adiabatic electrons, .false. with kinetic electrons or full_flux_surface
 !     stream_implicit = .true.
 !     stream_iterative_implicit = .false.
 !     stream_matrix_inversion = .false.
@@ -281,7 +281,7 @@ contains
    !****************************************************************************
    !                           NUMERICAL ALGORITHMS                            !
    !****************************************************************************
-   subroutine read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, &
+   subroutine read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, flip_flop_is_set, &
       stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
       mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
       fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
@@ -299,6 +299,7 @@ contains
       logical, intent(out) :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
       logical, intent(out) :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
       logical, intent(out) :: drifts_implicit, fully_implicit, fully_explicit, flip_flop
+      logical, intent(out) :: flip_flop_is_set
       logical, intent(out) :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
       logical, intent(out) :: split_parallel_dynamics
 
@@ -320,7 +321,9 @@ contains
          implicit none
 
          explicit_algorithm = 'rk3'
-         ! Keep flip_flop = .false.: flip_flop = .true. is unstable with kinetic electrons
+         ! The default of <flip_flop> depends on the species, which are read later: if it is not set in
+         ! the input file, set_default_flip_flop() in parameters_numerical.f90 turns it on with adiabatic
+         ! electrons and keeps it off with kinetic electrons, with which flip_flop = .true. is unstable
          ! (see advance_distribution_function_and_fields in stella.f90)
          flip_flop = .false.
          stream_implicit = .true.
@@ -345,7 +348,7 @@ contains
      !---------------------------- Read input file ----------------------------
      subroutine read_input_file_numerical_algorithms
 
-         use file_utils, only: input_unit_exist, error_unit
+         use file_utils, only: input_unit_exist, input_option_is_set, error_unit
          use text_options, only: text_option, get_option_value
 
          implicit none
@@ -380,6 +383,9 @@ contains
          in_file = input_unit_exist('numerical_algorithms', dexist)
          if (dexist) read (unit=in_file, nml=numerical_algorithms)
 
+         ! Remember whether <flip_flop> was set, since its default depends on the species
+         flip_flop_is_set = input_option_is_set('numerical_algorithms', 'flip_flop')
+
          ! Read the text option in <explicit_algorithm> and store it in <explicit_algorithm_switch>
          call get_option_value(explicit_algorithm, explicitopts, explicit_algorithm_switch, &
              ierr, 'explicit_algorithm in parameters_numerical')
@@ -397,7 +403,14 @@ contains
 
          write (unit, '(A)') '&numerical_algorithms'
          write (unit, '(A, A, A)') '  explicit_algorithm = "', trim(explicit_algorithm), '"'
-         write (unit, '(A, L1)') '  flip_flop = ', flip_flop
+         ! Without <flip_flop> in the input file, its value is only known once the species are read,
+         ! so leave it out here: this file then gives the same default when it is used as input file
+         if (flip_flop_is_set) then
+            write (unit, '(A, L1)') '  flip_flop = ', flip_flop
+         else
+            write (unit, '(A)') '  ! flip_flop = .true. with adiabatic electrons, '// &
+               '.false. with kinetic electrons or full_flux_surface'
+         end if
          write (unit, '(A, L1)') '  stream_implicit = ', stream_implicit
          write (unit, '(A, L1)') '  stream_iterative_implicit = ', stream_iterative_implicit
          write (unit, '(A, L1)') '  stream_matrix_inversion = ', stream_matrix_inversion

@@ -402,7 +402,7 @@
   !   ssp32 (SSP(3,2)), ssp42 (SSP(4,2)), ssp52 (SSP(5,2)),
   !   ssp43 (SSP(4,3)), ssp93 (SSP(9,3)), rk64 (six-stage RK6-4)
   explicit_algorithm = 'rk3'
-  flip_flop = .false.  
+  ! flip_flop = .true. with adiabatic electrons, .false. with kinetic electrons or full_flux_surface
   stream_implicit = .true.
   stream_iterative_implicit = .false.
   stream_matrix_inversion = .false.

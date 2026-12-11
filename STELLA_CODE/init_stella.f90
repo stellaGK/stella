@@ -460,8 +460,9 @@ contains
       use grids_z, only: init_z_grid
       use grids_kxky, only: init_grids_kxky
       use grids_velocity, only: init_velocity_grids
-      use grids_species, only: init_species
+      use grids_species, only: init_species, adiabatic_electrons
       use grids_extended_zgrid, only: init_extended_zgrid
+      use parameters_numerical, only: set_default_flip_flop
    
       ! Initialise geometry
       use geometry, only: init_geometry
@@ -496,6 +497,9 @@ contains
       ! Note that <ecoll_zeff> has already been read in read_parameters_dissipation_and_collisions()
       if (debug) write (6, *) 'stella::init_stella::init_species'
       call init_species(ecoll_zeff, zeff, vnew_ref)
+
+      ! The default of <flip_flop> depends on whether the electrons are adiabatic
+      call set_default_flip_flop(adiabatic_electrons)
       
       ! Setup the (kx,ky) grids and (x,y) grids, if applicable
       if (debug) write (6, *) 'stella::init_stella::init_multibox_subcalls'
