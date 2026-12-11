@@ -89,6 +89,7 @@ stella_mod = \
 	 $(OBJ_DIR)/job_manage.o \
 	 $(OBJ_DIR)/linear_solve.o \
 	 $(OBJ_DIR)/mp.o \
+	 $(OBJ_DIR)/mp_shared_memory.o \
 	 $(OBJ_DIR)/multibox.o \
 	 $(OBJ_DIR)/namelist_debug.o \
 	 $(OBJ_DIR)/namelist_diagnostics.o \
@@ -1204,6 +1205,7 @@ $(OBJ_DIR)/linear_solve.o:
 $(OBJ_DIR)/mp.o: \
 	 $(OBJ_DIR)/constants.o \
 	 $(OBJ_DIR)/file_utils.o 
+$(OBJ_DIR)/mp_shared_memory.o: 
 $(OBJ_DIR)/multibox.o: \
 	 $(OBJ_DIR)/arrays.o \
 	 $(OBJ_DIR)/arrays_fields.o \
@@ -1349,7 +1351,6 @@ $(OBJ_DIR)/redistribute.o: \
 $(OBJ_DIR)/response_matrix.o: \
 	 $(OBJ_DIR)/arrays.o \
 	 $(OBJ_DIR)/arrays_gyro_averages.o \
-	 $(OBJ_DIR)/common_types.o \
 	 $(OBJ_DIR)/debug_flags.o \
 	 $(OBJ_DIR)/field_equations.o \
 	 $(OBJ_DIR)/file_units.o \
@@ -1362,6 +1363,7 @@ $(OBJ_DIR)/response_matrix.o: \
 	 $(OBJ_DIR)/grids_z.o \
 	 $(OBJ_DIR)/linear_solve.o \
 	 $(OBJ_DIR)/mp.o \
+	 $(OBJ_DIR)/mp_shared_memory.o \
 	 $(OBJ_DIR)/parallelisation_layouts.o \
 	 $(OBJ_DIR)/parameters_numerical.o \
 	 $(OBJ_DIR)/parameters_physics.o \
