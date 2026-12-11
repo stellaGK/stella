@@ -41,8 +41,22 @@ module gk_implicit_terms
    public :: advance_implicit_terms
    public :: get_gke_rhs
    public :: sweep_g_zext
+   public :: get_sweep_coefficients, sweep_several_g_zext_with_coefficients
+   public :: sweep_coefficients_type
 
    private
+
+   ! Coefficients of the sweep of the pdf along one chain of the extended z-grid, for one velocity point
+   ! (see get_sweep_coefficients): the pdf at the point izext of the chain follows from the point upwind
+   ! of it as pdf(izext) = (-pdf(izext + sgn) * fac2(izext) + 2 * pdf(izext)) / fac1(izext), from iz1 to iz2;
+   ! the most upwind point is divided by fac_first/2 (zero-incoming BC), or periodic chains add the
+   ! complementary function pdf_cf with the phase factor of the periodic BC
+   type :: sweep_coefficients_type
+      integer :: sgn, iz1, iz2, nz_ext
+      logical :: periodic
+      complex :: fac_first, phase_factor
+      complex, dimension(:), allocatable :: fac1, fac2, pdf_cf
+   end type sweep_coefficients_type
 
    ! Work arrays of get_gke_rhs, sweep_g_zext and the routines they call, which are called for every chain of the
    ! extended z-grid; one set per OpenMP thread, allocated by get_chain_work_arrays at the length of the longest
@@ -1392,6 +1406,236 @@ contains
       end do
 
    end subroutine get_updated_pdf
+
+   !****************************************************************************
+   !                    COEFFICIENTS OF THE SWEEP OF G IN ZED
+   !****************************************************************************
+   ! Computes the coefficients of the sweep of chain <ie> of <iky> for the
+   ! velocity point <ivmu> (see sweep_g_zext) into <coefficients>, whose arrays
+   ! are (re)allocated if they are shorter than the chain. For periodic chains
+   ! this includes the complementary function, which does not depend on the pdf.
+   ! These are the factors that get_updated_pdf computes inside its recurrence:
+   ! the response matrix sweeps many unit impulses with the same coefficients, so
+   ! it computes them once, while the time step uses them once per chain and
+   ! keeps computing them inside the recurrence, where they cost no extra time
+   ! (storing them first made the implicit streaming of the time steps slower).
+   !****************************************************************************
+   subroutine get_sweep_coefficients(iky, ie, ivmu, coefficients)
+
+      use constants, only: zi
+      use grids_z, only: nzgrid, delzed
+      use parameters_numerical, only: drifts_implicit
+      use parameters_numerical, only: zed_upwind_plus, zed_upwind_minus
+      use parameters_numerical, only: time_upwind_plus
+      use grids_kxky, only: akx, aky, kx_shift
+      use arrays, only: wdriftx_g, wdrifty_g
+      use grids_extended_zgrid, only: map_to_iz_ikx_from_izext, nzext, izext_iz
+      use grids_kxky, only: non_twisting
+      use grids_extended_zgrid, only: periodic, phase_shift
+      use gk_parallel_streaming, only: stream_sign, stream_c
+      use parallelisation_layouts, only: vmu_lo, iv_idx, is_idx
+
+      implicit none
+
+      integer, intent(in) :: iky, ie, ivmu
+      type(sweep_coefficients_type), intent(in out) :: coefficients
+
+      complex :: wd_factor, wd_factor_up
+      real :: zupwnd_p, zupwnd_m, tupwnd_p
+      real :: stream_term
+      integer :: iz, ikx, ia
+      integer :: iv, is
+      integer :: sgn, iz1, iz2, izext, nz_ext
+
+      !-------------------------------------------------------------------------
+
+      iv = iv_idx(vmu_lo, ivmu)
+      is = is_idx(vmu_lo, ivmu)
+
+      ! Allocate the work arrays of this thread if they are shorter than the chain
+      nz_ext = nzext(ie, iky)
+      call get_chain_work_arrays(nz_ext)
+      if (allocated(coefficients%fac1)) then
+         if (size(coefficients%fac1) < nz_ext) deallocate (coefficients%fac1, coefficients%fac2, coefficients%pdf_cf)
+      end if
+      if (.not. allocated(coefficients%fac1)) then
+         allocate (coefficients%fac1(nz_ext), coefficients%fac2(nz_ext), coefficients%pdf_cf(nz_ext))
+      end if
+
+      sgn = stream_sign(iv)
+      ! Avoid repeated calculation of constants
+      zupwnd_p = 2.0 * zed_upwind_plus
+      zupwnd_m = 2.0 * zed_upwind_minus
+      tupwnd_p = 2.0 * time_upwind_plus
+
+      ! If treating magentic drifts implicitly in time,
+      ! get the drift frequency on the extended zed grid
+      if (drifts_implicit) then
+         ia = 1
+         ! Sum up the kx and ky contributions to the magnetic drift frequency at every point of the chain.
+         ! The drift frequency is a coefficient, not a field, so it must not pick up the phase factor of the
+         ! twist-and-shift boundary condition that map_to_extended_zgrid applies to the segments of a chain
+         call map_to_iz_ikx_from_izext(iky, ie, work_iz_from_izext(:nz_ext), work_ikx_from_izext(:nz_ext))
+         do izext = 1, nz_ext
+            iz = work_iz_from_izext(izext)
+            ikx = work_ikx_from_izext(izext)
+            work_wdrift_ext(izext) = -zi * (wdriftx_g(ia, iz, ivmu) * (akx(ikx) + kx_shift(iky, iz)) + wdrifty_g(ia, iz, ivmu) * aky(iky))
+         end do
+      end if
+      ! Determine the starting and ending indices for sweep over the extended zed grid.
+      ! As we are using a zero-incoming BC, these indices depend on the sign of the advection velocity
+      ! note that sgn < 0 actually corresponds to positive advection velocity
+      if (sgn < 0) then
+         iz1 = 1; iz2 = nz_ext
+      else
+         iz1 = nz_ext; iz2 = 1
+      end if
+      coefficients%sgn = sgn
+      coefficients%iz1 = iz1
+      coefficients%iz2 = iz2
+      coefficients%nz_ext = nz_ext
+      coefficients%periodic = periodic(iky)
+
+      ! The chains of the non-twisting flux tube can start and end at any z, so the z index of
+      ! every point of the chain is taken from the chain itself (the chains of the twist-and-shift
+      ! BC always run from z(-nzgrid) to z(nzgrid), and the loop below steps through z)
+      if (non_twisting) then
+         do izext = 1, nz_ext
+            work_iz_ext(izext) = izext_iz(izext, ie, iky)
+         end do
+      end if
+
+      ! Specially treat the most upwind grid point (only used without periodic BC)
+      iz = sgn * nzgrid
+      if (.not. periodic(iky)) then
+         if (non_twisting) iz = work_iz_ext(iz1)
+         wd_factor = 1.0
+         if (drifts_implicit) wd_factor = 1.0 + 0.5 * tupwnd_p * work_wdrift_ext(iz1)
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
+         coefficients%fac_first = zupwnd_p * wd_factor + sgn * stream_term
+      end if
+
+      ! wd_factor will be modified from below unity to account for magnetic drifts
+      ! if the drifts are treated implicitly
+      wd_factor = 1.0
+      do izext = iz1 - sgn, iz2, -sgn
+         if (non_twisting) then
+            iz = work_iz_ext(izext)
+         else if (iz == -sgn * nzgrid) then
+            iz = sgn * nzgrid - sgn
+         else
+            iz = iz - sgn
+         end if
+         ! The drift term is cell-centred in z in the same way as on the RHS (center_zed of wdrift * g),
+         ! so every point keeps its own drift frequency
+         if (drifts_implicit) then
+            wd_factor = 1.0 + 0.5 * tupwnd_p * work_wdrift_ext(izext)
+            wd_factor_up = 1.0 + 0.5 * tupwnd_p * work_wdrift_ext(izext + sgn)
+         else
+            wd_factor_up = 1.0
+         end if
+         stream_term = tupwnd_p * stream_c(iz, iv, is) / delzed(0)
+         coefficients%fac1(izext) = zupwnd_p * wd_factor + sgn * stream_term
+         coefficients%fac2(izext) = zupwnd_m * wd_factor_up - sgn * stream_term
+      end do
+
+      ! The case of periodic BC must be treated separately from the zero-incoming-BC case.
+      ! To enforce periodicity, the pdf is decomposed into a particular integral and the
+      ! complementary function, which is calculated here with unit BC and no source
+      if (periodic(iky)) then
+         coefficients%pdf_cf(:nz_ext) = 0.0; coefficients%pdf_cf(iz1) = 1.0
+         call get_updated_pdf_with_coefficients(coefficients, iz1 - sgn, coefficients%pdf_cf(:nz_ext))
+         coefficients%phase_factor = phase_shift(iky)**(-sgn)
+      end if
+
+   end subroutine get_sweep_coefficients
+
+   !****************************************************************************
+   !       SWEEP SEVERAL PDFS IN ZED WITH THE SAME COEFFICIENTS AT ONCE
+   !****************************************************************************
+   ! The same as sweep_g_zext_with_coefficients for the <npdf> pdfs pdf(1:npdf, :),
+   ! which are swept together, since the sweep of one pdf is a recurrence whose
+   ! steps cannot overlap, while those of different pdfs can. Every pdf gets
+   ! exactly the same values as if it were swept on its own. If <istart> is
+   ! present, the rhs of all pdfs is zero upwind of the point <istart>.
+   !****************************************************************************
+   subroutine sweep_several_g_zext_with_coefficients(coefficients, npdf, pdf, istart)
+
+      implicit none
+
+      type(sweep_coefficients_type), intent(in) :: coefficients
+      integer, intent(in) :: npdf
+      complex, dimension(:, :), intent(in out) :: pdf
+      integer, intent(in), optional :: istart
+
+      integer :: sgn, iz1, iz2, ifirst, izext, j
+      complex, dimension(npdf) :: factor
+
+      !-------------------------------------------------------------------------
+
+      sgn = coefficients%sgn
+      iz1 = coefficients%iz1
+      iz2 = coefficients%iz2
+
+      ! First point of the sweep (see sweep_g_zext_with_coefficients)
+      ifirst = iz1 - sgn
+      if (present(istart)) then
+         if ((istart - ifirst) * (-sgn) > 0) ifirst = istart
+      end if
+
+      ! Calculate the particular integral, with zero BC, for periodic BC, or
+      ! specially treat the most upwind grid point for the zero-incoming BC
+      if (coefficients%periodic) then
+         pdf(:npdf, iz1) = 0.0
+      else if (ifirst == iz1 - sgn) then
+         do j = 1, npdf
+            pdf(j, iz1) = pdf(j, iz1) * 2.0 / coefficients%fac_first
+         end do
+      end if
+
+      ! Sweep over the rest of the extended zed domain
+      do izext = ifirst, iz2, -sgn
+         do j = 1, npdf
+            pdf(j, izext) = (-pdf(j, izext + sgn) * coefficients%fac2(izext) + 2.0 * pdf(j, izext)) / coefficients%fac1(izext)
+         end do
+      end do
+
+      ! Construct pdf = pdf_PI + (pdf_PI(zend)/(1-pdf_CF(zend))) * pdf_CF
+      if (coefficients%periodic) then
+         do j = 1, npdf
+            factor(j) = coefficients%phase_factor * pdf(j, iz2) / (1.0 - coefficients%phase_factor * coefficients%pdf_cf(iz2))
+         end do
+         do izext = 1, coefficients%nz_ext
+            do j = 1, npdf
+               pdf(j, izext) = pdf(j, izext) + factor(j) * coefficients%pdf_cf(izext)
+            end do
+         end do
+      end if
+
+   end subroutine sweep_several_g_zext_with_coefficients
+
+   !****************************************************************************
+   ! Update the pdf from the point <ifirst> to the downwind end of the chain, with
+   ! the coefficients of get_sweep_coefficients
+   !****************************************************************************
+   subroutine get_updated_pdf_with_coefficients(coefficients, ifirst, pdf)
+
+      implicit none
+
+      type(sweep_coefficients_type), intent(in) :: coefficients
+      integer, intent(in) :: ifirst
+      complex, dimension(:), intent(in out) :: pdf
+
+      integer :: izext, sgn
+
+      !-------------------------------------------------------------------------
+
+      sgn = coefficients%sgn
+      do izext = ifirst, coefficients%iz2, -sgn
+         pdf(izext) = (-pdf(izext + sgn) * coefficients%fac2(izext) + 2.0 * pdf(izext)) / coefficients%fac1(izext)
+      end do
+
+   end subroutine get_updated_pdf_with_coefficients
 
    !****************************************************************************
    !                  WORK ARRAYS OF THE SWEEP OVER THE CHAINS

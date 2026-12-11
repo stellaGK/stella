@@ -1108,6 +1108,7 @@ contains
          write (*, fmt='(A)') '                         ---------------'
          sum_timings = region_total_time('response_matrix') + region_total_time('lu_decomposition')
          call write_time_message('response matrix:', region_total_time('response_matrix'), sum_timings)
+         call write_time_message('of which MPI sum:', region_total_time('response_matrix_mpi_sum'), sum_timings)
          call write_time_message('LU decomposition:', region_total_time('lu_decomposition'), sum_timings)
          call write_time_message('total:', sum_timings, region_total_time('total'))
          write (*, *)

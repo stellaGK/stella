@@ -92,6 +92,17 @@ module response_matrix
    ! The response matrix is built in blocks of columns of at most this size (bytes)
    integer, parameter :: block_bytes = 32 * 1024 * 1024
 
+   ! The right-hand side of the GKE of a unit impulse at the point idx of a chain is
+   ! zero beyond idx +- <rhs_reach>, so the right-hand sides of impulses that are
+   ! <impulse_spacing> points apart are computed together, leaving one point between
+   ! their windows to check that it is zero (see get_velocity_integrated_pdf_response)
+   integer, parameter :: rhs_reach = 1
+   integer, parameter :: impulse_spacing = 2 * rhs_reach + 2
+
+   ! Number of columns whose pdfs are swept in zed at once, so that the steps of
+   ! their sweeps (recurrences, each step needing the previous one) can overlap
+   integer, parameter :: sweep_bundle = 8
+
    ! The response matrix is only read from its file once, at the start
    logical :: tried_loading_response_matrix = .false.
 
@@ -283,15 +294,18 @@ contains
    !
    ! Parallelisation:
    ! ----------------
-   !     a) For each column (in parallel over OpenMP threads, each thread with
-   !        its own work arrays), apply the unit impulse, solve the homogeneous
-   !        gyrokinetic equation for the local velocity points (1.A and 1.B) and
-   !        integrate the response of the pdf over the local velocity points (1.C.I).
-   !        The (rank-local) velocity integrals are stored directly in the column
-   !        of <zloc>, whose rows are ordered in the same way (phi, apar, bpar),
-   !        so no extra buffer is needed and the pdf itself is never stored.
-   !     b) Sum <zloc> over the MPI ranks with ONE sum_allreduce per (iky, ie)
-   !        (outside the OpenMP parallel region), instead of one per unit impulse.
+   !     a) For each column (in parallel over OpenMP threads, with one group of
+   !        consecutive columns and its own work arrays per thread), apply the unit
+   !        impulse, solve the homogeneous gyrokinetic equation for the local
+   !        velocity points (1.A and 1.B) and integrate the response of the pdf
+   !        over the local velocity points (1.C.I). The work that does not depend
+   !        on the column (the coefficients of the sweep and the right-hand side
+   !        of the GKE, see get_velocity_integrated_pdf_response) is done once per
+   !        velocity point for the whole group. The (rank-local) velocity integrals
+   !        are stored directly in the column of the block, whose rows are ordered
+   !        in the same way (phi, apar, bpar), and the pdf itself is never stored.
+   !     b) Sum the block over the MPI ranks with ONE sum_allreduce per block of
+   !        columns (outside the OpenMP parallel region), instead of one per unit impulse.
    !     c) For each column (in parallel), divide by the prefactors of the field
    !        equations (1.C.II) and turn it into the column of the matrix to
    !        invert (1.D), in place.
@@ -347,6 +361,7 @@ contains
    subroutine compute_response_matrix_columns(iky, ie, icols, columns)
 
       use mp, only: sum_allreduce, mp_abort
+      use timers, only: region_start, region_end
       use parameters_physics, only: include_apar, include_bpar
       use parameters_physics, only: beta
       use grids_extended_zgrid, only: nzext
@@ -357,6 +372,7 @@ contains
       use grids_species, only: adiabatic_option_switch
       use grids_species, only: adiabatic_option_fieldlineavg
       use field_equations, only: nfields
+      !$ use omp_lib, only: omp_get_max_threads
 
       implicit none
 
@@ -368,7 +384,7 @@ contains
       ! Local variables
       integer :: nz_ext, nresponse_per_field
       integer :: offset_apar, offset_bpar
-      integer :: k, ncols
+      integer :: k, ncols, ngroups, igroup, kfirst, klast
       integer, dimension(:), allocatable :: iz_from_izext, ikx_from_izext
       real, dimension(:, :), allocatable :: wgts_fields
 
@@ -426,20 +442,29 @@ contains
       ncols = size(icols)
 
       ! a) Response of the pdf to the unit impulses, integrated over the
-      !    velocity points of this rank (1.A, 1.B and 1.C.I)
+      !    velocity points of this rank (1.A, 1.B and 1.C.I). The columns are
+      !    split into one group of consecutive columns per OpenMP thread, since
+      !    the work that does not depend on the column is done once per group.
+      ngroups = 1
+      !$ ngroups = omp_get_max_threads()
+      ngroups = max(1, min(ngroups, ncols))
       !$omp parallel do default(none) schedule(dynamic, 1) &
-      !$omp private(k) &
-      !$omp shared(ncols, icols, iky, ie, nz_ext, nresponse_per_field, nfields, iz_from_izext, ikx_from_izext, wgts_fields, columns)
-      do k = 1, ncols
-         call get_velocity_integrated_pdf_response(iky, ie, icols(k), nz_ext, nresponse_per_field, nfields, &
-            iz_from_izext, ikx_from_izext, wgts_fields, columns(:, k))
+      !$omp private(igroup, kfirst, klast) &
+      !$omp shared(ngroups, ncols, icols, iky, ie, nz_ext, nresponse_per_field, nfields, iz_from_izext, ikx_from_izext, wgts_fields, columns)
+      do igroup = 1, ngroups
+         kfirst = (igroup - 1) * ncols / ngroups + 1
+         klast = igroup * ncols / ngroups
+         call get_velocity_integrated_pdf_response(iky, ie, icols(kfirst:klast), nz_ext, nresponse_per_field, nfields, &
+            iz_from_izext, ikx_from_izext, wgts_fields, columns(:, kfirst:klast))
       end do
       !$omp end parallel do
 
       ! b) Sum over the velocity points on all MPI ranks. This ends the
       !    parallelisation over velocity space, so every rank has the
       !    velocity integrals of all columns.
+      call region_start('response_matrix_mpi_sum')
       call sum_allreduce(columns)
+      call region_end('response_matrix_mpi_sum')
 
       ! c) Divide by the field equations prefactors and turn the columns into
       !    the columns of the matrix to invert (1.C.II and 1.D)
@@ -458,13 +483,14 @@ contains
    end subroutine compute_response_matrix_columns
 
    !============================================================================
-   !          Velocity-integrated response of the pdf to a unit impulse
+   !         Velocity-integrated response of the pdf to unit impulses
    !============================================================================
    ! Here, we apply a unit impulse to phi, apar or bpar at a given point on the
    ! extended zed domain, solve for the response of the distribution function
    ! for each velocity point of this MPI rank, and integrate it over the local
-   ! velocity points. This routine is called inside an OpenMP parallel region,
-   ! with one column <icol> per thread, so all work arrays are local.
+   ! velocity points. This is done for the group of columns <icols>; the routine
+   ! is called inside an OpenMP parallel region, with one group per thread, so
+   ! all work arrays are local.
    !
    ! Variables:
    ! ----------
@@ -472,14 +498,14 @@ contains
    !                         of eigen chains, and the spacings within each eigen chain)
    ! <ie>  = identifies which eigen chain we are looking at. Only modes which are in
    !         the same eigen chain can communicate with eachother
-   ! <icol> = column of the response matrix, which determines the field <ifield>
-   !          (1 = phi, then apar and bpar if included) and the location <idx>
-   !          of the unit impulse on the extended zed domain
+   ! <icols> = columns of the response matrix, each of which determines the field
+   !           <ifield> (1 = phi, then apar and bpar if included) and the location
+   !           <idx> of the unit impulse on the extended zed domain
    ! <nz_ext>   = length of extended zed domain for the given eigen chain
    ! <nfields>  = number of fields (phi, apar, bpar) included
-   ! <moments>  = velocity integrals of the pdf response for each field
+   ! <moments>  = velocity integrals of the pdf response for each field and column
    !              (local to this MPI rank, i.e. not yet summed over ranks),
-   !              laid out like a column of the response matrix
+   !              laid out like the columns of the response matrix
    !
    ! What is being done:
    ! -------------------
@@ -498,18 +524,41 @@ contains
    !           For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} int d^2v mu J_1/a_s g
    !      The integrals are accumulated directly for each velocity point, so that
    !      the pdf response is only needed for one velocity point at a time.
+   !
+   ! Work per velocity point:
+   ! ------------------------
+   ! Everything that does not depend on the column is done once per velocity
+   ! point for all columns of the group: the coefficients of the sweep in zed
+   ! (and the complementary function of periodic chains), the weights of the
+   ! velocity integrals along the chain, and the right-hand side of the GKE.
+   ! The right-hand side of a unit impulse at <idx> is only nonzero within
+   ! <rhs_reach> points of <idx> (the finite differences and the cell centring
+   ! in zed couple neighbouring points only), so the right-hand sides of all
+   ! impulses of one field that are <impulse_spacing> points apart are computed
+   ! together, from one field that holds all of these impulses, and every column
+   ! takes the points within <rhs_reach> of its own impulse. Since these windows
+   ! do not overlap, every point gets exactly the same value as for the impulse
+   ! on its own. The points between the windows must then be zero; if they are
+   ! not (if the right-hand side reaches further), the columns of that field are
+   ! computed one at a time instead. The impulses at the ends of periodic chains
+   ! (whose right-hand side wraps around the chain) are always computed one at a
+   ! time. Finally, the pdf is zero upwind of the right-hand side, so the sweep
+   ! and the velocity integrals start at the upwind end of the window (except
+   ! for periodic chains), and the pdfs of <sweep_bundle> columns are swept at
+   ! once. The columns are the same as those of one impulse at a time with a
+   ! full sweep, apart from the sign of zeros.
    !============================================================================
-   subroutine get_velocity_integrated_pdf_response(iky, ie, icol, nz_ext, nresponse_per_field, nfields, &
+   subroutine get_velocity_integrated_pdf_response(iky, ie, icols, nz_ext, nresponse_per_field, nfields, &
          iz_from_izext, ikx_from_izext, wgts_fields, moments)
 
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
-      use parameters_numerical, only: time_upwind_plus
       use parameters_numerical, only: driftkinetic_implicit
       use parameters_physics, only: include_apar, include_bpar
       use parameters_physics, only: full_flux_surface
-      use gk_implicit_terms, only: get_gke_rhs, sweep_g_zext
-      use grids_extended_zgrid, only: periodic, phase_shift
+      use gk_implicit_terms, only: get_sweep_coefficients, sweep_several_g_zext_with_coefficients
+      use gk_implicit_terms, only: sweep_coefficients_type
+      use grids_extended_zgrid, only: periodic
       use grids_velocity, only: vpa, mu
       use grids_velocity, only: wgts_mu, wgts_vpa, wgts_mu_bare
       use arrays_gyro_averages, only: aj0x, aj1x, j0_B_const, aj_index
@@ -517,140 +566,305 @@ contains
       implicit none
 
       ! Arguments
-      integer, intent(in) :: iky, ie, icol, nz_ext, nresponse_per_field, nfields
+      integer, intent(in) :: iky, ie, nz_ext, nresponse_per_field, nfields
+      integer, dimension(:), intent(in) :: icols
       integer, dimension(:), intent(in) :: iz_from_izext, ikx_from_izext
       real, dimension(:, :), intent(in) :: wgts_fields
-      complex, dimension(nresponse_per_field, nfields), intent(out) :: moments
+      complex, dimension(nresponse_per_field, nfields, size(icols)), intent(out) :: moments
 
       ! Local variables
-      integer :: ifield, idx, izext, iz, ikx, ia, it
+      integer :: ncols, ncombs, k, j, ic, izext, iz, ikx, ia, irow1, irow2
+      integer :: kfirst, nbundle
+      integer :: istart_bundle
+      integer, dimension(sweep_bundle) :: istart
+      logical, dimension(sweep_bundle) :: combined_bundle
       integer :: ivmu, iv, imu, is
       integer :: islot_apar, islot_bpar
-      logical :: impulse_phi, impulse_apar, impulse_bpar
       logical :: gyro_average_phi
-      complex :: g0
-      complex, dimension(:), allocatable :: field_impulse, field_impulse_upwinded
-      complex, dimension(:), allocatable :: dum, pdf
+      type(sweep_coefficients_type) :: coefficients
+      integer, dimension(:), allocatable :: ifield, idx, icomb, ilow, iup
+      logical, dimension(:), allocatable :: comb_used, comb_ok
+      logical, dimension(:, :), allocatable :: in_window
+      real, dimension(:), allocatable :: wgts_phi, wgts_other, j_phi, j_apar, j_bpar
+      complex, dimension(:), allocatable :: field_impulse, field_impulse_upwinded, dum, pdf
+      complex, dimension(:, :), allocatable :: rhs_combs, pdfs
 
       !-------------------------------------------------------------------------
 
-      ! Which field (1 = phi, 2 = apar if included else bpar, 3 = bpar)
-      ! and where on the extended zed domain gets the unit impulse
-      ifield = (icol - 1) / nresponse_per_field + 1
-      idx = icol - (ifield - 1) * nresponse_per_field
-      impulse_phi = (ifield == 1)
-      impulse_apar = include_apar .and. ifield == 2
-      impulse_bpar = include_bpar .and. .not. (impulse_phi .or. impulse_apar)
+      ncols = size(icols)
+      ia = 1
+      gyro_average_phi = .not. full_flux_surface .and. (.not. driftkinetic_implicit)
 
       ! Position of the apar and bpar integrals in <moments>
       islot_apar = 2
       islot_bpar = 2
       if (include_apar) islot_bpar = 3
 
-      ia = 1
-      it = 1
-      gyro_average_phi = .not. full_flux_surface .and. (.not. driftkinetic_implicit)
+      ! ------------------------------------------------------------------------
+      !              The unit impulses of the columns of this group
+      ! ------------------------------------------------------------------------
+      ! Field <ifield> and point <idx> of the unit impulse of every column, the
+      ! window <ilow>:<iup> of its right-hand side, and the set of impulses <icomb>
+      ! of the same field, <impulse_spacing> points apart, that it is computed
+      ! with (0 if it is computed on its own)
+      ncombs = nfields * impulse_spacing
+      allocate (ifield(ncols), idx(ncols), icomb(ncols), ilow(ncols), iup(ncols))
+      allocate (comb_used(ncombs), comb_ok(ncombs), in_window(nz_ext, ncombs))
+      comb_used = .false.; in_window = .false.
+      do k = 1, ncols
+         ifield(k) = (icols(k) - 1) / nresponse_per_field + 1
+         idx(k) = icols(k) - (ifield(k) - 1) * nresponse_per_field
+         ilow(k) = max(1, idx(k) - rhs_reach)
+         iup(k) = min(nz_ext, idx(k) + rhs_reach)
+         if (periodic(iky) .and. (idx(k) <= rhs_reach + 1 .or. idx(k) >= nz_ext - rhs_reach - 1)) then
+            icomb(k) = 0
+         else
+            icomb(k) = (ifield(k) - 1) * impulse_spacing + mod(idx(k) - 1, impulse_spacing) + 1
+            comb_used(icomb(k)) = .true.
+            in_window(ilow(k):iup(k), icomb(k)) = .true.
+         end if
+      end do
 
-      ! ------------------------------------------------------------------------
-      !            1.A) Initialise the unit impulse for the field
-      ! ------------------------------------------------------------------------
-      ! Apply the unit impulse at <idx>. For phi and bpar this is the time-centered
-      ! field, i.e. time_upwind_plus * field^{n+1}; for apar we need both apar^{n+1}
-      ! (for gbar -> g) and the time-centered time_upwind_plus * apar^{n+1}.
-      ! If periodic, make sure the field is periodic in zed via the phase shift.
-      allocate (field_impulse(nz_ext)); field_impulse = 0.0
-      allocate (dum(nz_ext)); dum = 0.0
-      allocate (pdf(nz_ext))
-      if (impulse_apar) then
-         field_impulse(idx) = 1.0
-      else
-         field_impulse(idx) = time_upwind_plus
-      end if
-      if (periodic(iky) .and. idx == 1) field_impulse(nz_ext) = field_impulse(1) / phase_shift(iky)
-      if (impulse_apar) then
-         allocate (field_impulse_upwinded(nz_ext))
-         field_impulse_upwinded = field_impulse * time_upwind_plus
-      end if
+      ! Work arrays
+      allocate (field_impulse(nz_ext), field_impulse_upwinded(nz_ext), dum(nz_ext), pdf(nz_ext))
+      allocate (rhs_combs(nz_ext, ncombs), pdfs(sweep_bundle, nz_ext))
+      allocate (wgts_phi(nresponse_per_field), j_phi(nresponse_per_field))
+      allocate (wgts_other(nresponse_per_field), j_apar(nresponse_per_field), j_bpar(nresponse_per_field))
+      dum = 0.0
 
       moments = 0.0
 
       ! Loop over the velocity points of this MPI rank
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
 
-         ! ---------------------------------------------------------------------
-         !        1.B) Solve the homogeneous GKE for the pdf response
-         ! ---------------------------------------------------------------------
-         ! Calculate the RHS of the homogeneous GK equation (i.e. the pdf is zero
-         ! and only the unit impulse in one field is included) and store it in <pdf>
-         if (impulse_phi) then
-            call get_gke_rhs(ivmu, iky, ie, dum, field_impulse, dum, dum, dum, dum, pdf)
-         else if (impulse_apar) then
-            call get_gke_rhs(ivmu, iky, ie, dum, dum, field_impulse_upwinded, field_impulse, dum, dum, pdf)
-         else
-            call get_gke_rhs(ivmu, iky, ie, dum, dum, dum, dum, dum, field_impulse, pdf)
-         end if
-
-         ! Given the RHS of the GK equation, solve for the pdf at the new time
-         ! level by sweeping in zed on the extended domain. The rhs is input
-         ! as <pdf> and over-written with the updated solution for the pdf.
-         call sweep_g_zext(iky, ie, it, ivmu, pdf)
-
-         ! ---------------------------------------------------------------------
-         !        1.C.I) Integrate the pdf over the local velocity points
-         ! ---------------------------------------------------------------------
-         ! These are the same operations, in the same order, as those of
-         ! gyro_average() and integrate_species() for each zed point.
          iv = iv_idx(vmu_lo, ivmu)
          imu = imu_idx(vmu_lo, ivmu)
          is = is_idx(vmu_lo, ivmu)
 
-         ! For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
-         if (gyro_average_phi) then
-            do izext = 1, nresponse_per_field
-               iz = iz_from_izext(izext)
-               ikx = ikx_from_izext(izext)
-               g0 = aj0x(iky, ikx, iz, aj_index(ivmu)) * pdf(izext)
-               moments(izext, 1) = moments(izext, 1) + wgts_mu(ia, iz, imu) * wgts_vpa(iv) * g0 * wgts_fields(is, 1)
-            end do
-         else
-            do izext = 1, nresponse_per_field
-               iz = iz_from_izext(izext)
-               ikx = ikx_from_izext(izext)
-               g0 = pdf(izext) * j0_B_const(iky, ikx, iz, ivmu)
-               moments(izext, 1) = moments(izext, 1) + 2.0 * wgts_mu_bare(imu) * wgts_vpa(iv) * g0 * wgts_fields(is, 1)
-            end do
-         end if
+         ! ---------------------------------------------------------------------
+         !            Work that does not depend on the unit impulse
+         ! ---------------------------------------------------------------------
+         ! Coefficients of the sweep in zed of this velocity point
+         call get_sweep_coefficients(iky, ie, ivmu, coefficients)
 
-         ! For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} \int d^2v vpar J_0 g
-         if (include_apar) then
-            do izext = 1, nresponse_per_field
-               iz = iz_from_izext(izext)
-               ikx = ikx_from_izext(izext)
-               g0 = aj0x(iky, ikx, iz, aj_index(ivmu)) * pdf(izext)
-               g0 = g0 * vpa(iv)
-               moments(izext, islot_apar) = moments(izext, islot_apar) &
-                  + wgts_mu(ia, iz, imu) * wgts_vpa(iv) * g0 * wgts_fields(is, 2)
-            end do
-         end if
+         ! Weights of the velocity integrals of 1.C.I) along the chain, which
+         ! are the same factors as those of gyro_average() and integrate_species()
+         do izext = 1, nresponse_per_field
+            iz = iz_from_izext(izext)
+            ikx = ikx_from_izext(izext)
+            if (gyro_average_phi) then
+               wgts_phi(izext) = wgts_mu(ia, iz, imu) * wgts_vpa(iv)
+               j_phi(izext) = aj0x(iky, ikx, iz, aj_index(ivmu))
+            else
+               wgts_phi(izext) = 2.0 * wgts_mu_bare(imu) * wgts_vpa(iv)
+               j_phi(izext) = j0_B_const(iky, ikx, iz, ivmu)
+            end if
+            if (include_apar .or. include_bpar) wgts_other(izext) = wgts_mu(ia, iz, imu) * wgts_vpa(iv)
+            if (include_apar) j_apar(izext) = aj0x(iky, ikx, iz, aj_index(ivmu))
+            if (include_bpar) j_bpar(izext) = aj1x(iky, ikx, iz, aj_index(ivmu))
+         end do
 
-         ! For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g
-         if (include_bpar) then
-            do izext = 1, nresponse_per_field
-               iz = iz_from_izext(izext)
-               ikx = ikx_from_izext(izext)
-               g0 = aj1x(iky, ikx, iz, aj_index(ivmu)) * pdf(izext)
-               g0 = g0 * mu(imu)
-               moments(izext, islot_bpar) = moments(izext, islot_bpar) &
-                  + wgts_mu(ia, iz, imu) * wgts_vpa(iv) * g0 * wgts_fields(is, 3)
+         ! Right-hand side of the GKE of all unit impulses of every set of
+         ! impulses that are <impulse_spacing> points apart, and whether it
+         ! is zero between their windows
+         do ic = 1, ncombs
+            if (.not. comb_used(ic)) cycle
+            field_impulse = 0.0
+            do k = 1, ncols
+               if (icomb(k) == ic) field_impulse(idx(k)) = impulse_amplitude(ifield(k))
             end do
-         end if
+            call get_impulse_rhs(ivmu, iky, ie, (ic - 1) / impulse_spacing + 1, field_impulse, &
+               field_impulse_upwinded, dum, rhs_combs(:, ic))
+            comb_ok(ic) = all(in_window(:, ic) .or. rhs_combs(:, ic) == 0.0)
+         end do
+
+         ! The columns are swept in bundles of <sweep_bundle> columns at once
+         do kfirst = 1, ncols, sweep_bundle
+            nbundle = min(sweep_bundle, ncols - kfirst + 1)
+
+            ! ------------------------------------------------------------------
+            !  1.A) and 1.B) Solve the homogeneous GKE for the pdf response
+            ! ------------------------------------------------------------------
+            ! The right-hand side of a combined impulse is the window of its set of
+            ! impulses, and its sweep can start at the upwind end of the window
+            do j = 1, nbundle
+               k = kfirst + j - 1
+               combined_bundle(j) = .false.
+               if (icomb(k) > 0) combined_bundle(j) = comb_ok(icomb(k))
+               istart(j) = coefficients%iz1
+               if (combined_bundle(j)) then
+                  if (coefficients%sgn < 0) then
+                     istart(j) = ilow(k)
+                  else
+                     istart(j) = iup(k)
+                  end if
+               end if
+            end do
+            if (coefficients%sgn < 0) then
+               istart_bundle = minval(istart(:nbundle))
+            else
+               istart_bundle = maxval(istart(:nbundle))
+            end if
+
+            ! The sweep reads the pdfs from the point upwind of <istart_bundle>
+            ! (all of them if periodic), so they are set to zero from there
+            if (coefficients%periodic) then
+               pdfs(:nbundle, :) = 0.0
+            else if (coefficients%sgn < 0) then
+               pdfs(:nbundle, max(1, istart_bundle - 1):) = 0.0
+            else
+               pdfs(:nbundle, :min(nz_ext, istart_bundle + 1)) = 0.0
+            end if
+
+            do j = 1, nbundle
+               k = kfirst + j - 1
+               if (combined_bundle(j)) then
+                  pdfs(j, ilow(k):iup(k)) = rhs_combs(ilow(k):iup(k), icomb(k))
+               else
+                  ! Calculate the RHS of the homogeneous GK equation (i.e. the pdf is
+                  ! zero and only the unit impulse in one field is included). Apply the
+                  ! unit impulse at <idx>. For phi and bpar this is the time-centered
+                  ! field, i.e. time_upwind_plus * field^{n+1}; for apar we need both
+                  ! apar^{n+1} (for gbar -> g) and the time-centered time_upwind_plus *
+                  ! apar^{n+1}. If periodic, make sure the field is periodic in zed via
+                  ! the phase shift.
+                  call get_unit_impulse(iky, ifield(k), idx(k), field_impulse)
+                  call get_impulse_rhs(ivmu, iky, ie, ifield(k), field_impulse, field_impulse_upwinded, dum, pdf)
+                  pdfs(j, :) = pdf
+               end if
+            end do
+
+            ! Given the RHS of the GK equation, solve for the pdf at the new time
+            ! level by sweeping in zed on the extended domain, from the most upwind
+            ! start of the bundle. The rhs is input as <pdfs> and over-written with
+            ! the updated solution for the pdf.
+            call sweep_several_g_zext_with_coefficients(coefficients, nbundle, pdfs, istart_bundle)
+
+            ! ------------------------------------------------------------------
+            !      1.C.I) Integrate the pdf over the local velocity points
+            ! ------------------------------------------------------------------
+            ! These are the same operations, in the same order, as those of
+            ! gyro_average() and integrate_species() for each zed point. Without
+            ! periodic BC, the pdf is zero upwind of <istart>.
+            do j = 1, nbundle
+               k = kfirst + j - 1
+               irow1 = 1; irow2 = nresponse_per_field
+               if (.not. periodic(iky)) then
+                  if (coefficients%sgn < 0) then
+                     irow1 = istart(j)
+                  else
+                     irow2 = min(istart(j), nresponse_per_field)
+                  end if
+               end if
+
+               ! For phi:     2B/sqrt(π) int dvpa int dmu J_0 * g
+               do izext = irow1, irow2
+                  moments(izext, 1, k) = moments(izext, 1, k) + wgts_phi(izext) * (j_phi(izext) * pdfs(j, izext)) * wgts_fields(is, 1)
+               end do
+
+               ! For apar:    β sum_s Z_s n_s vth 2*B0/sqrt{π} \int d^2v vpar J_0 g
+               if (include_apar) then
+                  do izext = irow1, irow2
+                     moments(izext, islot_apar, k) = moments(izext, islot_apar, k) &
+                        + wgts_other(izext) * ((j_apar(izext) * pdfs(j, izext)) * vpa(iv)) * wgts_fields(is, 2)
+                  end do
+               end if
+
+               ! For bpar:    - 2β sum_s n_s T_s 2*B0/sqrt{π} \int d^2v mu J_1/a_s g
+               if (include_bpar) then
+                  do izext = irow1, irow2
+                     moments(izext, islot_bpar, k) = moments(izext, islot_bpar, k) &
+                        + wgts_other(izext) * ((j_bpar(izext) * pdfs(j, izext)) * mu(imu)) * wgts_fields(is, 3)
+                  end do
+               end if
+            end do
+
+         end do
 
       end do
 
-      deallocate (field_impulse, dum, pdf)
-      if (allocated(field_impulse_upwinded)) deallocate (field_impulse_upwinded)
+      deallocate (ifield, idx, icomb, ilow, iup, comb_used, comb_ok, in_window)
+      deallocate (field_impulse, field_impulse_upwinded, dum, pdf, rhs_combs, pdfs)
+      deallocate (wgts_phi, j_phi, wgts_other, j_apar, j_bpar)
 
    end subroutine get_velocity_integrated_pdf_response
+
+   !============================================================================
+   !            Amplitude of the unit impulse in the field <ifield>
+   !============================================================================
+   ! For phi and bpar the impulse is the time-centered field, i.e.
+   ! time_upwind_plus * field^{n+1}; for apar it is apar^{n+1}.
+   !============================================================================
+   real function impulse_amplitude(ifield)
+
+      use parameters_numerical, only: time_upwind_plus
+      use parameters_physics, only: include_apar
+
+      implicit none
+
+      integer, intent(in) :: ifield
+
+      if (include_apar .and. ifield == 2) then
+         impulse_amplitude = 1.0
+      else
+         impulse_amplitude = time_upwind_plus
+      end if
+
+   end function impulse_amplitude
+
+   !============================================================================
+   !           Unit impulse in the field <ifield> at the point <idx>
+   !============================================================================
+   ! If periodic, make sure the field is periodic in zed via the phase shift.
+   !============================================================================
+   subroutine get_unit_impulse(iky, ifield, idx, field_impulse)
+
+      use grids_extended_zgrid, only: periodic, phase_shift
+
+      implicit none
+
+      integer, intent(in) :: iky, ifield, idx
+      complex, dimension(:), intent(out) :: field_impulse
+
+      integer :: nz_ext
+
+      nz_ext = size(field_impulse)
+      field_impulse = 0.0
+      field_impulse(idx) = impulse_amplitude(ifield)
+      if (periodic(iky) .and. idx == 1) field_impulse(nz_ext) = field_impulse(1) / phase_shift(iky)
+
+   end subroutine get_unit_impulse
+
+   !============================================================================
+   !     Right-hand side of the homogeneous GKE for an impulse in one field
+   !============================================================================
+   ! The pdf is zero and only the field <ifield> (1 = phi, 2 = apar if included,
+   ! else bpar) is nonzero, with the value <field_impulse> (for apar, apar^{n+1};
+   ! <field_impulse_upwinded> is a work array for time_upwind_plus * apar^{n+1}).
+   ! <dum> must be zero.
+   !============================================================================
+   subroutine get_impulse_rhs(ivmu, iky, ie, ifield, field_impulse, field_impulse_upwinded, dum, rhs)
+
+      use parameters_numerical, only: time_upwind_plus
+      use parameters_physics, only: include_apar
+      use gk_implicit_terms, only: get_gke_rhs
+
+      implicit none
+
+      integer, intent(in) :: ivmu, iky, ie, ifield
+      complex, dimension(:), intent(in) :: field_impulse, dum
+      complex, dimension(:), intent(out) :: field_impulse_upwinded, rhs
+
+      if (ifield == 1) then
+         call get_gke_rhs(ivmu, iky, ie, dum, field_impulse, dum, dum, dum, dum, rhs)
+      else if (include_apar .and. ifield == 2) then
+         field_impulse_upwinded = field_impulse * time_upwind_plus
+         call get_gke_rhs(ivmu, iky, ie, dum, dum, field_impulse_upwinded, field_impulse, dum, dum, rhs)
+      else
+         call get_gke_rhs(ivmu, iky, ie, dum, dum, dum, dum, dum, field_impulse, rhs)
+      end if
+
+   end subroutine get_impulse_rhs
 
    !============================================================================
    !              Fill one column of the response matrix to invert
