@@ -8,7 +8,7 @@
 !     nzed = 24
 !     nperiod = 1
 !     ntubes = 1
-!     zed_equal_arc = .false.
+!     zed_equal_arc = .true. for VMEC and GVEC, .false. for the other geometries
 !   
 !   z_boundary_condition
 !     boundary_option = 'default'
@@ -63,7 +63,7 @@ contains
    !****************************************************************************
    !                                   Z GRID                                  !
    !****************************************************************************
-   subroutine read_namelist_z_grid(nzed, nzgrid, nperiod, ntubes, zed_equal_arc)
+   subroutine read_namelist_z_grid(nzed, nzgrid, nperiod, ntubes, zed_equal_arc, zed_equal_arc_is_set)
 
       use mp, only: proc0, mp_abort
       use parameters_physics, only: initialised_parameters_physics
@@ -73,7 +73,7 @@ contains
       ! Variables that are read from the input file
       integer, intent (out) :: nzed, nzgrid
       integer, intent (out) :: nperiod, ntubes
-      logical, intent (out) :: zed_equal_arc
+      logical, intent (out) :: zed_equal_arc, zed_equal_arc_is_set
       
       !-------------------------------------------------------------------------
       
@@ -109,6 +109,9 @@ contains
          ! If <zed_equal_arc> = False, then 
          !     - zed is the poloidal angle when using Miller geometry (axisymmetric)
          !     - zed is the toroidal angle when using VMEC geometry
+         ! The default depends on the geometry, which is read later: if <zed_equal_arc> is not
+         ! set in the input file, init_geometry() in geometry.f90 sets it to .true. for VMEC
+         ! and GVEC, where b . grad(zeta) varies strongly along the field line
          zed_equal_arc = .false.
          
          ! The following variable is calculated based on <nzed>
@@ -119,13 +122,16 @@ contains
       !---------------------------- Read input file ----------------------------
       subroutine read_input_file_z_grid
 
-         use file_utils, only: input_unit_exist
+         use file_utils, only: input_unit_exist, input_option_is_set
 
          implicit none
 
          namelist /z_grid/ nzed, nperiod, ntubes, zed_equal_arc
          in_file = input_unit_exist('z_grid', dexist)
          if (dexist) read (unit=in_file, nml=z_grid)
+
+         ! Remember whether <zed_equal_arc> was set, since its default depends on the geometry
+         zed_equal_arc_is_set = input_option_is_set('z_grid', 'zed_equal_arc')
 
       end subroutine read_input_file_z_grid
       
@@ -154,6 +160,7 @@ contains
          ! ensure that b · ∇z is alpha-independent, which is necessary to obtain
          ! efficient numerical solution of parallel streaming
          if (full_flux_surface) zed_equal_arc = .true.
+         if (full_flux_surface) zed_equal_arc_is_set = .true.
       
       end subroutine check_inputs_z_grid
       
@@ -170,7 +177,13 @@ contains
          write (unit, '(A, I0)') '  nzed = ', nzed
          write (unit, '(A, I0)') '  nperiod = ', nperiod
          write (unit, '(A, I0)') '  ntubes = ', ntubes
-         write (unit, '(A, L1)') '  zed_equal_arc = ', zed_equal_arc
+         ! Without <zed_equal_arc> in the input file, its value is only known once the geometry is
+         ! read, so leave it out here: this file then gives the same default when it is used as input file
+         if (zed_equal_arc_is_set) then
+            write (unit, '(A, L1)') '  zed_equal_arc = ', zed_equal_arc
+         else
+            write (unit, '(A)') '  ! zed_equal_arc = .true. for VMEC and GVEC, .false. for the other geometries'
+         end if
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 

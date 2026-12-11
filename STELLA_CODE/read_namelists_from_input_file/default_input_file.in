@@ -213,7 +213,7 @@
   nzed = 24
   nperiod = 1
   ntubes = 1
-  zed_equal_arc = .false.
+  ! zed_equal_arc = .true. for VMEC and GVEC, .false. for the other geometries
 /
 
 &z_boundary_condition

@@ -72,6 +72,7 @@
   y0 = 15
 /
 &z_grid
+  zed_equal_arc = .false.
   nzed = 12
 /
 &z_boundary_condition
