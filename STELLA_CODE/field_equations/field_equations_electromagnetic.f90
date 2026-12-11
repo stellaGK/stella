@@ -253,7 +253,6 @@ contains
       
       ! Arrays
       use arrays, only: kperp2 
-      use arrays, only: apar_denom
       
       ! Parameters
       use parameters_physics, only: beta
@@ -317,9 +316,10 @@ contains
             call integrate_vmu(g0, iz, tmp)
             contrib_phi(ikxkyz) = wgt * tmp
 
-            ! Integrate g to get - 2 beta sum_s n_s T_s J1 mu g and store in bpar
+            ! Integrate g to get - 2 beta sum_s n_s T_s J1 mu g and store in bpar (without Z_s, as in the
+            ! (vpa,mu,s) layout; the factor Z_s made the B_par of the electrons change sign)
             call gyro_average_j1(spread(mu, 1, nvpa) * g(:, :, ikxkyz), ikxkyz, g0)
-            wgt = -2.0 * beta* spec(is)%z * spec(is)%dens_psi0 * spec(is)%temp_psi0
+            wgt = -2.0 * beta * spec(is)%dens_psi0 * spec(is)%temp_psi0
             call integrate_vmu(g0, iz, tmp)
             contrib_bpar(ikxkyz) = wgt * tmp
 
@@ -364,7 +364,8 @@ contains
          if (debug) write (*, *) 'field_equations_electromagnetic::advance_fields::kxkyzlo::include_apar'
          
          ! Iterate over the (kx,ky,z,mu,vpa,s) points; the sum over the species is done after the loop
-         ! This gives: 2 β sum_s Z_s n_s vth J0 vpa g
+         ! This gives: β sum_s Z_s n_s vth J0 vpa g, as in the (vpa,mu,s) layout and in advance_apar
+         ! (this used 2 β Z_s n_s vth, with the density and the thermal speed of the local species)
          allocate (contrib(kxkyz_lo%llim_proc:kxkyz_lo%ulim_proc))
          !$omp parallel default(none) &
          !$omp firstprivate(kxkyz_lo, nvpa, nmu) &
@@ -380,7 +381,7 @@ contains
             is = is_idx(kxkyz_lo, ikxkyz)
 
             call gyro_average(spread(vpa, 2, nmu) * g(:, :, ikxkyz), ikxkyz, g0)
-            wgt = 2.0 * beta * spec(is)%z * spec(is)%dens * spec(is)%stm
+            wgt = beta * spec(is)%z * spec(is)%dens_psi0 * spec(is)%stm_psi0
             call integrate_vmu(g0, iz, tmp)
             contrib(ikxkyz) = tmp * wgt
 
@@ -404,11 +405,13 @@ contains
          ! Sum the values on all processors and send them to <proc0>
          call sum_allreduce(apar)
 
-         ! Depending on the distribution function used the denominator is modified.
+         ! Depending on the distribution function used the denominator is modified. For g and gbar this is
+         ! done in get_apar, as in the (vpa,mu,s) layout, so that both layouts give the same A_par (before,
+         ! dist = 'g' aborted here, and dist = 'gbar' divided by apar_denom without the check for apar_denom = 0)
          if (dist == 'h') then
             apar = apar / spread(kperp2(:, :, ia, :), 4, ntubes)
-         else if (dist == 'gbar') then
-            apar = apar / spread(apar_denom, 4, ntubes)
+         else if (dist == 'g' .or. dist == 'gbar') then
+            call get_apar(apar, dist)
          else if (dist == 'gstar') then
             write (*, *) 'APAR NOT SETUP FOR GSTAR YET. aborting.'
             call mp_abort('APAR NOT SETUP FOR GSTAR YET. aborting.')

@@ -3103,7 +3103,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       fld = 0.
 
+      ! Every (kx,ky,z,species) point fills its own element of <fld>, so the threads do not share any data
       if (isb == 0) then
+         !$omp parallel do default(none) &
+         !$omp firstprivate(kxkyz_lo, isa, nvpa, nmu) &
+         !$omp private(ikxkyz, ikxkyzt, iky, ikx, iz, it, is, iv, g0, ghrs) &
+         !$omp shared(g, fld, blockmatrix_sum, code_dt, kxkyzt_lo)
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -3124,9 +3129,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
             call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
          end do
+         !$omp end parallel do
       else if (isa == isb) then
          ! apply the operator tp_den_isb[] to every species index of g; only used in the calculation of the response matrix
          ! where the species index, is, of g contains the response \delta h_a / \delta \psi^{a,is}; always given on an x_a grid
+         !$omp parallel do default(none) &
+         !$omp firstprivate(kxkyz_lo, isb, nvpa, nmu) &
+         !$omp private(ikxkyz, ikxkyzt, iky, ikx, iz, it, is, iv, g0, ghrs) &
+         !$omp shared(g, fld, blockmatrix_sum, code_dt, kxkyzt_lo)
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -3146,6 +3156,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             end do
             call integrate_vmu(g0, iz, fld(iky, ikx, iz, it, is))
          end do
+         !$omp end parallel do
       else
          fld = 0.
       end if
@@ -4308,7 +4319,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          end do
       end if
 
-      g_in = g
+      ! Copy g, threaded over the (kx,ky,z,species) points
+      !$omp parallel do default(none) firstprivate(kxkyz_lo) private(ikxkyz) shared(g, g_in)
+      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+         g_in(:, :, ikxkyz) = g(:, :, ikxkyz)
+      end do
+      !$omp end parallel do
 
       ! h = g + (Z/T) J0 phi F0 + 4 mu (J1/b) bpar F0 uses the B_par of the start of the step, in the inhomogeneous
       ! solution as well as in the final solve. Before, the inhomogeneous solution lacked the B_par part of h, and
@@ -4418,14 +4434,23 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       phi(:, :, :, :) = flds(:, :, :, :, 1)
 
-      g = g_in
+      !$omp parallel do default(none) firstprivate(kxkyz_lo) private(ikxkyz) shared(g, g_in)
+      do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
+         g(:, :, ikxkyz) = g_in(:, :, ikxkyz)
+      end do
+      !$omp end parallel do
 
       ! RHS is g^{***} + Ze/T*<phi^{n+1}>*F0 + sum_jlm psi_jlm^{n+1}*delta_jl
       ! first two terms added via g_to_h subroutine
       call g_to_h(g, phi, bpar, fphi)
 
       ! add field particle contribution to RHS:
+      ! every (kx,ky,z,species) point only changes its own g, so the threads do not share any data
       if (include_field_particle_part) then
+         !$omp parallel do default(none) &
+         !$omp firstprivate(kxkyz_lo, ia, nvpa, nspec, jmax, lmax, field_particle_density_from_test_particle) &
+         !$omp private(ikxkyz, iky, ikx, iz, it, is, idx1, ij, il, im, ll1, mm1, jj1, isb, clm) &
+         !$omp shared(g, flds, code_dt, spec, modmw, modmwnorm, legendre_vpamu, jm, deltaj, izl)
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -4467,6 +4492,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
             end do
          end do
+         !$omp end parallel do
 
       end if
 

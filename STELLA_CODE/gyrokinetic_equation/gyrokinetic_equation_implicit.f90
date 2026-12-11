@@ -101,8 +101,8 @@ contains
       apply_collisions = collisions_implicit .and. include_collisions
       apply_mirror = mirror_implicit .and. include_mirror
       ! With A_par, the collisions change the parallel current, so they change A_par, and the inductive
-      ! electric field -dA_par/dt acts back on the distribution (see add_collisional_induction). This needs
-      ! <g> itself after the collisions, so there is no hand-over of <gvmu> to the mirror term.
+      ! electric field -dA_par/dt acts back on the distribution (see add_collisional_induction). When the
+      ! mirror term follows, this is done on <gvmu>, so that <gvmu> can still be handed over to the mirror term.
       collisions_with_induction = apply_collisions .and. include_apar
 
       if (mod(istep, 2) == 1 .or. .not. flip_flop) then
@@ -121,7 +121,7 @@ contains
          if (apply_collisions) then
             call advance_fields(g, phi, apar, bpar, dist='g')
             if (collisions_with_induction) then
-               call add_collisional_induction(g, phi, apar, bpar)
+               call add_collisional_induction(apply_mirror, g, phi, apar, bpar)
             else
                call advance_collisions_implicit(apply_mirror, phi, apar, bpar, g)
             end if
@@ -129,7 +129,7 @@ contains
          end if
 
          if (apply_mirror) then
-            call advance_mirror_implicit(apply_collisions .and. .not. collisions_with_induction, g, apar)
+            call advance_mirror_implicit(apply_collisions, g, apar)
             fields_updated = .false.
          end if
 
@@ -175,7 +175,7 @@ contains
          if (apply_collisions) then
             call advance_fields(g, phi, apar, bpar, dist='g')
             if (collisions_with_induction) then
-               call add_collisional_induction(g, phi, apar, bpar)
+               call add_collisional_induction(.false., g, phi, apar, bpar)
             else
                call advance_collisions_implicit(.false., phi, apar, bpar, g)
             end if
@@ -212,18 +212,27 @@ contains
    ! nu_ei (k_perp d_e)^2 / (1 + (k_perp d_e)^2), where d_e is the electron skin depth.
    ! Here the change of g in the implicit collision step is added to gbar (with the A_par of the start of
    ! the step, so C[h] is evaluated with A_par lagged), and A_par^{n+1} is obtained from gbar.
+   ! When the implicit mirror term follows (handover_to_mirror), this is done on the velocity-local <gvmu>
+   ! that the collisions leave behind, and <gvmu> is handed over to the mirror term, which saves the gather
+   ! after the collisions and the scatter before the mirror term (two of the four redistributions of the
+   ! step). The fields are then obtained from the velocity integrals in the (kx,ky,z,s) layout, which only
+   ! changes the order of the sums, so the results agree with the (vpa,mu,s) layout to round-off.
    !****************************************************************************
-   subroutine add_collisional_induction(g, phi, apar, bpar)
+   subroutine add_collisional_induction(handover_to_mirror, g, phi, apar, bpar)
 
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: vmu_lo
       use grids_z, only: nzgrid
+      use arrays_distribution_function, only: gvmu
       use field_equations, only: advance_fields
       use field_equations, only: fields_updated
+      use field_equations_fluxtube, only: advance_fields_fluxtube_using_field_equations
       use calculations_tofrom_ghf, only: gbar_to_g
       use dissipation_and_collisions, only: advance_collisions_implicit
 
       implicit none
 
+      logical, intent(in) :: handover_to_mirror
       complex, dimension(:, :, -nzgrid:, :), intent(in out) :: phi, apar, bpar
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: g
 
@@ -234,17 +243,38 @@ contains
       ! A_par of the start of the collision step, consistent with the incoming g
       allocate (apar_old, source=apar)
 
-      ! g^{n+1} = g^{n} + Delta t C[h^{n+1}] with A_par fixed
-      call advance_collisions_implicit(.false., phi, apar, bpar, g)
+      if (handover_to_mirror) then
 
-      ! gbar^{n+1} = gbar^{n} + (g^{n+1} - g^{n}) = g^{n+1} + 2 (Z_s/T_s) J_0 vpa A_par^{n} F_s
-      call gbar_to_g(g, apar_old, -1.0)
+         ! g^{n+1} = g^{n} + Delta t C[h^{n+1}] with A_par fixed, left in <gvmu>
+         call advance_collisions_implicit(.true., phi, apar, bpar, g)
 
-      ! A_par^{n+1} (and phi, B_par) from gbar^{n+1}, then back to g^{n+1}
-      fields_updated = .false.
-      call advance_fields(g, phi, apar, bpar, dist='gbar')
-      call gbar_to_g(g, apar, 1.0)
-      fields_updated = .false.
+         ! gbar^{n+1} = gbar^{n} + (g^{n+1} - g^{n}) = g^{n+1} + 2 (Z_s/T_s) J_0 vpa A_par^{n} F_s
+         call gbar_to_g(gvmu, apar_old, -1.0)
+
+         ! A_par^{n+1} (and phi, B_par) from gbar^{n+1}, then back to g^{n+1}, all in the (kx,ky,z,s) layout
+         call region_start('fields')
+         call advance_fields_fluxtube_using_field_equations(gvmu, phi, apar, bpar, dist='gbar')
+         call region_end('fields')
+         call gbar_to_g(gvmu, apar, 1.0)
+
+         ! <g> is only updated by the mirror term, from <gvmu>
+         fields_updated = .false.
+
+      else
+
+         ! g^{n+1} = g^{n} + Delta t C[h^{n+1}] with A_par fixed
+         call advance_collisions_implicit(.false., phi, apar, bpar, g)
+
+         ! gbar^{n+1} = gbar^{n} + (g^{n+1} - g^{n}) = g^{n+1} + 2 (Z_s/T_s) J_0 vpa A_par^{n} F_s
+         call gbar_to_g(g, apar_old, -1.0)
+
+         ! A_par^{n+1} (and phi, B_par) from gbar^{n+1}, then back to g^{n+1}
+         fields_updated = .false.
+         call advance_fields(g, phi, apar, bpar, dist='gbar')
+         call gbar_to_g(g, apar, 1.0)
+         fields_updated = .false.
+
+      end if
 
       deallocate (apar_old)
 
