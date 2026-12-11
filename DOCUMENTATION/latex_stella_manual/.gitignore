@@ -1,0 +1,12 @@
+# LaTeX build files of the manual (make builds stella_manual.pdf)
+*.aux
+*.bbl
+*.blg
+*.dvi
+*.log
+*.out
+*.toc
+# Editor and macOS files
+auto/
+._*
+.!*
