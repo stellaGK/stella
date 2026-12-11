@@ -15,6 +15,7 @@ A detailed $\texttt{stella}$ manual will be released in the coming months, which
    * [Make](#make)
    * [CMake](#cmake)
 - [Running stella](#running-stella)
+   * [MPI processes and OpenMP threads](#mpi-processes-and-openmp-threads)
 - [Input files](#input-files)
 - [Verification of stella output](#verification-of-stella-output)
    * [Set-up the automatic tests](#set-up-the-automatic-tests)
@@ -196,7 +197,7 @@ export OMP_NUM_THREADS=1
 mpirun -n 4 /path/to/stella/stella input.in
 ```
 
-$\texttt{stella}$ is parallelised with MPI and, on top of that, with OpenMP threads. Always set `OMP_NUM_THREADS`, the number of threads of every MPI process: if it is not set, every MPI process may start one thread per core, which slows the simulation down enormously. With `OMP_NUM_THREADS=1`, $\texttt{stella}$ runs as a pure MPI code, with one MPI process per core. Bind the MPI processes to cores (e.g. `mpirun --bind-to core`, or `srun --cpu-bind=cores`): the processes of every NUMA domain then share one copy of the response matrix (see `response_matrix_sharing` in the namelist `&parallelisation`).
+$\texttt{stella}$ is parallelised with MPI and, on top of that, with OpenMP threads. Always set `OMP_NUM_THREADS`, the number of threads of every MPI process: if it is not set, every MPI process may start one thread per core, which slows the simulation down enormously. With `OMP_NUM_THREADS=1`, $\texttt{stella}$ runs as a pure MPI code, with one MPI process per core. See [MPI processes and OpenMP threads](#mpi-processes-and-openmp-threads) for when threads help and how to start them.
 
 If the BLAS library that $\texttt{stella}$ is linked against is multithreaded, also set `OPENBLAS_NUM_THREADS=1` (OpenBLAS) or `MKL_NUM_THREADS=1` (MKL), so that it does not start threads inside the OpenMP threads of $\texttt{stella}$ and PLASMA.
 
@@ -211,6 +212,43 @@ All output files start with the name of the input file:
 - `input.input`: the input file with all variables, including the default values that were not set.
 
 Good starting points for new simulations are the linear Cyclone Base Case example `DOCUMENTATION/example_input_files/miller_linear_CBC.in` and the default input file, which lists every input variable (see [Input files](#input-files)). The input files of the automatic tests in `AUTOMATIC_TESTS/numerical_tests/` show how to switch on other options, but they use very coarse grids and only a few time steps. Stellarator simulations need a $\texttt{VMEC}$ equilibrium (`vmec_filename`); the W7-X standard configuration and the NCSX equilibrium `wout_161s1.nc` are included in `DOCUMENTATION/VMEC_equilibria/`. The output can be plotted with the python package in `POST_PROCESSING/stellapy` (see its `README`) or read directly with `netCDF4` or `xarray` in python.
+
+
+### MPI processes and OpenMP threads
+
+$\texttt{stella}$ splits the points of the distribution function over the MPI processes: the velocity points $(v_\parallel, \mu, s)$ in some parts of a time step and the $(k_x, k_y, z)$ points in others. Every MPI process can in turn start OpenMP threads, which share the work of the loops over its own points (the streaming, mirror and drift terms, the velocity integrals of the field equations, the $E\times B$ nonlinearity and the collisions) and of the LU decomposition of the response matrix with PLASMA. The number of cores that a simulation uses is the number of MPI processes times the number of threads per process, so that, for example, the 128 cores of one socket can run $128\times1$, $64\times2$, $32\times4$ or $16\times8$ (processes $\times$ threads). The results are the same for any number of threads, to round-off.
+
+**Why use threads.** At the same number of cores, threads mainly save memory and start-up time:
+- Memory. Every MPI process keeps its own copy of the arrays that are not split over the processes, such as the fields, the geometry, the Bessel functions, the buffers of the Fourier transforms and the redistribution maps. Halving the number of processes halves the number of copies: on one socket of Pitagora the summed memory of $32\times4$ is about 5 times smaller than that of $128\times1$ for the linear runs, and 2 times smaller for the nonlinear ones. Simulations that run out of memory with one process per core, for example with the Landau (Fokker–Planck) collision operator or with a large response matrix, often fit with 4 or 8 threads per process.
+- Start-up. The response matrix is LU decomposed by PLASMA with the threads of the process that builds it, so the start-up of simulations with a large response matrix, such as electromagnetic stellarator simulations, is shorter with more threads.
+- Speed. With 2 to 4 threads per process a time step is usually as fast as with one process per core, or a few percent faster, since fewer processes need less communication; with the Landau collision operator it can be 30% faster. Threads also let a simulation use more cores than it has points to split over the processes.
+
+**When to use them.** These are starting points measured on Pitagora (AMD EPYC, 128 cores per socket); time a few steps of your own simulation with two or three layouts before a long run:
+- Linear simulations: 2 to 4 threads per process.
+- Nonlinear simulations: 1 or 2 threads per process for the fastest time step, or 4 when memory is short. With 8 threads per process the time step is usually slower.
+- Collisions with the Landau (Fokker–Planck) operator, and simulations with a large response matrix: 4 to 8 threads per process, which need much less memory and start faster.
+- Small simulations on a laptop, and the automatic tests: one thread (`OMP_NUM_THREADS=1`).
+
+**How to start them.** Give every process as many cores as it has threads, keep the threads of a process on neighbouring cores of one socket (NUMA domain), and keep the threaded linear algebra library from starting threads of its own:
+
+```bash
+export OMP_NUM_THREADS=4         # threads per MPI process
+export OMP_PLACES=cores          # one thread per core
+export OMP_PROC_BIND=close       # the threads of a process on neighbouring cores
+export OPENBLAS_NUM_THREADS=1    # no extra threads inside OpenBLAS (also MKL_NUM_THREADS=1 with MKL)
+mpirun -np 32 --map-by ppr:32:socket:PE=4 --bind-to core -x OMP_NUM_THREADS -x OMP_PLACES -x OMP_PROC_BIND -x OPENBLAS_NUM_THREADS /path/to/stella/stella input.in
+```
+
+With slurm, ask for the threads as cores per task and let `srun` bind them:
+
+```bash
+#SBATCH --ntasks-per-node=64     # MPI processes per node (two sockets of 128 cores)
+#SBATCH --cpus-per-task=4        # threads per MPI process
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OMP_PLACES=cores OMP_PROC_BIND=close OPENBLAS_NUM_THREADS=1
+srun --cpu-bind=cores /path/to/stella/stella input.in
+```
+
+Use the same number of processes on every socket, and choose a number of threads that divides the number of cores of a socket, so that no process has threads on two sockets. The processes of every NUMA domain share one copy of the LU factors of the response matrix (see `response_matrix_sharing` in the namelist `&parallelisation`); a process whose cores lie on two sockets keeps a copy of its own. $\texttt{stella}$ prints the number of MPI processes and threads per process to the screen at the start, and the timers that it prints at the end show which parts of the simulation take longest. $\texttt{stella}$ can be compiled without OpenMP with `make USE_OPENMP=` (see [Make](#make)).
 
 
 <br><br>
