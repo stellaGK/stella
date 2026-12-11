@@ -889,17 +889,23 @@ contains
       integer, intent(in) :: iv, llim
       real, dimension(llim:), intent(in out) :: f
 
-      integer :: ulim
+      integer :: i, ulim
 
       !-------------------------------------------------------------------------
 
       ulim = llim + size(f) - 1
 
+      ! The loops run in the direction in which the point that is read has not been overwritten yet,
+      ! so that no temporary copy of f is needed
       if (stream_sign(iv) > 0) then
-         f(:ulim - 1) = zed_upwind_plus * f(:ulim - 1) + zed_upwind_minus * f(llim + 1:)
+         do i = llim, ulim - 1
+            f(i) = zed_upwind_plus * f(i) + zed_upwind_minus * f(i + 1)
+         end do
          f(ulim) = f(llim)
       else
-         f(llim + 1:) = zed_upwind_minus * f(:ulim - 1) + zed_upwind_plus * f(llim + 1:)
+         do i = ulim, llim + 1, -1
+            f(i) = zed_upwind_minus * f(i - 1) + zed_upwind_plus * f(i)
+         end do
          f(llim) = f(ulim)
       end if
 
@@ -921,22 +927,28 @@ contains
       complex, dimension(llim:), intent(in out) :: f
       logical, intent(in) :: periodic
 
-      integer :: ulim
+      integer :: i, ulim
 
       !-------------------------------------------------------------------------
 
       ulim = llim + size(f) - 1
 
       ! stream_sign > 0 means negative advection velocity
+      ! The loops run in the direction in which the point that is read has not been overwritten yet,
+      ! so that no temporary copy of f is needed
       if (stream_sign(iv) > 0) then
-         f(:ulim - 1) = zupwnd_p * f(:ulim - 1) + zupwnd_m * f(llim + 1:)
+         do i = llim, ulim - 1
+            f(i) = zupwnd_p * f(i) + zupwnd_m * f(i + 1)
+         end do
          if (periodic) then
             f(ulim) = f(llim)
          else
             f(ulim) = zupwnd_p * f(ulim)
          end if
       else
-         f(llim + 1:) = zupwnd_m * f(:ulim - 1) + zupwnd_p * f(llim + 1:)
+         do i = ulim, llim + 1, -1
+            f(i) = zupwnd_m * f(i - 1) + zupwnd_p * f(i)
+         end do
          if (periodic) then
             f(llim) = f(ulim)
          else

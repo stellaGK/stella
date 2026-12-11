@@ -1155,6 +1155,10 @@ contains
          call write_time_message('ExB nonlin:', region_total_time('exb_nonlinearity'), sum_timings)
          if (stream_implicit) then
             call write_time_message('stream implicit:', region_total_time('implicit_advance'), sum_timings)
+            ! The parts of the implicit streaming, as percentages of it
+            call write_time_message('of which sweeps:', region_total_time('bidiagonal_solve'), region_total_time('implicit_advance'))
+            call write_time_message('of which fields:', region_total_time('implicit_fields'), region_total_time('implicit_advance'))
+            call write_time_message('of which back subst.:', region_total_time('back_substitution'), region_total_time('implicit_advance'))
          else
             call write_time_message('stream explicit:', region_total_time('parallel_streaming'), sum_timings)
          end if
