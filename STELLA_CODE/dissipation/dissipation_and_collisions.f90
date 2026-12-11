@@ -320,7 +320,6 @@ contains
    subroutine advance_collisions_implicit(mirror_implicit, phi, apar, bpar, g)
 
       ! Parallelisation
-      use mp, only: proc0
       use redistribute, only: gather, scatter
       use initialise_redistribute, only: kxkyz2vmu
       use timers, only: region_start, region_end

@@ -43,6 +43,7 @@ make -j 4
 mkdir -p ../stella_runs/first_run
 cp DOCUMENTATION/example_input_files/miller_linear_CBC.in ../stella_runs/first_run/
 cd ../stella_runs/first_run
+export OMP_NUM_THREADS=1
 mpirun -n 4 ../../stella/stella miller_linear_CBC.in
 ```
 
@@ -183,8 +184,11 @@ cmake -LH
 $\texttt{stella}$ reads one input file, and is run with MPI from the folder that contains it:
 
 ```bash
+export OMP_NUM_THREADS=1
 mpirun -n 4 /path/to/stella/stella input.in
 ```
+
+$\texttt{stella}$ is parallelised with MPI and, on top of that, with OpenMP threads. Always set `OMP_NUM_THREADS`, the number of threads of every MPI process: if it is not set, every MPI process may start one thread per core, which slows the simulation down enormously. With `OMP_NUM_THREADS=1`, $\texttt{stella}$ runs as a pure MPI code, with one MPI process per core.
 
 All output files start with the name of the input file:
 - `input.out.nc`: all diagnostics (fields, fluxes, moments, geometry, grids) in NetCDF format.

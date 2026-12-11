@@ -317,22 +317,16 @@ contains
       call region_start('parallel_streaming')
 
       ! ========================================================================
-      ! Allocate arrays needed for intermmediate calculations
+      ! Allocate arrays needed for intermediate calculations
       allocate (g0(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (dgphi_dz(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (dgbpar_dz(naky, nakx, -nzgrid:nzgrid, ntubes))
-      ! ------------------------------------------------------------------------
-      !                            Full Flux Surface
-      ! ------------------------------------------------------------------------
-      ! If simulating a full flux surface, will also need version of the above arrays
-      ! that is Fourier transformed to y-space
       if (full_flux_surface) then
          allocate (g0_swap(naky_all, ikx_max))
          allocate (g0y(ny, ikx_max, -nzgrid:nzgrid, ntubes))
          allocate (g1y(ny, ikx_max, -nzgrid:nzgrid, ntubes))
       end if
 
-      ! ========================================================================
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
          ! Get (iv,imu,is) indices corresponding to ivmu super-index
          iv = iv_idx(vmu_lo, ivmu)
@@ -340,7 +334,7 @@ contains
          is = is_idx(vmu_lo, ivmu)
 
          ! =====================================================================
-         ! Obtain <phi> 
+         ! Obtain <phi>
          if (full_flux_surface) then
             ! ------------------------------------------------------------------
             !                           Full Flux Surface
@@ -352,7 +346,7 @@ contains
             ! ------------------------------------------------------------------
             call gyro_average(phi, ivmu, g0(:, :, :, :))
          end if
-         
+
          ! =====================================================================
          ! Get d<phi>/dz, with z the parallel coordinate and store in dgphi_dz .
          ! Note that this should be a centered difference to avoid numerical
@@ -367,7 +361,7 @@ contains
             call get_dgdz_centered(g0, ivmu, dgbpar_dz)
          else
             dgbpar_dz = 0.
-         end if 
+         end if
 
          ! =====================================================================
          ! Compute dg/dz in k-space and store in g0
@@ -378,7 +372,7 @@ contains
          ! ---------------------------------------------------------------------
          !                              Full Flux Surface
          ! ---------------------------------------------------------------------
-         ! If simulating a full flux surface, need to obtain the contribution 
+         ! If simulating a full flux surface, need to obtain the contribution
          ! from parallel streaming in y-space, so FFT d(g/F)/dz from ky to y.
          if (full_flux_surface) then
             do it = 1, ntubes
@@ -416,7 +410,7 @@ contains
       end do
 
       ! ========================================================================
-      ! Deallocate intermediate arrays used in this subroutine
+      ! Deallocate intermediate arrays
       deallocate (g0, dgphi_dz, dgbpar_dz)
       if (full_flux_surface) deallocate (g0y, g1y, g0_swap)
       ! ========================================================================
@@ -664,6 +658,10 @@ contains
          call zed_operator_along_chains(g, dgdz, zop_upwind3, stream_sign(iv), 0.0)
          return
       end if
+      !$omp parallel do default(none) collapse(2) &
+      !$omp firstprivate(naky, ntubes, iv) &
+      !$omp private(iky, it, ie, iseg, gleft, gright) &
+      !$omp shared(g, dgdz, neigen, nsegments, iz_low, iz_up, ikxmod, delzed, periodic, stream_sign)
       do iky = 1, naky
          do it = 1, ntubes
             do ie = 1, neigen(iky)
@@ -679,6 +677,7 @@ contains
             end do
          end do
       end do
+      !$omp end parallel do
 
    end subroutine get_dgdz
 
@@ -719,6 +718,10 @@ contains
          call zed_operator_along_chains(g, dgdz, zop_centered2, stream_sign(iv), 0.0)
          return
       end if
+      !$omp parallel do default(none) collapse(2) &
+      !$omp firstprivate(naky, ntubes, iv) &
+      !$omp private(iky, it, ie, iseg, gleft, gright) &
+      !$omp shared(g, dgdz, neigen, nsegments, iz_low, iz_up, ikxmod, delzed, periodic, stream_sign)
       do iky = 1, naky
          do it = 1, ntubes
             do ie = 1, neigen(iky)
@@ -734,6 +737,7 @@ contains
             end do
          end do
       end do
+      !$omp end parallel do
 
    end subroutine get_dgdz_centered
 

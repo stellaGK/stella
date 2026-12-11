@@ -270,11 +270,16 @@ contains
          end if
       end if
 
+      !$omp parallel do collapse(2) default(none) &
+      !$omp firstprivate(vmu_lo, ntubes) &
+      !$omp private(ivmu, it) &
+      !$omp shared(g, hyper_denominator)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
          do it = 1, ntubes
             g(:, :, :, it, ivmu) = g(:, :, :, it, ivmu) / hyper_denominator
          end do
       end do
+      !$omp end parallel do
 
    end subroutine advance_hyper_dissipation
  
@@ -365,8 +370,12 @@ contains
 
       !-------------------------------------------------------------------------
 
+      !$omp parallel default(none) &
+      !$omp firstprivate(kxkyz_lo, nmu, nvpa, dvpa) &
+      !$omp private(ikxkyz, imu, iz, is, tmp) &
+      !$omp shared(g, gout)
       allocate (tmp(nvpa))
-      
+      !$omp do
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iz = iz_idx(kxkyz_lo, ikxkyz)
          is = is_idx(kxkyz_lo, ikxkyz)
@@ -375,8 +384,9 @@ contains
             gout(:, imu, ikxkyz) = tmp
          end do
       end do
-
+      !$omp end do
       deallocate (tmp)
+      !$omp end parallel
       
    end subroutine get_dgdvpa_fourth_order
 
@@ -419,6 +429,10 @@ contains
       end if
 
       ! FLAG -- assuming delta zed is equally spaced below!
+      !$omp parallel do default(none) &
+      !$omp firstprivate(vmu_lo, naky, ntubes) &
+      !$omp private(ivmu, iky, iv, imu, it, ie, iseg, gleft, gright) &
+      !$omp shared(g, dgdz, neigen, nsegments, iz_low, iz_up, ikxmod, delzed, periodic)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
          iv = iv_idx(vmu_lo, ivmu)
          imu = imu_idx(vmu_lo, ivmu)
@@ -426,21 +440,22 @@ contains
             do it = 1, ntubes
                do ie = 1, neigen(iky)
                   do iseg = 1, nsegments(ie, iky)
-                  
+
                      ! Fill in ghost zones at boundaries in g(z)
                      call fill_zed_ghost_zones(it, iseg, ie, iky, g(:, :, :, :, ivmu), gleft, gright)
-                     
+
                      ! Get dg/dz
                      call fourth_derivative_second_centered_zed(iz_low(iseg), iseg, nsegments(ie, iky), &
                         g(iky, ikxmod(iseg, ie, iky), iz_low(iseg):iz_up(iseg), it, ivmu), &
                         delzed(0), gleft, gright, periodic(iky), &
                         dgdz(iky, ikxmod(iseg, ie, iky), iz_low(iseg):iz_up(iseg), it, ivmu))
-                        
+
                   end do
                end do
             end do
          end do
       end do
+      !$omp end parallel do
    end subroutine get_dgdz_fourth_order
 
 end module dissipation_hyper

@@ -460,8 +460,7 @@ contains
       add_wdrifty = abs(ydriftknob) > epsilon(0.0)
       add_wdriftx = abs(xdriftknob) > epsilon(0.0) .and. .not. maxval(abs(akx)) < epsilon(0.)
 
-      ! <g0k> holds one term at a single ivmu point; the field derivatives are independent of ivmu
-      allocate (g0k(naky, nakx, -nzgrid:nzgrid, ntubes))
+      ! The field derivatives are independent of ivmu
       allocate (dphidy(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (dbpardy(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (dphidx(naky, nakx, -nzgrid:nzgrid, ntubes))
@@ -473,7 +472,14 @@ contains
       if (add_wdriftx) call get_dgdx(phi, dphidx)
       if (add_wdriftx .and. include_bpar) call get_dgdx(bpar, dbpardx)
 
-      ! Iterate over the (mu,vpa,s) points
+      ! Iterate over the (mu,vpa,s) points; every thread has its own <g0k>, which holds one term at a single
+      ! ivmu point, and writes only to its own ivmu points of <gout>
+      !$omp parallel default(none) &
+      !$omp private(ivmu, g0k) &
+      !$omp shared(vmu_lo, naky, nakx, nzgrid, ntubes, add_wdrifty, add_wdriftx, include_bpar, g, gout, phi, apar, bpar, &
+      !$omp        dphidy, dbpardy, dphidx, dbpardx, wdrifty_g, wdrifty_phi, wdrifty_bpar, wdriftx_g, wdriftx_phi, wdriftx_bpar, wstar)
+      allocate (g0k(naky, nakx, -nzgrid:nzgrid, ntubes))
+      !$omp do
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
 
          ! Add vM . grad y dg/dy, vM . grad y d<phi>/dy and vM . grad y (4 mu d<bpar>/dy)
@@ -505,8 +511,11 @@ contains
          call add_explicit_term(ivmu, g0k, wstar(1, :, :), gout)
 
       end do
+      !$omp end do
+      deallocate (g0k)
+      !$omp end parallel
 
-      deallocate (g0k, dphidy, dbpardy, dphidx, dbpardx)
+      deallocate (dphidy, dbpardy, dphidx, dbpardx)
 
       ! Stop timing the time advance due to the magnetic drifts and the driving gradients
       call region_end('magnetic_drift_y')

@@ -668,6 +668,10 @@ contains
       it = 1
 
       ! Solve for the response of the distribution function given this unit impulse in <phi>
+      ! The velocity points are independent, so they are shared out over the OpenMP threads
+      !$omp parallel do default(none) schedule(static) &
+      !$omp private(ivmu) &
+      !$omp shared(vmu_lo, iky, ie, it, dum, phi_ext, pdf_ext)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
       
          ! Calculate the RHS of the GK equation (using dum=0 as the pdf at the previous 
@@ -680,6 +684,7 @@ contains
          call sweep_g_zext(iky, ie, it, ivmu, pdf_ext(:, ivmu))
          
       end do
+      !$omp end parallel do
 
       deallocate (dum)
 
@@ -840,6 +845,10 @@ contains
       it = 1
 
       ! Solve for the response of the distribution function given this unit impulse in <apar>
+      ! The velocity points are independent, so they are shared out over the OpenMP threads
+      !$omp parallel do default(none) schedule(static) &
+      !$omp private(ivmu) &
+      !$omp shared(vmu_lo, iky, ie, it, dum, apar_ext, time_upwind_plus, pdf_ext)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
       
          ! Calculate the RHS of the GK equation (using dum=0 as the pdf at the 
@@ -852,6 +861,7 @@ contains
          call sweep_g_zext(iky, ie, it, ivmu, pdf_ext(:, ivmu))
          
       end do
+      !$omp end parallel do
 
       deallocate (dum)
 
@@ -1015,6 +1025,10 @@ contains
       it = 1
 
       ! Solve for the response of the distribution function given this unit impulse in <bpar>
+      ! The velocity points are independent, so they are shared out over the OpenMP threads
+      !$omp parallel do default(none) schedule(static) &
+      !$omp private(ivmu) &
+      !$omp shared(vmu_lo, iky, ie, it, dum, bpar_ext, pdf_ext)
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
       
          ! Calculate the RHS of the GK equation (using dum=0 as the pdf at the 
@@ -1027,6 +1041,7 @@ contains
          call sweep_g_zext(iky, ie, it, ivmu, pdf_ext(:, ivmu))
          
       end do
+      !$omp end parallel do
 
       deallocate (dum)
 

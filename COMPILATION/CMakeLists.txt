@@ -36,6 +36,7 @@ option(STELLA_ENABLE_GVEC "Enable direct reading of GVEC state files" OFF)
 set(GVEC_ROOT "" CACHE PATH "Path to a GVEC build directory containing lib/libGVEC.a and include/")
 option(STELLA_ENABLE_DOUBLE "Promotes precisions of real and complex to double" ON)
 option(STELLA_ENABLE_PETSC "Enable PETSc" OFF)
+option(STELLA_ENABLE_OPENMP "Enable OpenMP" ON)
 option(STELLA_ENABLE_NESMIK "Build region_timer against the nesmik profiling library (https://gitlab.pm.bsc.es/beppp/nesmik), found via $NESMIK_HOME" OFF)
 
 # Options for utils internal library
@@ -343,6 +344,12 @@ if (STELLA_ENABLE_PETSC)
   target_link_libraries(libstella PUBLIC PETSc::PETSc)
 endif()
 
+if (STELLA_ENABLE_OPENMP)
+  find_package(OpenMP REQUIRED Fortran)
+  target_link_libraries(libstella PUBLIC OpenMP::OpenMP_Fortran)
+  target_compile_definitions(libstella PUBLIC USE_OPENMP)
+endif()
+
 # Link the <git_version> program
 add_subdirectory(../EXTERNALS/git_version ${CMAKE_CURRENT_BINARY_DIR}/EXTERNALS/git_version)
 target_link_libraries(libstella PUBLIC fortran_git::fortran_git)
@@ -510,6 +517,7 @@ message("
    GVEC direct reading      : ${STELLA_ENABLE_GVEC}
    Default real kind        : ${STELLA_DEFAULT_REAL_KIND}
    POSIX support            : ${STELLA_ENABLE_POSIX}
+   OpenMP                   : ${STELLA_ENABLE_OPENMP}
    Nesmik support           : ${STELLA_ENABLE_NESMIK}
    Use F2003/8 intrinsics   : ${STELLA_ENABLE_F200X}
    Compilation flags        : ${STELLA_COMPILE_BUILD_FLAGS}

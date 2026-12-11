@@ -46,7 +46,7 @@ module mp
    public :: max_reduce, max_allreduce
    public :: min_reduce, min_allreduce
    public :: comm_split, comm_free
-   public :: nproc, iproc, proc0, job, min_proc
+   public :: nproc, nthreads, iproc, proc0, job, min_proc
    public :: nshared_proc
    public :: send, ssend, receive
    public :: numnodes, inode
@@ -104,6 +104,9 @@ module mp
    integer :: curr_focus
 
    integer, parameter :: mp_info = MPI_INFO_NULL
+
+   ! Number of OpenMP threads available at runtime
+   integer :: nthreads
 
    integer :: job = 0, min_proc
    integer(kind(MPI_REAL)) :: mpireal, mpicmplx
@@ -315,6 +318,9 @@ contains
       ! Import numerical precision info and error output unit
       use constants, only: pi, kind_rs, kind_rd
       use file_utils, only: error_unit
+#ifdef USE_OPENMP
+      use omp_lib
+#endif 
       
       implicit none
       
@@ -324,6 +330,7 @@ contains
       ! Local variables
       !integer :: info_numa
       integer :: ierror
+      integer :: provided_mpi_thread_level
       integer :: min_shared_proc, max_shared_proc, node_proc, max_node_proc, comm_node_shared
       logical :: init
       
@@ -333,7 +340,15 @@ contains
 
       ! Check whether MPI has already been initialized, if not, initialise MPI
       call mpi_initialized(init, ierror)
+#ifdef USE_OPENMP
+      if (.not. init) call mpi_init_thread(MPI_THREAD_FUNNELED, provided_mpi_thread_level, ierror)
+      if(provided_mpi_thread_level < MPI_THREAD_FUNNELED) then
+         call mp_abort("ERROR: MPI Implementation does not support MPI_THREAD_FUNNELED. " // &
+              "Compile without OpenMP or switch MPI implementation")
+      end if
+#else
       if (.not. init) call mpi_init(ierror)
+#endif
       
       ! Duplicate MPI_COMM_WORLD to avoid accidental modification elsewhere
       call mpi_comm_dup(mpi_comm_world, mpi_comm_world_private, ierror)
@@ -502,6 +517,18 @@ contains
       else
          write (error_unit(), *) 'ERROR: precision mismatch in mpi'
       end if
+
+#ifdef USE_OPENMP
+      !-------------------------------------------------------------------------
+      ! Query how many threads the OpenMP runtime provides
+      !-------------------------------------------------------------------------
+
+      !$omp parallel default(none) shared(nthreads)
+         nthreads = omp_get_num_threads()
+      !$omp end parallel
+#else 
+      nthreads = 0
+#endif
 
    end subroutine init_mp
 

@@ -27,6 +27,7 @@ USE_GVEC ?=                # Link to the GVEC library, so a GVEC state file can 
 USE_LAPACK ?= on           # Use LAPACK, needed for test particle collisions
 HAS_ISO_C_BINDING ?= on    # Does the compiler support the iso_c_binding features of Fortran? (needed for local parallel LU decomposition)
 SPLIT_BY_NUMA ?=
+USE_OPENMP ?= on           # Use OpenMP to parallelize the Code
 USE_NESMIK ?=              # Build region_timer against the nesmik profiling library (bin), needs $NESMIK_HOME
 
 # Which FFT library to use (fftw, fftw3, mkl_fftw, undefined)
@@ -196,6 +197,10 @@ ifdef USE_LAPACK
 		LAPACK_LIB = -llapack
 	endif
 	CPPFLAGS += -DLAPACK
+endif
+ifdef USE_OPENMP
+	F90FLAGS += -fopenmp -DUSE_OPENMP
+	CPPFLAGS += -DUSE_OPENMP
 endif
 ifdef USE_GVEC
 	ifeq ($(GVEC_ROOT),)
