@@ -3,6 +3,13 @@
 name: Check Pyrokinetics
 on: workflow_dispatch
 
+# stella is compiled with OpenMP: without OMP_NUM_THREADS every MPI process starts one thread per
+# core, so that the 4 MPI processes of a test share the 4 cores of a runner with 16 threads, and the
+# tests become 20-50 times slower (they then hit the time limit of 60 minutes). Test 5e sets its own
+# number of threads.
+env:
+  OMP_NUM_THREADS: 1
+
 # We always run in a bash shell
 defaults:
   run:
