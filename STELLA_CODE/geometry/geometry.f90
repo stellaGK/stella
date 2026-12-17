@@ -232,6 +232,14 @@ contains
          ! Overwrite the selected geometric coefficients
          if (overwrite_geometry) call overwrite_selected_geometric_coefficients(nalpha)
 
+         ! For VMEC, <dbdzed> is calculated from the Fourier series of B in get_vmec_geometry; if <bmag> has been
+         ! overwritten from the *.geometry file, take the derivative of that <bmag> instead, so that both are consistent
+         if (geo_option_switch == geo_option_vmec .and. overwrite_geometry .and. overwrite_bmag) then
+            do iy = 1, nalpha
+               call get_dzed(nzgrid, delzed, bmag(iy, :), dbdzed(iy, :))
+            end do
+         end if
+
          ! <exb_nonlin_fac> = -(0.5/C)*Bref*(dx/dpsi)(dy/dalpha) = - 0.5 * (1/<clebsch_factor>) * <dxdpsi> * <dydalpha>
          exb_nonlin_fac = -0.5 / clebsch_factor * dxdpsi * dydalpha
          exb_nonlin_fac_p = 0.0
@@ -302,7 +310,7 @@ contains
       ! FLAG - would probably be better to compute this in the various geometry
       ! subroutines (Miller, VMEC, etc.), as there B is likely calculated on a finer z-grid
       ! For VMEC, <dbdzed> is already evaluated exactly at each z from the Fourier series of B (get_vmec_geometry):
-      ! on a coarse z-grid in a stellarator the centred difference below misses up to 40% of dB/dz, and its
+      ! on a coarse z-grid in a stellarator the centred difference below misses up to 51% of dB/dz, and its
       ! periodic end points (which assume B(z) is periodic over the flux tube) set dB/dz = 0 at both ends
       if (geo_option_switch /= geo_option_vmec) then
          do iy = 1, nalpha

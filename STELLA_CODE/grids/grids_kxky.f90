@@ -694,7 +694,7 @@ contains
          ! where <phase_shift_angle> = -Delta y/rhostar is the binormal distance between the field lines through the two ends
          ! when they are compared at the same poloidal angle. Miller: alpha = zeta - q*theta, so a tube of N poloidal turns
          ! has Delta alpha = 2 pi N q. VMEC and GVEC: alpha = theta - iota*zeta, so Delta alpha = iota*Delta zeta, with Delta zeta the
-         ! toroidal extent of the tube (2 pi N/iota for N poloidal turns). Before 11/2026 the VMEC formula used Delta zeta = 2 pi
+         ! toroidal extent of the tube (2 pi N/iota for N poloidal turns). Before 12/2026 the VMEC formula used Delta zeta = 2 pi
          ! for every tube, i.e. the phase of a tube of exactly one toroidal turn, whatever <nfield_periods> was
          if (rhostar > 0.) then
             if (geo_option_switch == geo_option_vmec .or. geo_option_switch == geo_option_gvec) then
