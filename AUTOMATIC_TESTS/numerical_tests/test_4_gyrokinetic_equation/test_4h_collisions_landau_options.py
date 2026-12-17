@@ -51,26 +51,36 @@ options = {
 developers = '&collisions_landau_developers\n'
 stops = {
     'explicit_algorithm_is_a_developer_option': (input_conservation,
-        [('collisions_implicit = .true.', 'collisions_implicit = .false.'),
+        [("collision_model = 'landau'\n", "collision_model = 'landau'\n  collisions_implicit = .false.\n"),
          (namelist_conservation, "&collisions_landau\n  field_part_model = 'none'\n/")],
         None, 'is a developer option'),
+    'collisions_implicit_differs_in_both_namelists': (input_conservation,
+        [("collision_model = 'landau'\n", "collision_model = 'landau'\n  collisions_implicit = .true.\n"),
+         (namelist_conservation, "&collisions_landau\n  field_part_model = 'none'\n  include_unlike_species_collisions = .false.\n/\n"
+          + developers + '  collisions_implicit = .false.\n/')],
+        None, 'collisions_implicit is set to different values in &dissipation_and_collisions_options and in '
+        '&collisions_landau_developers'),
+    'use_explicit_algorithm_and_collisions_implicit': (input_conservation,
+        [(namelist_conservation, namelist_conservation + '\n' + developers
+          + '  use_explicit_algorithm = .true.\n  collisions_implicit = .false.\n/')],
+        None, 'Both the old option use_explicit_algorithm and its replacement collisions_implicit'),
     'explicit_algorithm_without_unlike_species_collisions': (input_conservation,
         [(namelist_conservation, "&collisions_landau\n  field_part_model = 'none'\n/\n"
-          + developers + '  use_explicit_algorithm = .true.\n/')],
+          + developers + '  collisions_implicit = .false.\n/')],
         None, 'only has collisions between particles of the same species'),
     'explicit_algorithm_without_test_particle_part': (input_conservation,
         [(namelist_conservation, "&collisions_landau\n  field_part_model = 'none'\n"
           '  include_unlike_species_collisions = .false.\n/\n' + developers
-          + '  use_explicit_algorithm = .true.\n  include_test_particle_part = .false.\n/')],
+          + '  collisions_implicit = .false.\n  include_test_particle_part = .false.\n/')],
         None, 'need the implicit algorithm'),
     'explicit_algorithm_with_spitzer_problem': (input_conservation,
         [(namelist_conservation, "&collisions_landau\n  field_part_model = 'none'\n"
           '  include_unlike_species_collisions = .false.\n/\n' + developers
-          + '  use_explicit_algorithm = .true.\n  spitzer_problem = .true.\n/')],
+          + '  collisions_implicit = .false.\n  spitzer_problem = .true.\n/')],
         None, 'need the implicit algorithm'),
     'explicit_algorithm_with_field_particle_part': (input_conservation,
         [(namelist_conservation, namelist_conservation.replace('/', '  include_unlike_species_collisions = .false.\n/')
-          + '\n' + developers + '  use_explicit_algorithm = .true.\n/')],
+          + '\n' + developers + '  collisions_implicit = .false.\n/')],
         None, 'is only implemented in the implicit algorithm'),
     'old_and_new_name': (input_conservation,
         [(namelist_conservation, old_namelist + '  include_flr_terms = .false.\n  cfac = 0.0\n/')],

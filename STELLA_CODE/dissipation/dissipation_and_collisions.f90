@@ -96,12 +96,11 @@ contains
       
       ! Read <dissipation> namelist in the input file
       call read_namelist_dissipation_and_collisions_options(include_collisions, &
-         collisions_implicit, collision_model, hyper_dissipation, include_electron_ion_collisions, zeff_deprecated, &
+         collision_model, hyper_dissipation, include_electron_ion_collisions, zeff_deprecated, &
          nu_ref, nu_ii, nu_ee)
 
       ! Broadcast to all processors
       call broadcast(include_collisions)
-      call broadcast(collisions_implicit)
       call broadcast(collision_model)
       call broadcast(hyper_dissipation)
       call broadcast(include_electron_ion_collisions)
@@ -118,20 +117,23 @@ contains
             'use "dougherty" or "landau". Aborting.')
       end if
 
+      ! Read input parameters for the Dougherty or Landau collision model, which also choose between the implicit
+      ! and explicit algorithm (collisions_implicit in <collisions_dougherty> or <collisions_landau_developers>)
+      collisions_implicit = .false.
+      if (include_collisions) then
+         if (collision_model == "dougherty") then
+            call read_parameters_dougherty(include_electron_ion_collisions, collisions_implicit)
+         else if (collision_model == "landau") then
+            call read_parameters_fp(collisions_implicit)
+         end if
+      end if
+      call broadcast(collisions_implicit)
+
       ! The radial variation of the background (radial_variation) is only implemented in the explicit Dougherty
       ! operator; the implicit Dougherty and both Landau algorithms would silently ignore it
       if (proc0 .and. include_collisions .and. radial_variation .and. (collision_model == "landau" .or. collisions_implicit)) then
          call mp_abort('Collisions with radial_variation are only implemented for the explicit Dougherty operator '// &
-            '(collision_model = "dougherty", collisions_implicit = .false.). Aborting.')
-      end if
-
-      ! Read input parameters for the Dougherty or Landau collision model
-      if (include_collisions) then
-         if (collision_model == "dougherty") then
-            call read_parameters_dougherty(include_electron_ion_collisions)
-         else if (collision_model == "landau") then
-            call read_parameters_fp(collisions_implicit)
-         end if
+            '(collision_model = "dougherty", collisions_implicit = .false. in &collisions_dougherty). Aborting.')
       end if
       call broadcast(include_electron_ion_collisions)
       ! The old zeff only matters for the electron-ion collisions of the Dougherty operator

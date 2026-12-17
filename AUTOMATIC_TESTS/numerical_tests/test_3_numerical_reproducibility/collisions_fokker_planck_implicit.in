@@ -4,7 +4,6 @@
 !     &dissipation_and_collisions_options: include_collisions = .true.
 !     &dissipation_and_collisions_options: nu_ref = 0.01
 !     &dissipation_and_collisions_options: collision_model = 'landau'
-!     &dissipation_and_collisions_options: collisions_implicit = .true.
 !     &collisions_landau: field_part_model = 'none'
 
 !===============================================================================
@@ -49,7 +48,6 @@
   include_collisions = .true.
   nu_ref = 0.01
   collision_model = 'landau'
-  collisions_implicit = .true.
 /
 
 !===============================================================================

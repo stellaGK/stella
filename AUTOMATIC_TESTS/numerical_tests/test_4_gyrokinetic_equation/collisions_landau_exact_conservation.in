@@ -104,7 +104,6 @@
 &dissipation_and_collisions_options
   include_collisions = .true.
   collision_model = 'landau'
-  collisions_implicit = .true.
   nu_ref = 0.3
 /
 &collisions_landau

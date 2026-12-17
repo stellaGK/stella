@@ -4,9 +4,8 @@
 !     &dissipation_and_collisions_options: include_collisions = .true.
 !     &dissipation_and_collisions_options: nu_ref = 0.01
 !     &dissipation_and_collisions_options: collision_model = 'landau'
-!     &dissipation_and_collisions_options: collisions_implicit = .false.
 !     &collisions_landau: include_unlike_species_collisions = .false.
-!     &collisions_landau_developers: use_explicit_algorithm = .true.
+!     &collisions_landau_developers: collisions_implicit = .false.
 
 !===============================================================================
 !                               Magnetic Geometry                               
@@ -50,7 +49,6 @@
   include_collisions = .true.
   nu_ref = 0.01
   collision_model = 'landau'
-  collisions_implicit = .false.
 /
 
 !===============================================================================
@@ -108,7 +106,7 @@
 /
 
 &collisions_landau_developers
-  use_explicit_algorithm = .true.
+  collisions_implicit = .false.
 /
 
 !===============================================================================

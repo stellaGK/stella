@@ -221,9 +221,9 @@ contains
 
       implicit none
 
-      ! In: whether <dissipation_and_collisions_options> asks for implicit collisions. Out: .false. if the
-      ! explicit algorithm is used, which is chosen with use_explicit_algorithm in the developer namelist
-      logical, intent(in out) :: collisions_implicit
+      ! Whether the implicit algorithm is used; the explicit algorithm is a developer option, chosen with
+      ! collisions_implicit = .false. in <collisions_landau_developers>
+      logical, intent(out) :: collisions_implicit
 
       logical :: explicit_algorithm
 
@@ -231,7 +231,7 @@ contains
 
       ! Read the namelists <collisions_landau> and <collisions_landau_developers>; the options are
       ! returned under the internal names of this module, see read_namelist_collisions_landau
-      call read_namelist_collisions_landau(collisions_implicit, include_test_particle_part, &
+      call read_namelist_collisions_landau(include_test_particle_part, &
                include_field_particle_part, lmax, jmax, include_unlike_species_collisions, &
                include_like_species_collisions, scale_nu_ii, scale_nu_ie, scale_nu_ee, scale_nu_ei, &
                spitzer_scale_energy_diffusion_ei, spitzer_scale_pitch_angle_scattering_ei, scale_pitch_angle_scattering, &
@@ -272,7 +272,7 @@ contains
       call broadcast(no_j0l2)
       call broadcast(explicit_algorithm)
 
-      if (explicit_algorithm) collisions_implicit = .false.
+      collisions_implicit = .not. explicit_algorithm
 
       ! The user's exact_conservation is turned into one of the two algorithms in init_collisions_fp, once the
       ! mu grid is known
@@ -413,7 +413,7 @@ contains
          ! include_vpa_derivatives is only used by the explicit algorithm: the implicit matrix always has the vpa terms
          if (.not. include_vpa_derivatives .and. collisions_implicit) then
             call abort_on_proc0('include_vpa_derivatives = .false. is only implemented in the explicit Landau ' &
-               //'algorithm (use_explicit_algorithm = .true.). Aborting.')
+               //'algorithm (collisions_implicit = .false. in &collisions_landau_developers). Aborting.')
          end if
 
          ! The electron-ion developer options and the Spitzer problem take the ions as species 1 and the electrons as

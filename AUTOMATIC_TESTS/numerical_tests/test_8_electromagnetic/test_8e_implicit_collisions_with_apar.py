@@ -25,6 +25,8 @@
 #       /
 #       &dissipation_and_collisions_options
 #         include_collisions = .true.
+#       /
+#       &collisions_dougherty (or &collisions_landau_developers)
 #         collisions_implicit = .true. or .false.
 #       /
 ################################################################################
@@ -47,10 +49,10 @@ input_file = 'EM_implicit_collisions.in'
 collision_operators = {
     'dougherty': ([], 0.02),
     'landau': ([("collision_model = 'dougherty'", "collision_model = 'landau'"),
-                       ("&collisions_dougherty\n  momentum_conservation = .false.\n/",
+                       ("&collisions_dougherty\n  collisions_implicit = .true.\n  momentum_conservation = .false.\n/",
                         "&collisions_landau\n  field_part_model = 'none'\n"
                         "  include_unlike_species_collisions = .false.\n/\n"
-                        "&collisions_landau_developers\n/"),
+                        "&collisions_landau_developers\n  collisions_implicit = .true.\n/"),
                        ('nmu = 4', 'nmu = 8'), ('nvgrid = 8', 'nvgrid = 16')], 0.1),
 }
 
@@ -71,10 +73,6 @@ def write_input_file(folder, replacements, implicit):
     for old, new in replacements:
         assert old in text, f'Expected "{old}" in {input_file}.'
         text = text.replace(old, new)
-    # The explicit Landau algorithm is a developer option
-    if not implicit and '&collisions_landau_developers\n' in text:
-        text = text.replace('&collisions_landau_developers\n',
-            '&collisions_landau_developers\n  use_explicit_algorithm = .true.\n')
     open(path_input_file, 'w').write(text)
     return path_input_file
 
