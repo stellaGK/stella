@@ -173,7 +173,7 @@ contains
 
          implicit none
 
-         integer :: is, iqn, electron
+         integer :: is, iqn
          real :: charge, charge_gradient, charge_curvature, scale_charge, scale_gradient, scale_curvature
          real :: dens_electrons, zeff_species
          logical :: adiabatic_electrons_only
@@ -208,15 +208,12 @@ contains
                '  (quasineutral_species in &species_options)'
          end if
 
-         ! The electron density: that of the kinetic electrons, or n_1/nine for adiabatic electrons
+         ! The electron density: that of all kinetic electron species (e.g. thermal and fast electrons), or n_1/nine
+         ! for adiabatic electrons
          if (adiabatic_electrons_only) then
             dens_electrons = spec(1)%dens / nine
          else
-            electron = 0
-            do is = nspec, 1, -1
-               if (spec(is)%type == electron_species) electron = is
-            end do
-            dens_electrons = spec(electron)%dens
+            dens_electrons = sum(spec(:nspec)%dens, mask=spec(:nspec)%type == electron_species)
          end if
 
          ! Quasineutrality of the densities and of their derivatives

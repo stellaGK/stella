@@ -123,6 +123,9 @@ contains
 
       ! The name of nu_ref before Dec 2026
       real :: vnew_ref
+
+      ! Whether <collision_model> is given in the input file (the default changed from dougherty to landau in Dec 2026)
+      logical :: collision_model_given
          
       !-------------------------------------------------------------------------
 
@@ -169,7 +172,12 @@ contains
          namelist /dissipation_and_collisions_options/ include_collisions, collisions_implicit, &
             collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee, vnew_ref
          in_file = input_unit_exist('dissipation_and_collisions_options', dexist)
+
+         ! Read <collision_model> into a blank string, so that we know whether it was given
+         collision_model = ''
          if (dexist) read (unit=in_file, nml=dissipation_and_collisions_options)
+         collision_model_given = (collision_model /= '')
+         if (.not. collision_model_given) collision_model = 'landau'
 
       end subroutine read_input_file_dissipation_and_collisions_options
 
@@ -218,6 +226,14 @@ contains
                '"landau" (the linearised Landau operator): use collision_model = "landau" instead.'
             collision_model = 'landau'
             old_collision_model_name = .true.
+         end if
+
+         ! The default collision model was the Dougherty operator before Dec 2026: tell the user, since input files
+         ! written for older versions without <collision_model> now use the Landau operator
+         if (include_collisions .and. .not. collision_model_given) then
+            write (*, '(A)') 'Note: collision_model is not set in &dissipation_and_collisions_options, so the Landau '// &
+               'operator is used, which is the default since Dec 2026 (the Dougherty operator was the default before): '// &
+               'set collision_model = "dougherty" to use the Dougherty operator.'
          end if
 
          ! ecoll_zeff and zeff only act on the Dougherty operator, and are now read from &collisions_dougherty; with the

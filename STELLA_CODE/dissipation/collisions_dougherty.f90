@@ -1757,7 +1757,8 @@ contains
                iv = iv_idx(vmu_lo, ivmu)
 
                call gyro_average(h(:, :, iz, it, ivmu), iz, ivmu, gyro_g(:, :, ivmu))
-               gyro_g(:, :, ivmu) = gyro_g(:, :, ivmu) * (vpa(iv)**2 + vperp2(ia, iz, imu) - 1.5 * spec(is)%temp / spec(is)%temp_psi0)
+               ! The energy offsets (3/2 T/T_psi0 on the grid) remove the density moment of the energy-restoring term
+               gyro_g(:, :, ivmu) = gyro_g(:, :, ivmu) * (vpa(iv)**2 + vperp2(ia, iz, imu) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is))
                g0k = 0.0
                if (radial_variation) then
                   g0k(:, :) = gyro_g(:, :, ivmu) &
@@ -1790,7 +1791,7 @@ contains
                         * maxwell_mu(ia, iz, imu, is) * maxwell_vpa(iv, is) * maxwell_fac(is)
 
                g0k = aj0x(:, :, iz, aj_index(ivmu)) * field(:, :, iz, it) &
-                     * (vpa(iv)**2 + vperp2(ia, iz, imu) - 1.5 * spec(is)%temp / spec(is)%temp_psi0)
+                     * (vpa(iv)**2 + vperp2(ia, iz, imu) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is))
 
                gke_rhs(:, :, iz, it, ivmu) = gke_rhs(:, :, iz, it, ivmu) + prefac * g0k
 

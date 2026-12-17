@@ -129,6 +129,10 @@
   species_option = 'stella'
   read_profile_variation = .false.
   write_profile_variation = .false.
+  allow_non_quasineutral = .false.
+  quasineutral_species = 0
+  zeff = -1.0
+  allow_inconsistent_zeff = .false.
 /
 
 &species_parameters_1
@@ -448,8 +452,6 @@
   include_vpa_operator = .true.
   include_mu_operator = .true.
   include_electron_ion_collisions = .false.
-  zeff = -1.0
-  allow_inconsistent_zeff = .false.
 /
 
 &collisions_landau
