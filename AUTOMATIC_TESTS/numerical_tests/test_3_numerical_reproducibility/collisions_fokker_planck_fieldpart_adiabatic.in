@@ -5,7 +5,7 @@
 !     &species_options: nspec = 1
 !     &adiabatic_electron_response: adiabatic_option = 'field-line-average-term'
 !     &dissipation_and_collisions_options: include_collisions = .true.
-!     &dissipation_and_collisions_options: vnew_ref = 0.01
+!     &dissipation_and_collisions_options: nu_ref = 0.01
 !     &dissipation_and_collisions_options: collision_model = 'landau'
 !     &dissipation_and_collisions_options: collisions_implicit = .true.
 !     &collisions_landau: field_part_model = 'hirshman-sigmar'
@@ -50,7 +50,7 @@
 &dissipation_and_collisions_options
   hyper_dissipation = .true.
   include_collisions = .true.
-  vnew_ref = 0.01
+  nu_ref = 0.01
   collision_model = 'landau'
   collisions_implicit = .true.
 /

@@ -281,7 +281,7 @@ contains
       use gk_flow_shear, only: read_parameters_flow_shear
       
       ! Parse collision variables to read_parameters_species to avoid circular dependencies
-      use dissipation_and_collisions, only: vnew_ref
+      use dissipation_and_collisions, only: nu_ref
       
       ! Parse parallelisation variables to read_parameters_numerical to avoid circular dependencies
       use parallelisation_layouts, only: fields_kxkyz
@@ -303,7 +303,7 @@ contains
       if (debug) write (6, *) "stella::init_stella::read_parameters_numerical"
       call read_parameters_numerical(fields_kxkyz)
       
-      ! Read the dissipation and collision variables, since <vnew_ref> is needed
+      ! Read the dissipation and collision variables, since <nu_ref> is needed
       ! for the species parameters read from the EUTERPE code
       if (debug) write (6, *) 'stella::init_stella::read_parameters_dissipation_and_collisions'
       call read_parameters_dissipation_and_collisions
@@ -312,7 +312,7 @@ contains
       if (debug) write (6, *) "stella::init_stella::read_parameters_z_grid"
       call read_parameters_z_grid
       if (debug) write (6, *) "stella::init_stella::read_species_options"
-      call read_parameters_species(vnew_ref)
+      call read_parameters_species(nu_ref)
       if (debug) write (6, *) "stella::init_stella::read_parameters_kxky_grids"
       call read_parameters_kxky_grids
       if (debug) write (6, *) "stella::init_stella::read_velocity_grids_parameters"
@@ -471,7 +471,8 @@ contains
       ! Parse collision variables to init_species to avoid circular dependencies
       use dissipation_and_collisions, only: ecoll_zeff
       use dissipation_and_collisions, only: zeff
-      use dissipation_and_collisions, only: vnew_ref
+      use dissipation_and_collisions, only: nu_ref
+      use dissipation_and_collisions, only: set_reference_collision_frequency
    
       implicit none
       
@@ -492,8 +493,11 @@ contains
       ! Read species_parameters from input file and use the info to, e.g.,
       ! determine if a modified Boltzmann response is to be used
       ! Note that <ecoll_zeff> has already been read in read_parameters_dissipation_and_collisions()
+      ! The reference collision frequency <nu_ref> is computed from <nu_ii> or <nu_ee> if one of them is given
+      if (debug) write (6, *) 'stella::init_stella::set_reference_collision_frequency'
+      call set_reference_collision_frequency
       if (debug) write (6, *) 'stella::init_stella::init_species'
-      call init_species(ecoll_zeff, zeff, vnew_ref)
+      call init_species(ecoll_zeff, zeff, nu_ref)
       
       ! Setup the (kx,ky) grids and (x,y) grids, if applicable
       if (debug) write (6, *) 'stella::init_stella::init_multibox_subcalls'
@@ -501,7 +505,7 @@ contains
       
       ! Setup the (vpa,mu) grids and associated integration weights
       if (debug) write (6, *) 'stella::init_stella::init_velocity_grids'
-      call init_velocity_grids(vnew_ref)
+      call init_velocity_grids(nu_ref)
       
       ! Set up all of the logic needed to do calculations on an extended grid in z.
       ! this extended grid could be due to use of a ballooning angle so that

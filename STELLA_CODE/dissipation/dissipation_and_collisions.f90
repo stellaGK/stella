@@ -16,12 +16,13 @@ module dissipation_and_collisions
    public :: read_parameters_dissipation_and_collisions
    public :: init_dissipation, finish_dissipation
    public :: init_collisions, initialised_collisions
+   public :: set_reference_collision_frequency
    public :: advance_collisions_explicit, advance_collisions_implicit
    
    ! Make parameters available
    public :: include_collisions, hyper_dissipation, ecoll_zeff
    public :: collisions_implicit, cfl_dt_collisions
-   public :: zeff, vnew_ref
+   public :: zeff, nu_ref, nu_ii, nu_ee
 
    private
 
@@ -36,12 +37,24 @@ module dissipation_and_collisions
 
    ! Parameters
    real :: cfl_dt_collisions = huge(0.0)
-   real :: zeff, vnew_ref
+   real :: zeff
+
+   ! The collision frequencies, in units of v_th,ref/a, of which the input file gives one (-1 means not given):
+   !     nu_ref   the collision frequency of the reference species (dens = temp = mass = 1, |z| = 1) with itself
+   !     nu_ii    the collision frequency of the first ion species with itself
+   !     nu_ee    the collision frequency of the electrons with themselves
+   ! stella uses nu_ref, and set_reference_collision_frequency() computes it from nu_ii or nu_ee, see there
+   real :: nu_ref, nu_ii, nu_ee
+
+   ! Whether the input file gives one of nu_ref, nu_ii or nu_ee; with species read from profiles, which give nu_ref,
+   ! stella stops if it does, since one of the two would be ignored
+   logical :: collision_frequency_in_input_file
    
    ! Only initialise once
    logical :: initialised_read_dissipation_and_collisions = .false.
    logical :: initialised_dissipation = .false.
    logical :: initialised_collisions = .false.
+   logical :: initialised_reference_collision_frequency = .false.
 
 contains
 
@@ -53,7 +66,6 @@ contains
 
       ! Parallelisation
       use mp, only: proc0, broadcast
-      use debug_flags, only: print_extra_info_to_terminal
       
       ! Files
       use file_utils, only: input_unit_exist
@@ -79,7 +91,7 @@ contains
       
       ! Read <dissipation> namelist in the input file
       call read_namelist_dissipation_and_collisions_options(include_collisions, &
-         collisions_implicit, collision_model, hyper_dissipation, ecoll_zeff, zeff, vnew_ref)
+         collisions_implicit, collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee)
 
       ! Broadcast to all processors
       call broadcast(include_collisions)
@@ -87,8 +99,11 @@ contains
       call broadcast(collision_model)
       call broadcast(hyper_dissipation)
       call broadcast(ecoll_zeff)
-      call broadcast(vnew_ref)
+      call broadcast(nu_ref)
+      call broadcast(nu_ii)
+      call broadcast(nu_ee)
       call broadcast(zeff)
+      collision_frequency_in_input_file = any([nu_ref, nu_ii, nu_ee] >= 0.0)
 
       ! An unknown collision model would otherwise run without collisions. These checks stop on proc0 only, since
       ! mp_abort only prints the message there and another processor could otherwise end the run first
@@ -126,35 +141,6 @@ contains
          fully_explicit = .false.
       end if
 
-      ! Print collision information to terminal
-      if (proc0 .and. print_extra_info_to_terminal) then
-         write (*, '(A)') "############################################################"
-         write (*, '(A)') "                         COLLISIONS"
-         write (*, '(A)') "############################################################"
-         if (include_collisions) then
-            if (collision_model == "dougherty") then
-               write (*, *)
-               write (*, *) 'Coll. model:     Dougherty'
-               if (collisions_implicit) then
-                  write (*, *) 'Coll. algorithm: implicit'
-               else
-                  write (*, *) 'Coll. algorithm: explicit'
-               end if
-            else if (collision_model == "landau") then
-               write (*, *) 'Coll. model:     Landau'
-               if (collisions_implicit) then
-                  write (*, *) 'Coll. algorithm: implicit'
-               else
-                  write (*, *) 'Coll. algorithm: explicit'
-               end if
-            end if
-            write (*, *)
-         else
-            write (*, *) 'Coll. model:     None'
-            write (*, *)
-         end if
-      end if
-
    end subroutine read_parameters_dissipation_and_collisions
    
    
@@ -182,6 +168,141 @@ contains
    
    end subroutine init_dissipation
 
+   !-------------------- Set the reference collision frequency -----------------
+   ! The collision frequency of species a with species b, in units of v_th,ref/a (init_species in grids_species.f90),
+   !
+   !     nu_ab = nu_ref * n_b Z_a^2 Z_b^2 / (sqrt(m_a) T_a^(3/2)),
+   !
+   ! with the density n, charge Z, mass m and temperature T of the species in units of those of the reference species
+   ! (the species with dens = temp = mass = 1 and |z| = 1, whichever its place in the input file). nu_ref is the
+   ! collision frequency of the reference species with itself, in SI units
+   !
+   !     nu_ref = 4 sqrt(2 pi) n_ref e^4 ln(Lambda) / (3 (4 pi epsilon_0)^2 sqrt(m_ref) T_ref^(3/2)),
+   !
+   ! so that in units of v_th,ref/a, with v_th,ref = sqrt(2 T_ref/m_ref),
+   !
+   !     nu_ref a/v_th,ref = 4 sqrt(pi) n_ref e^4 ln(Lambda) a / (3 (4 pi epsilon_0)^2 T_ref^2).
+   !
+   ! The mass cancels: nu_ref only depends on (n_ref, T_ref, a), and is the same number whether the deuterium ions,
+   ! hydrogen ions or electrons are the reference species. The collision frequencies of the ions and electrons with
+   ! themselves follow from nu_ab with a = b,
+   !
+   !     nu_ii = nu_ref * n_i Z_i^4 / (sqrt(m_i) T_i^(3/2))   (the first ion species in the input file),
+   !     nu_ee = nu_ref * n_e / (sqrt(m_e) T_e^(3/2)),
+   !
+   ! so that with the ions as the reference species nu_ii = nu_ref, and nu_ee = sqrt(m_i/m_e) nu_ii, about 43 nu_ii
+   ! for hydrogen and 61 nu_ii for deuterium (n_e = n_i, T_e = T_i, Z_i = 1). The input file gives one of nu_ref,
+   ! nu_ii and nu_ee, and this routine computes nu_ref from it, after the species are read and before init_species()
+   ! computes nu_ab. With species_option = 'input.profiles' or 'euterpe', nu_ref is computed from the profiles
+   ! (read_parameters_species), and none of the three is given in the input file.
+   subroutine set_reference_collision_frequency
+
+      use mp, only: proc0, broadcast, mp_abort
+      use grids_species, only: nspec, spec, ion_species, electron_species
+      use grids_species, only: species_option_switch, species_option_inputprofs, species_option_euterpe
+      use debug_flags, only: print_extra_info_to_terminal
+
+      implicit none
+
+      integer :: is, ion, electron
+
+      !-------------------------------------------------------------------------
+
+      ! Only initialise once
+      if (initialised_reference_collision_frequency) return
+      initialised_reference_collision_frequency = .true.
+
+      ! The species parameters are only known on proc0 until init_species() broadcasts them; only proc0 stops,
+      ! since mp_abort only prints the message there and another processor could otherwise end the run first
+      if (.not. proc0) then
+         call broadcast(nu_ref)
+            return
+      end if
+
+      ! The first ion species and the electron species, if they are kinetic species
+      ion = 0; electron = 0
+      do is = nspec, 1, -1
+         if (spec(is)%type == ion_species) ion = is
+         if (spec(is)%type == electron_species) electron = is
+      end do
+
+      if (include_collisions) then
+
+         ! With species read from profiles, nu_ref is computed from the profiles (read_inputprof_spec() used to
+         ! overwrite a nu_ref of the input file, and read_species_euterpe() to keep it), so the input file must not
+         ! give a collision frequency
+         if ((species_option_switch == species_option_inputprofs .or. species_option_switch == species_option_euterpe) &
+             .and. collision_frequency_in_input_file) then
+            call mp_abort('The collision frequency is computed from the profiles of the species (species_option = '// &
+               '"input.profiles" or "euterpe"): do not set nu_ref, nu_ii or nu_ee in &dissipation_and_collisions_options. '// &
+               'Aborting.')
+         end if
+
+         ! nu_ref from nu_ii or nu_ee; namelist_dissipation.f90 has checked that at most one of the three is given
+         if (nu_ii >= 0.0 .or. nu_ee >= 0.0) then
+            if (nu_ii >= 0.0) then
+               if (ion == 0) call mp_abort('nu_ii in &dissipation_and_collisions_options needs a kinetic ion '// &
+                  'species: set nu_ref or nu_ee instead. Aborting.')
+               ! With several ion species (main ions and impurities, or deuterium and tritium) nu_ii does not say
+               ! which ion species it belongs to
+               if (count(spec(:nspec)%type == ion_species) > 1) call mp_abort('nu_ii in '// &
+                  '&dissipation_and_collisions_options is ambiguous with several ion species (e.g. impurities or '// &
+                  'deuterium and tritium): set nu_ref or nu_ee instead. Aborting.')
+               nu_ref = nu_ii * sqrt(spec(ion)%mass) * spec(ion)%temp**1.5 / (spec(ion)%dens * spec(ion)%z**4)
+            else
+               if (electron == 0) call mp_abort('nu_ee in &dissipation_and_collisions_options needs a kinetic '// &
+                  'electron species: set nu_ref or nu_ii instead. Aborting.')
+               nu_ref = nu_ee * sqrt(spec(electron)%mass) * spec(electron)%temp**1.5 / (spec(electron)%dens * spec(electron)%z**4)
+            end if
+         end if
+
+         ! There is no default collision frequency, since even weak collisions change the results
+         if (nu_ref < 0.0) then
+            call mp_abort('include_collisions = .true. needs a collision frequency: set one of nu_ref, nu_ii or '// &
+               'nu_ee (in units of v_th,ref/a) in &dissipation_and_collisions_options. Aborting.')
+         end if
+
+      end if
+
+      ! Print the collisions section to the terminal here rather than when the namelist is read, since the
+      ! collision frequencies of the ions and electrons need the species; the collision frequencies are also printed
+      ! without print_extra_info_to_terminal
+      if (print_extra_info_to_terminal) then
+         write (*, *)
+         write (*, '(A)') "############################################################"
+         write (*, '(A)') "                         COLLISIONS"
+         write (*, '(A)') "############################################################"
+         write (*, *)
+         if (include_collisions) then
+            if (collision_model == "dougherty") write (*, *) 'Coll. model:     Dougherty'
+            if (collision_model == "landau") write (*, *) 'Coll. model:     Landau'
+            if (collisions_implicit) then
+               write (*, *) 'Coll. algorithm: implicit'
+            else
+               write (*, *) 'Coll. algorithm: explicit'
+            end if
+         else
+            write (*, *) 'Coll. model:     None'
+         end if
+         write (*, *)
+      end if
+      if (include_collisions) then
+         write (*, '(A)') ' Collision frequencies (in units of v_th,ref/a):'
+         write (*, '(A, ES12.4, A)') '   nu_ref = ', nu_ref, '  (the reference species with itself)'
+         ! The collision frequency of every kinetic species with itself (nu_ii for each ion species)
+         do is = 1, nspec
+            if (spec(is)%type == ion_species) write (*, '(A)', advance='no') '   nu_ii  = '
+            if (spec(is)%type == electron_species) write (*, '(A)', advance='no') '   nu_ee  = '
+            write (*, '(ES12.4, A, I0, A)') nu_ref * spec(is)%dens * spec(is)%z**4 &
+               / (sqrt(spec(is)%mass) * spec(is)%temp**1.5), '  (species ', is, ' with itself)'
+         end do
+         write (*, *)
+      end if
+
+      call broadcast(nu_ref)
+
+   end subroutine set_reference_collision_frequency
+
    !--------------------------- Initialise collisions --------------------------
    subroutine init_collisions
 
@@ -203,15 +324,6 @@ contains
 
       if (.not. checked_collisions) then
          checked_collisions = .true.
-
-         ! The collision frequencies are vnew_ref times factors of the species; vnew_ref < 0 (its default) is only
-         ! replaced for species_option = 'inputprofiles' or 'euterpe', otherwise every collision frequency would be
-         ! negative, which makes the collisions anti-diffusive. Only proc0 stops, since mp_abort only prints the
-         ! message there and another processor could otherwise end the run first
-         if (proc0 .and. vnew_ref < 0.) then
-            call mp_abort('include_collisions = .true. needs the reference collision frequency vnew_ref >= 0 in '// &
-               '&dissipation_and_collisions_options. Aborting.')
-         end if
 
          ! The Dougherty operator only has collisions between particles of the same species (vnew(is) of every
          ! species), so the collision frequencies between different species are left out

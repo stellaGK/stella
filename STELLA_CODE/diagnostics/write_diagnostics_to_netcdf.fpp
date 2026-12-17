@@ -343,6 +343,7 @@ contains
       call neasyf_dim(file_id, "tube", dim_size=ntubes)
       call neasyf_dim(file_id, "alpha", values=alpha, long_name="Field line label")
       call neasyf_dim(file_id, "species", dim_size=nspec)
+      call neasyf_dim(file_id, "species_b", dim_size=nspec, long_name="Second species of a pair of species")
       call neasyf_dim(file_id, "t", unlimited=.true., long_name="Time", units="a_ref/v_ref")
       call neasyf_dim(file_id, "ri", dim_size=2, long_name="Complex components", units="(real, imaginary)")
 
@@ -580,6 +581,7 @@ contains
 
       ! Grids
       use grids_species, only: spec, nspec
+      use dissipation_and_collisions, only: nu_ref
 
       implicit none
       
@@ -589,6 +591,7 @@ contains
       ! Local variables
       integer :: is
       real, dimension(nspec) :: vnew
+      real, dimension(nspec, nspec) :: vnew_ab
       
       !-------------------------------------------------------------------------
 
@@ -604,6 +607,17 @@ contains
       call neasyf_write(file_id, "dens", (spec%dens), dim_names=["species"], long_name="Normalised density", units="nref")
       call neasyf_write(file_id, "temp", (spec%temp), dim_names=["species"], long_name="Normalised temperature", units="Tref")
       call neasyf_write(file_id, "vnew", vnew, dim_names=["species"], long_name="Collisionality", units="vtref/aref")
+
+      ! The collision frequencies of every pair of species, nu_ab = nu_ref n_b Z_a^2 Z_b^2 / (sqrt(m_a) T_a^(3/2)), after
+      ! the factors scale_nu_* of the Landau operator (vnew_ab(a, b) is species a colliding with species b), and the
+      ! reference collision frequency nu_ref
+      do is = 1, nspec
+         vnew_ab(is, :) = spec(is)%vnew(:nspec)
+      end do
+      call neasyf_write(file_id, "collision_frequency", vnew_ab, dim_names=[character(len=9)::"species", "species_b"], &
+         long_name="Collision frequency of species a with species b", units="vtref/aref")
+      call neasyf_write(file_id, "nu_ref", nu_ref, &
+         long_name="Collision frequency of the reference species with itself", units="vtref/aref")
       call neasyf_write(file_id, "tprim", (spec%tprim), dim_names=["species"], long_name="Normalised temperature gradient scale length -1/rho dT/drho", units="1/aref")
       call neasyf_write(file_id, "fprim", (spec%fprim), dim_names=["species"], long_name="Normalised density gradient scale length -1/rho dn/drho", units="1/aref")
       call neasyf_write(file_id, "type_of_species", (spec%type), dim_names=["species"], long_name="Species type: 1=ion, 2=electron, 3=slowing down, 4=trace")

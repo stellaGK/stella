@@ -44,6 +44,7 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     # The options of the collisions changed in Dec 2026; go back first, since the renames below work on the names of
     # stella v1.0
     if downgrade: input_parameters = keep_old_default_collision_model(input_parameters, downgrade=True)
+    if downgrade: input_parameters = rename_collision_frequency(input_parameters, downgrade=True)
             
     #===============================================================================
     #                                   Geometry                                  
@@ -1131,8 +1132,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
         input_parameters = rename_dissipation_options(input_parameters)
 
-        # The default collision model became the Landau operator in Dec 2026
+        # The default operator became the Landau operator, and the collision frequency vnew_ref became nu_ref, in Dec 2026
         input_parameters = keep_old_default_collision_model(input_parameters)
+        input_parameters = rename_collision_frequency(input_parameters)
 
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
@@ -1346,6 +1348,13 @@ def rename_landau_options(input_parameters, downgrade=False):
     return input_parameters
 
 #--------------------------------------------------------------
+def first_species(input_parameters, species_type):
+    '''The <species_parameters_N> namelist of the first species of <species_type> ('ion' or 'electron'), or None.'''
+    names = sorted([name for name in input_parameters.keys() if name.startswith('species_parameters_')
+        and name.split('_')[-1].isdigit()], key=lambda name: int(name.split('_')[-1]))
+    species = [input_parameters[name] for name in names if str(input_parameters[name].get('type', 'ion')).lower() == species_type]
+    return species[0] if species else None
+
 def keep_old_default_collision_model(input_parameters, downgrade=False):
     '''The default collision model is the Landau operator since Dec 2026, and was the Dougherty operator before: keep
     the Dougherty operator in an input file with collisions that does not set collision_model, and with <downgrade>
@@ -1356,6 +1365,27 @@ def keep_old_default_collision_model(input_parameters, downgrade=False):
         if not downgrade:
             print("Note: collision_model = 'dougherty' is added to keep the old default collision model; the new "
                   "default is the Landau operator (collision_model = 'landau').")
+    return input_parameters
+
+def rename_collision_frequency(input_parameters, downgrade=False):
+    '''Rename vnew_ref to nu_ref in <dissipation_and_collisions_options>. With <downgrade>, go back: nu_ii or nu_ee
+    become vnew_ref, which is the collision frequency of the reference species with itself, nu_ref = nu_ss sqrt(m_s)
+    T_s^(3/2) / (n_s Z_s^4) for s the first ion species (nu_ii) or the electrons (nu_ee).'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    if downgrade:
+        if 'nu_ref' in collisions: collisions['vnew_ref'] = collisions.pop('nu_ref')
+        for option, species_type in [('nu_ii', 'ion'), ('nu_ee', 'electron')]:
+            if option not in collisions: continue
+            nu = float(collisions.pop(option))
+            if nu < 0: continue
+            s = first_species(input_parameters, species_type)
+            if s is None:
+                print(f'Warning: {option} needs a kinetic {species_type} species; it is left out of the converted input file.')
+                continue
+            collisions['vnew_ref'] = nu * float(s.get('mass', 1.0))**0.5 * float(s.get('temp', 1.0))**1.5 \
+                / (float(s.get('dens', 1.0)) * float(s.get('z', 1.0))**4)
+        return input_parameters
+    if 'vnew_ref' in collisions: collisions['nu_ref'] = collisions.pop('vnew_ref')
     return input_parameters
 
 #--------------------------------------------------------------

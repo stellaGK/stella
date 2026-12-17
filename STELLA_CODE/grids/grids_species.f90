@@ -80,7 +80,7 @@ contains
 !################################ READ NAMELIST ################################
 !###############################################################################
 
-   subroutine read_parameters_species(vnew_ref)
+   subroutine read_parameters_species(nu_ref)
    
       use mp, only: proc0, broadcast, mp_abort
       use namelist_species, only: read_namelist_species_options
@@ -92,7 +92,7 @@ contains
 
       implicit none
       
-      real, intent(in out) :: vnew_ref
+      real, intent(in out) :: nu_ref
       
       !-------------------------------------------------------------------------
       
@@ -120,10 +120,10 @@ contains
       ! Note that these will set their own <nine> and <tite> for adiabatic species
       if (proc0) then
          if (species_option_switch == species_option_inputprofs) then
-            call read_inputprof_spec(nspec, spec, vnew_ref)
+            call read_inputprof_spec(nspec, spec, nu_ref)
          end if
          if (species_option_switch == species_option_euterpe) then
-            call read_species_euterpe(nspec, spec, tite, nine, vnew_ref)
+            call read_species_euterpe(nspec, spec, tite, nine, nu_ref)
          end if
       end if
       
@@ -229,7 +229,7 @@ contains
    !****************************************************************************
    !                                INITIALISE SPECIES
    !****************************************************************************
-   subroutine init_species(ecoll_zeff, zeff, vnew_ref)
+   subroutine init_species(ecoll_zeff, zeff, nu_ref)
 
       use mp, only: broadcast, mp_abort
       use parameters_multibox, only: include_pressure_variation
@@ -240,7 +240,7 @@ contains
       ! Mote that the dissipation_and_collisions module depends on the species module 
       ! so we can not import collision parameters and have to pass it through instead
       logical, intent (in) :: ecoll_zeff
-      real, intent(in) :: zeff, vnew_ref
+      real, intent(in) :: zeff, nu_ref
 
       ! Local variables
       integer :: is, is2
@@ -252,7 +252,7 @@ contains
       initialised_init_species = .true.
       
       ! Based on <ecoll_zeff> set the collision frequencies
-      call init_collision_frequencies(zeff, vnew_ref)
+      call init_collision_frequencies(zeff, nu_ref)
 
       ! Pressure variation
       pfac = 1.0
@@ -278,16 +278,19 @@ contains
    contains
      
       !-------------------- Initialise collision frequencies -------------------
-      subroutine init_collision_frequencies(zeff, vnew_ref)
+      subroutine init_collision_frequencies(zeff, nu_ref)
       
          ! Parallelisation
          use mp, only: proc0
 
          implicit none
          
-         ! Get the reference collisions frequency
-         ! and the effective charge of the plasma
-         real, intent(in) :: zeff, vnew_ref
+         ! Get the reference collision frequency, the collision frequency of the reference species with itself in
+         ! units of v_th,ref/a, which only depends on (n_ref, T_ref, a) and not on the mass of the reference species,
+         ! and the effective charge of the plasma. The collision frequency of species is with species is2 below is
+         ! nu_ref * n_is2 Z_is^2 Z_is2^2 / (sqrt(m_is) T_is^(3/2)), see set_reference_collision_frequency() in
+         ! dissipation_and_collisions.f90, which computes nu_ref from nu_ii or nu_ee if the input file gives one of them
+         real, intent(in) :: zeff, nu_ref
          
          !-------------------------------------------------------------------------
  
@@ -306,7 +309,7 @@ contains
                
                ! Set collision frequency for self collisions, i.e., is=is; the collisions between different
                ! species are left out (for operators that only have like-species collisions, e.g. Dougherty)
-               spec(is)%vnew(is) = vnew_ref * spec(is)%dens * spec(is)%z**4 &
+               spec(is)%vnew(is) = nu_ref * spec(is)%dens * spec(is)%z**4 &
                    / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                    
                ! Add the electron-ion (and electron-impurity) collisions to the electron self-collision frequency:
@@ -331,17 +334,17 @@ contains
                
                   ! Set electron-electron collision frequency
                   if (spec(is)%type == electron_species) then
-                     spec(is)%vnew(is2) = vnew_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
+                     spec(is)%vnew(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
                          / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                          
                   ! Set ion-ion collision frequency
                   else if ((spec(is)%type == ion_species) .and. (spec(is2)%type == ion_species)) then
-                     spec(is)%vnew(is2) = vnew_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
+                     spec(is)%vnew(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
                          / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                          
                   ! Set ion-electron collision frequency
                   else if ((spec(is)%type == ion_species) .and. (spec(is2)%type == electron_species)) then
-                     spec(is)%vnew(is2) = vnew_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
+                     spec(is)%vnew(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
                          / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                   end if
                   

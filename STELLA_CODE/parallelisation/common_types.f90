@@ -93,7 +93,6 @@ module common_types
       real :: mass
       real :: dens, temp
       real :: tprim, fprim
-      real :: vnew_ref
       real :: stm, zstm, tz, smz, zt
       real :: d2ndr2, d2Tdr2
       real :: bess_fac ! 0 for argument of Bessel Functions equal to 0
