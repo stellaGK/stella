@@ -53,8 +53,13 @@ module diagnostics_fluxes_fluxtube
    
    ! Make routines available to other modules
    public :: calculate_fluxes_fluxtube
+   public :: pflux_vs_sf, qflux_vs_sf
 
    private
+
+   ! The particle and heat flux of each species split into the contributions of phi, A_par and B_par: flux_vs_sf(s, field) with
+   ! field = 1, 2, 3 for phi, apar, bpar; flux_vs_s is their sum
+   real, dimension(:, :), allocatable :: pflux_vs_sf, qflux_vs_sf
 
 contains
 
@@ -146,7 +151,7 @@ contains
 
       ! Local variables
       complex, dimension(:, :), allocatable :: velocityintegrand_vs_vpamu, temp1_vs_vpamu, temp2_vs_vpamu
-      integer :: ikxkyz, iky, ikx, iz, it, is, ia
+      integer :: ikxkyz, iky, ikx, iz, it, is, ia, ifield
       logical :: write_vs_kxkyz
       real :: prefac, bhat_factor
 
@@ -161,6 +166,8 @@ contains
       ! Make sure that the ararys we will fill are empty
       pflux_vs_s = 0.; vflux_vs_s = 0.; qflux_vs_s = 0.
       pflux_vs_kxkyzts = 0.; vflux_vs_kxkyzts = 0.; qflux_vs_kxkyzts = 0.
+      if (.not. allocated(pflux_vs_sf)) allocate (pflux_vs_sf(nspec, 3), qflux_vs_sf(nspec, 3))
+      pflux_vs_sf = 0.; qflux_vs_sf = 0.
 
       ! Define the factor in front of the defintion of the fluxes
       ! If <flux_norm> = True, we include the factor <∇̃ρ>_ψ in the flux definition, otherwise we ignore it 
@@ -204,14 +211,14 @@ contains
             ! For the particle flux we have <VELOCITY_INTEGRAND>(vpa,mu) = h(mu,vpa)*J0 
             ! Add the contribution (-sgn(psi_t)*(k̃_y/2)*Im[conj(phi)*integrate_vmu(VELOCITY_INTEGRAND)]*NORM) to the particle flux 
             call gyro_average(df_vs_vpamuikxkyzs(:, :, ikxkyz), ikxkyz, velocityintegrand_vs_vpamu)
-            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, phi(iky, ikx, iz, it), pflux_vs_s(is))
+            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, phi(iky, ikx, iz, it), pflux_vs_sf(is, 1))
             if (write_vs_kxkyz) call get_one_flux(iky, iz, prefac, velocityintegrand_vs_vpamu, & 
                   phi(iky, ikx, iz, it), pflux_vs_kxkyzts(iky, ikx, iz, it, is))
 
             ! For the heat flux we have <VELOCITY_INTEGRAND>(vpa,mu) = h(mu,vpa)*J0*v^2
             ! Add the contribution (-sgn(psi_t)*(k̃_y/2)*Im[conj(phi)*integrate_vmu(VELOCITY_INTEGRAND)]*NORM) to the heat flux 
             velocityintegrand_vs_vpamu = velocityintegrand_vs_vpamu * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa))
-            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, phi(iky, ikx, iz, it), qflux_vs_s(is))
+            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, phi(iky, ikx, iz, it), qflux_vs_sf(is, 1))
             if (write_vs_kxkyz) call get_one_flux(iky, iz, prefac, velocityintegrand_vs_vpamu, &
                   phi(iky, ikx, iz, it), qflux_vs_kxkyzts(iky, ikx, iz, it, is))
 
@@ -262,13 +269,13 @@ contains
             ! Apar contribution to particle flux
             temp1_vs_vpamu = -2.0*df_vs_vpamuikxkyzs(:, :, ikxkyz) * spec(is)%stm * spread(vpa, 2, nmu)
             call gyro_average(temp1_vs_vpamu, ikxkyz, velocityintegrand_vs_vpamu)
-            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, apar(iky, ikx, iz, it), pflux_vs_s(is))
+            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, apar(iky, ikx, iz, it), pflux_vs_sf(is, 2))
             if (write_vs_kxkyz) call get_one_flux(iky, iz, prefac, velocityintegrand_vs_vpamu, & 
                apar(iky, ikx, iz, it), pflux_vs_kxkyzts(iky, ikx, iz, it, is))
 
             ! Apar contribution to heat flux
             velocityintegrand_vs_vpamu = velocityintegrand_vs_vpamu * (spread(vpa**2, 2, nmu) + spread(vperp2(ia, iz, :), 1, nvpa))
-            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, apar(iky, ikx, iz, it), qflux_vs_s(is))
+            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, apar(iky, ikx, iz, it), qflux_vs_sf(is, 2))
             if (write_vs_kxkyz) call get_one_flux(iky, iz, prefac, velocityintegrand_vs_vpamu, & 
                apar(iky, ikx, iz, it), qflux_vs_kxkyzts(iky, ikx, iz, it, is))
 
@@ -305,12 +312,12 @@ contains
             ! Bpar contribution to particle flux
             temp1_vs_vpamu = 4.0 * df_vs_vpamuikxkyzs(:, :, ikxkyz) * spec(is)%tz * spread(mu, 1, nvpa)
             call gyro_average_j1(temp1_vs_vpamu, ikxkyz, velocityintegrand_vs_vpamu)
-            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, bpar(iky, ikx, iz, it), pflux_vs_s(is))
+            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, bpar(iky, ikx, iz, it), pflux_vs_sf(is, 3))
             call get_one_flux(iky, iz, prefac, velocityintegrand_vs_vpamu, bpar(iky, ikx, iz, it), pflux_vs_kxkyzts(iky, ikx, iz, it, is))
 
             ! Bpar contribution to heat flux
             velocityintegrand_vs_vpamu = velocityintegrand_vs_vpamu * (spread(vpa**2, 2, nmu) + spread(vperp2(ia, iz, :), 1, nvpa))
-            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, bpar(iky, ikx, iz, it), qflux_vs_s(is))
+            call get_one_flux(iky, iz, fluxnorm_vs_z(iz), velocityintegrand_vs_vpamu, bpar(iky, ikx, iz, it), qflux_vs_sf(is, 3))
             call get_one_flux(iky, iz, prefac, velocityintegrand_vs_vpamu, bpar(iky, ikx, iz, it), qflux_vs_kxkyzts(iky, ikx, iz, it, is))
 
             ! Bpar contribution to momentum flux
@@ -325,15 +332,25 @@ contains
          end do
       end if
 
+      ! The particle and heat fluxes are the sums of the contributions of phi, A_par and B_par
+      pflux_vs_s = sum(pflux_vs_sf, dim=2)
+      qflux_vs_s = sum(qflux_vs_sf, dim=2)
+
       ! Sum the values on all processors and send them to <proc0>
       call sum_reduce(pflux_vs_s, 0)
       call sum_reduce(qflux_vs_s, 0)
       call sum_reduce(vflux_vs_s, 0)
+      call sum_reduce(pflux_vs_sf, 0)
+      call sum_reduce(qflux_vs_sf, 0)
 
       ! Add the CONSTANT to the fluxes (ñ_s for pflux; ñ_s*T̃_s for qflux and ñ_s*√(m̃_s*T̃_s) for vflux) 
       pflux_vs_s = pflux_vs_s * spec%dens_psi0
       qflux_vs_s = qflux_vs_s * spec%dens_psi0 * spec%temp_psi0
       vflux_vs_s = vflux_vs_s * spec%dens_psi0 * sqrt(spec%mass * spec%temp_psi0)
+      do ifield = 1, 3
+         pflux_vs_sf(:, ifield) = pflux_vs_sf(:, ifield) * spec%dens_psi0 / real(ntubes)
+         qflux_vs_sf(:, ifield) = qflux_vs_sf(:, ifield) * spec%dens_psi0 * spec%temp_psi0 / real(ntubes)
+      end do
 
       ! Normalise to account for contributions from multiple flux tubes in a flux tube train
       pflux_vs_s = pflux_vs_s / real(ntubes)
