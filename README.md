@@ -353,6 +353,7 @@ The sections below list the contributions to $\texttt{stella}$ in more detail. I
 
 - The first version of the Python diagnostics `stellapy` has been added by J. M. García Regaña in January 2019, and the fluxes as a function of $(k_x, k_y)$ have been restored by J. M. García Regaña in February 2021.
 - Added turbulent stress diagnostics for studying zonal flow physics (Y. Zhang, August 2026).
+- Electromagnetic flux tubes write the particle and heat flux of each species split into the contributions of $\phi$, $A_\parallel$ and $B_\parallel$ to the NetCDF file (`pflux_phi_vs_s`, `pflux_apar_vs_s`, `pflux_bpar_vs_s` and `qflux_phi_vs_s`, `qflux_apar_vs_s`, `qflux_bpar_vs_s`), which add up to `pflux_vs_s` and `qflux_vs_s` (H. Thienpondt, December 2026).
 - Expanded the `gvmu` and `gvpas` diagnostics to print various diagnostics related to the distribution function, i.e. `|g|^2(t, mu, vpa, s)`; `|g|^2(t, z, vpa, s)`; `|g|^2(t, z, mu, s)`; `|g|^2(t, kx, ky, z, s)` and `|g|^2(t, z, vpa, mu, s)`, as well as their non-zonal components. Moreover, these diagnostics can be written for the perturbed distribution function $f$, the gyro-averaged distribution function $g$ and the non-adiabatic part of the distribution function $h$ (H. Thienpondt, July 2024).
 
 ### Small features

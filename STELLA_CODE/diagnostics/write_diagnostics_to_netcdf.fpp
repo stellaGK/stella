@@ -54,6 +54,8 @@
 !   - pflux(t, s)                   -->      pflux_vs_s
 !   - qflux(t, s)                   -->      qflux_vs_s
 !   - vflux(t, s)                   -->      vflux_vs_s
+!   - pflux and qflux(t, s) of phi, A_par and B_par (electromagnetic runs)
+!                                   -->      pflux_phi_vs_s, pflux_apar_vs_s, pflux_bpar_vs_s, qflux_phi_vs_s, ...
 !   - pflux(t, kx, ky, s)           -->      pflux_vs_kxkys
 !   - qflux(t, kx, ky, s)           -->      qflux_vs_kxkys
 !   - vflux(t, kx, ky, s)           -->      vflux_vs_kxkys
@@ -137,6 +139,7 @@ module write_diagnostics_to_netcdf
    public :: write_apar2_nc
    public :: write_bpar2_nc
    public :: write_fluxes_vs_time_nc
+   public :: write_flux_parts_vs_time_nc
    
    ! Write full (kx,ky,z,t) data
    public :: write_phi_nc
@@ -896,6 +899,27 @@ contains
          long_name="Heat flux(s,t)")
 #endif
    end subroutine write_fluxes_vs_time_nc
+
+   !------------------- flux(s,t) of phi, A_par and B_par ----------------------
+   subroutine write_flux_parts_vs_time_nc(nout, pflux_vs_sf, qflux_vs_sf)
+      implicit none
+      integer, intent(in) :: nout
+      real, dimension(:, :), intent(in) :: pflux_vs_sf, qflux_vs_sf
+#ifdef NETCDF
+      character(len=4), dimension(3), parameter :: fields = [character(len=4) :: "phi", "apar", "bpar"]
+      integer :: ifield
+      do ifield = 1, 3
+         call neasyf_write(ncid, "pflux_"//trim(fields(ifield))//"_vs_s", pflux_vs_sf(:, ifield), &
+            dim_names=[character(len=7)::"species", "t"], start=[1, nout], &
+            units="n_ref * v_ref * (rho_ref/a_ref)^2 (with v_ref = sqrt(2 T_ref/m_ref))", &
+            long_name="Particle flux(s,t) of "//trim(fields(ifield)))
+         call neasyf_write(ncid, "qflux_"//trim(fields(ifield))//"_vs_s", qflux_vs_sf(:, ifield), &
+            dim_names=[character(len=7)::"species", "t"], start=[1, nout], &
+            units="n_ref * T_ref * v_ref * (rho_ref/a_ref)^2", &
+            long_name="Heat flux(s,t) of "//trim(fields(ifield)))
+      end do
+#endif
+   end subroutine write_flux_parts_vs_time_nc
 
    !-------------------------- flux(ky,kx,s,t) --------------------------
    subroutine write_fluxes_kxkys_nc(nout, pflux_kxkys, vflux_kxkys, qflux_kxkys)
