@@ -246,6 +246,7 @@ $(OBJ_DIR)/collisions_dougherty.o: \
 	 $(OBJ_DIR)/calculations_tofrom_ghf.o \
 	 $(OBJ_DIR)/calculations_transforms.o \
 	 $(OBJ_DIR)/calculations_velocity_integrals.o \
+	 $(OBJ_DIR)/constants.o \
 	 $(OBJ_DIR)/field_equations_collisions.o \
 	 $(OBJ_DIR)/field_equations_fluxtube.o \
 	 $(OBJ_DIR)/geometry.o \

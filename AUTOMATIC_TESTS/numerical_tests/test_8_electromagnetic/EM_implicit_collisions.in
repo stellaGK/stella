@@ -72,6 +72,8 @@
   nperiod = 2
 /
 &velocity_grids
+  ! The Dougherty operator with kinetic electrons only conserves the density with these weights (Dec 2026)
+  conservative_wgts_vpa = .true.
   nmu = 4
   nvgrid = 8
 /

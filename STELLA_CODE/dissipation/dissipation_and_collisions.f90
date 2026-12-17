@@ -335,7 +335,8 @@ contains
    subroutine init_collisions
 
       use mp, only: proc0, mp_abort
-      use grids_species, only: nspec
+      use grids_species, only: nspec, spec, has_electron_species
+      use grids_velocity, only: conservative_wgts_vpa
       use collisions_dougherty, only: init_collisions_dougherty
       use collisions_fokkerplanck, only: init_collisions_fp
 
@@ -352,6 +353,16 @@ contains
 
       if (.not. checked_collisions) then
          checked_collisions = .true.
+
+         ! The Dougherty operator conserves the density with the uniform vpa weights that the collision step uses,
+         ! but not with the default (Simpson) weights of quasineutrality; with kinetic electrons, quasineutrality
+         ! amplifies the change of the electron density by 1/(k_perp rho_i)^2, so that collisions alone made the
+         ! potential drift (|phi|^2 by a factor 40 by t = 1.5 at k_y = 0.01, Dec 2026). Require conservative_wgts_vpa
+         if (proc0 .and. collision_model == "dougherty" .and. has_electron_species(spec) .and. &
+             .not. conservative_wgts_vpa) then
+            call mp_abort('The Dougherty operator with kinetic electrons needs conservative_wgts_vpa = .true. in '// &
+               '&velocity_grids, since it only conserves the density with these vpa integration weights. Aborting.')
+         end if
 
          ! The Dougherty operator only has collisions between particles of the same species (vnew(is) of every
          ! species), so the collision frequencies between different species are left out

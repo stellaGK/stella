@@ -8,8 +8,10 @@
 # the equivalent nu_ref, and stella prints the collision frequencies. stella
 # stops when the species are not quasineutral (unless allow_non_quasineutral =
 # .true.), when zeff in <species_options> differs from the Z_eff of the species
-# (unless allow_inconsistent_zeff = .true.), and when the factors on the ion
-# collision frequencies are changed with several ion species; quasineutral_species computes the density and its
+# (unless allow_inconsistent_zeff = .true.), when the factors on the ion
+# collision frequencies are changed with several ion species, and when the
+# Dougherty operator is used with kinetic electrons without
+# conservative_wgts_vpa; quasineutral_species computes the density and its
 # derivatives of one species, and include_electron_ion_collisions in
 # <collisions_dougherty> and zeff in <species_options> give the same simulation
 # as their old names ecoll_zeff and zeff. It warns when options are silently
@@ -37,6 +39,9 @@ import xarray as xr
 module_path = str(pathlib.Path(__file__).parent.parent.parent / 'run_local_stella_simulation.py')
 with open(module_path, 'r') as file: exec(file.read())
 
+# The Dougherty operator with kinetic electrons needs conservative_wgts_vpa = .true. (Dec 2026)
+cwv = ('&velocity_grids\n', '&velocity_grids\n  conservative_wgts_vpa = .true.\n')
+
 # Input file: collisions only, ions and electrons, Landau operator (test 4e)
 input_filename = 'collisions_fokker_planck_conservation.in'
 end_dissipation = '  nu_ref = 0.3\n/'
@@ -57,7 +62,7 @@ def collision_frequency(option):
 def hyper(options):
     return [(end_dissipation, end_dissipation.replace('/', '  hyper_dissipation = .true.\n/')),
         (namelist_landau, namelist_landau + '\n&hyper_dissipation\n' + options + '/')]
-dougherty = [("collision_model = 'landau'", "collision_model = 'dougherty'"), (namelist_landau, '')]
+dougherty = [("collision_model = 'landau'", "collision_model = 'dougherty'"), cwv, (namelist_landau, '')]
 
 # Lines added to <species_options>
 def species_options(lines):
@@ -101,6 +106,8 @@ stops = {
     'adiabatic_electrons_not_quasineutral': ([('nspec = 2', 'nspec = 1'),
         (namelist_landau, namelist_landau + '\n&adiabatic_electron_response\n  nine = 0.9\n/')] + collision_frequency('nu_ref = 0.3'),
         'the adiabatic electrons have the density dens_1/nine'),
+    'dougherty_with_kinetic_electrons_without_conservative_weights': ([("collision_model = 'landau'", "collision_model = 'dougherty'"),
+        (namelist_landau, '')], 'The Dougherty operator with kinetic electrons needs conservative_wgts_vpa = .true.'),
     'nu_ee_without_kinetic_electrons': ([('nspec = 2', 'nspec = 1')] + collision_frequency('nu_ee = 12.9'),
         'nu_ee in &dissipation_and_collisions_options needs a kinetic electron species'),
     'unknown_collision_model': ([("collision_model = 'landau'", "collision_model = 'sugama'")],
@@ -148,7 +155,7 @@ warnings = {
         'vnew_ref in &dissipation_and_collisions_options is deprecated: use nu_ref'),
     'unused_dougherty_namelist': ([(namelist_landau, namelist_landau
         + '\n&collisions_dougherty\n  momentum_conservation = .false.\n/')], 'the namelist &collisions_dougherty is ignored'),
-    'unused_landau_namelists': ([("collision_model = 'landau'", "collision_model = 'dougherty'")],
+    'unused_landau_namelists': ([("collision_model = 'landau'", "collision_model = 'dougherty'"), cwv],
         'the namelists &collisions_landau and &collisions_landau_developers are ignored'),
     'old_name_of_the_collision_model': ([("collision_model = 'landau'", "collision_model = 'fokker-planck'")],
         'collision_model = "fokker-planck" has been renamed "landau"'),
@@ -157,7 +164,7 @@ warnings = {
         'the field-particle part of the Landau operator is on by default since Nov 2026'),
     'unused_hyper_dissipation_namelist': ([(namelist_landau, namelist_landau
         + '\n&hyper_dissipation\n  d_zed = 0.1\n/')], 'the namelist &hyper_dissipation is ignored'),
-    'dougherty_with_several_species': ([("collision_model = 'landau'", "collision_model = 'dougherty'")],
+    'dougherty_with_several_species': ([("collision_model = 'landau'", "collision_model = 'dougherty'"), cwv],
         'the Dougherty operator only has collisions between particles of the same species'),
     'ecoll_zeff_with_landau': ([(end_dissipation, end_dissipation.replace('/', '  ecoll_zeff = .true.\n/'))],
         'ecoll_zeff in &dissipation_and_collisions_options is ignored'),

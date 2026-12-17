@@ -51,6 +51,7 @@ module collisions_dougherty
    integer, dimension(:, :), allocatable :: mudiff_idx
    complex, dimension(:, :, :), allocatable :: vpadiff_zf_response
    integer, dimension(:, :), allocatable :: vpadiff_zf_idx
+   real, dimension(:, :), allocatable :: energy_offset_vpa, energy_offset_mu
    complex, dimension(:, :, :), allocatable :: mudiff_zf_response
    integer, dimension(:, :), allocatable :: mudiff_zf_idx
 
@@ -126,6 +127,8 @@ contains
       ! <initialised_collisions> flag and calls init_collisions() for exactly this reason.
       initialised_dougherty = .true.
 
+      call init_energy_offsets
+
       ! Initialise implicit collision scheme
       if (collisions_implicit) then
          if (vpa_operator) then
@@ -186,6 +189,48 @@ contains
    end subroutine init_collisions_dougherty
 
    !****************************************************************************
+   !        Offsets of the energy factor of the energy conservation terms
+   !****************************************************************************
+   ! The energy conservation terms are proportional to J0 F0 (v_par^2 - 1/2 + v_perp^2 - 1). On the velocity grid,
+   ! the integrals of F0 (v_par^2 - 1/2) and F0 (v_perp^2 - 1) are not exactly zero, so these terms changed the
+   ! density. With kinetic electrons, the electron density changed by about 1e-6 per time step on the default mu
+   ! grid and 4e-4 on the equally spaced mu grid (vnew_ee = 13, dt = 0.01), which quasineutrality amplifies by
+   ! 1/(k_perp rho_i)^2, so that collisions alone were unstable (Dec 2026). Use the averages of v_par^2 and v_perp^2
+   ! over F0 on the grid instead of 1/2 and 1, so that the factor has no density for J0 = 1; the density due to J0
+   ! (finite Larmor radius) is kept. The integrals use the vpa weights of the collision operator (dvpa/sqrt(pi)),
+   ! for which the vpa operator conserves the density.
+   !****************************************************************************
+   subroutine init_energy_offsets
+
+      use constants, only: pi
+      use grids_species, only: nspec
+      use grids_z, only: nzgrid
+      use grids_velocity, only: vpa, dvpa, vperp2, maxwell_vpa, maxwell_mu, wgts_mu
+
+      implicit none
+
+      ! Local variables
+      integer :: iz, is, ia
+      real :: dens_vpa, dens_mu
+
+      !----------------------------------------------------------------------
+
+      ia = 1
+      if (.not. allocated(energy_offset_vpa)) allocate (energy_offset_vpa(-nzgrid:nzgrid, nspec))
+      if (.not. allocated(energy_offset_mu)) allocate (energy_offset_mu(-nzgrid:nzgrid, nspec))
+
+      do is = 1, nspec
+         dens_vpa = sum(maxwell_vpa(:, is)) * dvpa / sqrt(pi)
+         do iz = -nzgrid, nzgrid
+            dens_mu = sum(wgts_mu(ia, iz, :) * maxwell_mu(ia, iz, :, is))
+            energy_offset_vpa(iz, is) = sum(vpa**2 * maxwell_vpa(:, is)) * dvpa / sqrt(pi) / dens_vpa
+            energy_offset_mu(iz, is) = sum(wgts_mu(ia, iz, :) * vperp2(ia, iz, :) * maxwell_mu(ia, iz, :, is)) / dens_mu
+         end do
+      end do
+
+   end subroutine init_energy_offsets
+
+   !****************************************************************************
    !                                      Title
    !****************************************************************************
    subroutine init_vpadiff_matrix
@@ -211,7 +256,7 @@ contains
       if (.not. allocated(bb_vpa)) allocate (bb_vpa(nvpa, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
       if (.not. allocated(cc_vpa)) allocate (cc_vpa(nvpa, nspec))
 
-      ! Deal with boundary points (BC is f(vpa)=0 beyond +/- vpa_max)
+      ! Deal with boundary points (no flux through +/- vpa_max, see vpa_differential_operator)
       aa_vpa(1, :) = 0.0; cc_vpa(nvpa, :) = 0.0
       
       ! 2nd order centered differences for d/dvpa (1/2 dh/dvpa + vpa h)
@@ -228,6 +273,10 @@ contains
          is = is_idx(kxkyz_lo, ikxkyz)
          bb_vpa(:, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 1./dvpa**2)
+         bb_vpa(1, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+            * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 0.5 * (1.0 / dvpa - vpa(1)) / dvpa)
+         bb_vpa(nvpa, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+            * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 0.5 * (1.0 / dvpa + vpa(nvpa)) / dvpa)
       end do
 
    end subroutine init_vpadiff_matrix
@@ -474,7 +523,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
             do imu = 1, nmu
-               gvmu(:, imu, ikxkyz) = 2.*code_dt * spec(is)%vnew(is) * (vpa**2 + vperp2(1, iz, imu) - 1.5) &
+               gvmu(:, imu, ikxkyz) = 2.*code_dt * spec(is)%vnew(is) * (vpa**2 + vperp2(1, iz, imu) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) &
                                       * aj0v(imu, ikxkyz) * maxwell_vpa(:, is) * maxwell_mu(1, iz, imu, is)
                call tridag(1, aa_vpa(:, is), bb_vpa(:, ikxkyz), cc_vpa(:, is), gvmu(:, imu, ikxkyz))
             end do
@@ -740,7 +789,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
             do iv = 1, nvpa
-               gvmu(iv, :, ikxkyz) = 2.0 * code_dt * spec(is)%vnew(is) * (vpa(iv)**2 + vperp2(1, iz, :) - 1.5) &
+               gvmu(iv, :, ikxkyz) = 2.0 * code_dt * spec(is)%vnew(is) * (vpa(iv)**2 + vperp2(1, iz, :) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) &
                                      * aj0v(:, ikxkyz) * maxwell_vpa(iv, is) * maxwell_mu(1, iz, :, is)
                call tridag(1, aa_mu(iz, :, is), bb_mu(:, ikxkyz), cc_mu(iz, :, is), gvmu(iv, :, ikxkyz))
             end do
@@ -1351,11 +1400,15 @@ contains
 
       !----------------------------------------------------------------------
 
-      ! use h = 0 at ghost cells beyond +/- vpa_max
+      ! The operator is (flux(iv+1/2) - flux(iv-1/2)) / dvpa, with flux(iv+1/2) = 0.5 * (tfac * (h(iv+1) - h(iv)) / dvpa
+      ! + vpa(iv+1) * h(iv+1) + vpa(iv) * h(iv)), and no flux through +/- vpa_max, so that it conserves the density on
+      ! the vpa grid. Before (Dec 2026), h = 0 was used beyond +/- vpa_max, so that h, including its Maxwellian part
+      ! (Z/T) phi J0 F0, flowed out of the grid: with kinetic electrons, the electron density changed by about 7e-6 per
+      ! time step (vnew_ee = 13, dt = 0.01, vpa_max = 3), which quasineutrality amplifies by 1/(k_perp rho_i)^2.
       iv = 1
-      Dh(iv) = (0.5 * h(iv + 1) * (tfac / dvpa + vpa(iv + 1)) - tfac * h(iv) / dvpa) / dvpa
+      Dh(iv) = (0.5 * h(iv + 1) * (tfac / dvpa + vpa(iv + 1)) - 0.5 * h(iv) * (tfac / dvpa - vpa(iv))) / dvpa
       iv = nvpa
-      Dh(iv) = (-tfac * h(iv) / dvpa + 0.5 * h(iv - 1) * (tfac / dvpa - vpa(iv - 1))) / dvpa
+      Dh(iv) = (-0.5 * h(iv) * (tfac / dvpa + vpa(iv)) + 0.5 * h(iv - 1) * (tfac / dvpa - vpa(iv - 1))) / dvpa
       do iv = 2, nvpa - 1
          Dh(iv) = (0.5 * h(iv + 1) * (tfac / dvpa + vpa(iv + 1)) - tfac * h(iv) / dvpa &
             + 0.5 * h(iv - 1) * (tfac / dvpa - vpa(iv - 1))) / dvpa
@@ -1493,8 +1546,8 @@ contains
       T_fac = 0.0
       ! The gyro-average J0 multiplies the whole energy factor (v_par^2 + v_perp^2 - 3/2), as in the implicit
       ! algorithm and in conserve_energy_vmulo; before, J0 multiplied only v_par^2 (benchmark C1, Oct 2026)
-      if (vpa_operator) T_fac = spread(vpa**2, 2, nmu) - 0.5
-      if (mu_operator) T_fac = T_fac + spread(vperp2(ia, iz, :), 1, nvpa) - 1.0
+      if (vpa_operator) T_fac = spread(vpa**2, 2, nmu) - energy_offset_vpa(iz, is)
+      if (mu_operator) T_fac = T_fac + spread(vperp2(ia, iz, :), 1, nvpa) - energy_offset_mu(iz, is)
       T_fac = spread(aj0v(:, ikxkyz), 1, nvpa) * T_fac
       call integrate_vmu(T_fac * h, iz, integral)
 
@@ -1974,7 +2027,8 @@ contains
                g(:, :, ikxkyz) = g(:, :, ikxkyz) + tmp * spread(vpa * flds(iky, ikx, iz, it, is + 1), 2, nmu)
             if (energy_conservation) &
                g(:, :, ikxkyz) = g(:, :, ikxkyz) &
-                                 + tmp * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa) - 1.5) * flds(iky, ikx, iz, it, idx + is - 1)
+                                 + tmp * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa) &
+                                    - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) * flds(iky, ikx, iz, it, idx + is - 1)
          end do
       end if
 
@@ -2186,7 +2240,8 @@ contains
             if (energy_conservation) &
                g(:, :, ikxkyz) = g(:, :, ikxkyz) &
                                  + flds(iky, ikx, iz, it, idx + is - 1) * tmp * spread(aj0v(:, ikxkyz), 1, nvpa) &
-                                 * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa) - 1.5)
+                                 * (spread(vpa**2, 2, nmu) + spread(vperp2(1, iz, :), 1, nvpa) &
+                                    - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is))
          end do
       end if
 

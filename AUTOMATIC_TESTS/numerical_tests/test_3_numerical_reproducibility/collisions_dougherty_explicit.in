@@ -97,6 +97,8 @@
   boundary_option = 'linked'
 /
 &velocity_grids
+  ! The Dougherty operator with kinetic electrons only conserves the density with these weights (Dec 2026)
+  conservative_wgts_vpa = .true.
   nmu = 3
   nvgrid = 4
 /
