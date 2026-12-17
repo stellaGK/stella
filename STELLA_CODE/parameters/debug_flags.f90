@@ -52,51 +52,55 @@ module debug_flags
 
    private
 
+   ! Every flag is .false. until read_debug_flags() reads the input file: init_stella() uses stella_debug before
+   ! that, and without a value the flags were undefined there (the debug build, which sets undefined logicals to
+   ! .true., printed the first steps of init_stella)
+
    ! Debug flags
-   logical :: debug_all
-   logical :: dist_fn_debug
-   logical :: gyro_averages_debug
-   logical :: parallelisation_debug
+   logical :: debug_all = .false.
+   logical :: dist_fn_debug = .false.
+   logical :: gyro_averages_debug = .false.
+   logical :: parallelisation_debug = .false.
 
    ! Main stella file debug flag
-   logical :: stella_debug
+   logical :: stella_debug = .false.
 
    ! Fields debug flags
-   logical :: fields_all_debug
-   logical :: fields_debug
-   logical :: fields_fluxtube_debug
-   logical :: fields_electromagnetic_debug
-   logical :: fields_ffs_debug
+   logical :: fields_all_debug = .false.
+   logical :: fields_debug = .false.
+   logical :: fields_fluxtube_debug = .false.
+   logical :: fields_electromagnetic_debug = .false.
+   logical :: fields_ffs_debug = .false.
 
    ! Gyrokinetic term debug flags
-   logical :: time_advance_debug
-   logical :: implicit_solve_debug
-   logical :: parallel_streaming_debug
-   logical :: response_matrix_debug
-   logical :: mirror_terms_debug
-   logical :: neoclassical_terms_debug
-   logical :: extended_grid_debug
+   logical :: time_advance_debug = .false.
+   logical :: implicit_solve_debug = .false.
+   logical :: parallel_streaming_debug = .false.
+   logical :: response_matrix_debug = .false.
+   logical :: mirror_terms_debug = .false.
+   logical :: neoclassical_terms_debug = .false.
+   logical :: extended_grid_debug = .false.
 
    ! Diagnostics debug flags
-   logical :: diagnostics_all_debug
-   logical :: diagnostics_debug
-   logical :: diagnostics_parameters
-   logical :: diagnostics_fluxes_fluxtube_debug
-   logical :: diagnostics_omega_debug
-   logical :: fluxes_debug
+   logical :: diagnostics_all_debug = .false.
+   logical :: diagnostics_debug = .false.
+   logical :: diagnostics_parameters = .false.
+   logical :: diagnostics_fluxes_fluxtube_debug = .false.
+   logical :: diagnostics_omega_debug = .false.
+   logical :: fluxes_debug = .false.
 
    ! Geometry debug flags
-   logical :: geometry_debug
+   logical :: geometry_debug = .false.
 
    ! For full-flux-surface simulation domain
-   logical :: const_alpha_geo
+   logical :: const_alpha_geo = .false.
 
    ! Print extra information to command prompt
-   logical :: print_extra_info_to_terminal
+   logical :: print_extra_info_to_terminal = .false.
 
    ! Extra debug flags used when developing new routines
-   logical :: debug_test_gyro_average
-   logical :: calculations_debug
+   logical :: debug_test_gyro_average = .false.
+   logical :: calculations_debug = .false.
 
 contains
 
