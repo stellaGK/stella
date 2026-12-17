@@ -1845,6 +1845,21 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          end do
       end if
 
+      ! The gyration sense: J_m of a species is evaluated with its signed Larmor radius, rho_s ~ v_perp / Omega_s with
+      ! Omega_s ~ Z_s, and J_m(-x) = (-1)^m J_m(x). Every use of J_m (m /= 0) multiplies a J_m of the test species with
+      ! a J_m of the field species, so the m-th harmonic of the field-particle part between species a and b carries
+      ! sign(Z_a Z_b)^m. Without it the l = 1, m = +-1 (perpendicular momentum) terms between electrons and ions have the
+      ! wrong sign: classical transport is then not ambipolar (a k_perp^2 charge flux) and zonal potentials are damped
+      ! spuriously (found by G. Plunk).
+      ! Like-species pairs are unchanged.
+      do is = 1, nspec
+         if (spec(is)%z < 0.) then
+            do mm = 1, lmax, 2
+               jm(:, mm, :, :, :, is) = -jm(:, mm, :, :, :, is)
+            end do
+         end if
+      end do
+
    end subroutine init_bessel_fn
 
    !****************************************************************************
