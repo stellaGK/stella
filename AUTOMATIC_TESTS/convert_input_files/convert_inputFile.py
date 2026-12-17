@@ -40,6 +40,10 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
             if variable.lower()!=variable:
                 input_parameters[namelist][variable.lower()] = input_parameters[namelist][variable] 
                 del input_parameters[namelist][variable] 
+    
+    # The options of the collisions changed in Dec 2026; go back first, since the renames below work on the names of
+    # stella v1.0
+    if downgrade: input_parameters = keep_old_default_collision_model(input_parameters, downgrade=True)
             
     #===============================================================================
     #                                   Geometry                                  
@@ -1127,6 +1131,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
         input_parameters = rename_dissipation_options(input_parameters)
 
+        # The default collision model became the Landau operator in Dec 2026
+        input_parameters = keep_old_default_collision_model(input_parameters)
+
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
         if 'knobs' not in input_parameters.keys(): input_parameters['knobs'] = {}
@@ -1336,6 +1343,19 @@ def rename_landau_options(input_parameters, downgrade=False):
     if input_parameters.get('collisions_landau_developers', {}).pop('exact_field_particle_density', False):
         print('Note: exact_field_particle_density is no longer used (stella always removes the density moment of the '
               'energy-exchange terms); it is left out of the converted input file.')
+    return input_parameters
+
+#--------------------------------------------------------------
+def keep_old_default_collision_model(input_parameters, downgrade=False):
+    '''The default collision model is the Landau operator since Dec 2026, and was the Dougherty operator before: keep
+    the Dougherty operator in an input file with collisions that does not set collision_model, and with <downgrade>
+    write out the new default.'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    if collisions.get('include_collisions', False) == True and 'collision_model' not in collisions:
+        collisions['collision_model'] = 'landau' if downgrade else 'dougherty'
+        if not downgrade:
+            print("Note: collision_model = 'dougherty' is added to keep the old default collision model; the new "
+                  "default is the Landau operator (collision_model = 'landau').")
     return input_parameters
 
 #--------------------------------------------------------------

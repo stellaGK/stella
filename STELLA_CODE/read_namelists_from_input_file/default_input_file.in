@@ -436,7 +436,7 @@
   include_collisions = .false.
   collisions_implicit = .true.
   hyper_dissipation = .false.
-  collision_model = 'dougherty'
+  collision_model = 'landau'
   ecoll_zeff = .false.
   zeff = 1.0
   vnew_ref = -1.0

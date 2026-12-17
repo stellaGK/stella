@@ -8,7 +8,7 @@
 !     include_collisions = .false.
 !     collisions_implicit = .true.
 !     hyper_dissipation = .false.
-!     collision_model = 'dougherty'
+!     collision_model = 'landau'
 !     ecoll_zeff = .false.
 !     zeff = 1.0
 !     vnew_ref = -1.0
@@ -139,8 +139,8 @@ contains
          zeff = 1.0
          vnew_ref = -1.0
          
-         ! Text options: dougherty or landau
-         collision_model = 'dougherty'
+         ! Text options: landau (the linearised Landau operator, the default since Dec 2026) or dougherty
+         collision_model = 'landau'
 
       end subroutine set_default_parameters_dissipation_and_collisions_options
 
