@@ -32,9 +32,9 @@
   include_collisions = .true.
   nu_ref = 0.1
   collision_model = 'dougherty'
-  collisions_implicit = .true.
 /
 &collisions_dougherty
+  collisions_implicit = .true.
   momentum_conservation = .false.
   energy_conservation = .false.
 /

@@ -438,7 +438,6 @@
 
 &dissipation_and_collisions_options
   include_collisions = .false.
-  collisions_implicit = .true.
   hyper_dissipation = .false.
   collision_model = 'landau'
   nu_ref = -1.0
@@ -452,6 +451,7 @@
   include_vpa_operator = .true.
   include_mu_operator = .true.
   include_electron_ion_collisions = .false.
+  collisions_implicit = .true.
 /
 
 &collisions_landau
@@ -469,7 +469,7 @@
 &collisions_landau_developers
   include_mixed_derivative_terms = .true.
   exact_conservation = .false.
-  use_explicit_algorithm = .false.
+  collisions_implicit = .true.
   include_test_particle_part = .true.
   field_particle_lmax = 1
   field_particle_jmax = 1

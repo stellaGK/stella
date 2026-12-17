@@ -46,6 +46,7 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     if downgrade: input_parameters = keep_old_default_collision_model(input_parameters, downgrade=True)
     if downgrade: input_parameters = move_zeff_and_quasineutral_species(input_parameters, downgrade=True)
     if downgrade: input_parameters = rename_collision_frequency(input_parameters, downgrade=True)
+    if downgrade: input_parameters = move_collisions_implicit(input_parameters, downgrade=True)
             
     #===============================================================================
     #                                   Geometry                                  
@@ -1140,6 +1141,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         # ecoll_zeff and zeff moved to <collisions_dougherty> and <species_options> in Dec 2026
         input_parameters = move_zeff_and_quasineutral_species(input_parameters)
 
+        # collisions_implicit moved to <collisions_dougherty> and <collisions_landau_developers> in Dec 2026
+        input_parameters = move_collisions_implicit(input_parameters)
+
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
         if 'knobs' not in input_parameters.keys(): input_parameters['knobs'] = {}
@@ -1444,6 +1448,31 @@ def move_zeff_and_quasineutral_species(input_parameters, downgrade=False):
                       'stop; correct the species or zeff, or set allow_inconsistent_zeff = .true. in <species_options>.')
     elif ecoll_zeff == True:
         print('Note: ecoll_zeff is left out of the converted input file, since it only acts on the Dougherty operator.')
+    return input_parameters
+
+def move_collisions_implicit(input_parameters, downgrade=False):
+    '''Move collisions_implicit from <dissipation_and_collisions_options> to <collisions_dougherty>, or to
+    <collisions_landau_developers> for the Landau operator, where it replaces use_explicit_algorithm (the explicit
+    Landau algorithm is a developer option). With <downgrade>, go back.'''
+    collisions = input_parameters.setdefault('dissipation_and_collisions_options', {})
+    model = str(collisions.get('collision_model', '')).lower().replace('_', '-')
+    dougherty = input_parameters.get('collisions_dougherty', {})
+    developers = input_parameters.get('collisions_landau_developers', {})
+    if downgrade:
+        if 'collisions_implicit' in dougherty: collisions['collisions_implicit'] = dougherty.pop('collisions_implicit')
+        if 'collisions_implicit' in developers:
+            implicit = developers.pop('collisions_implicit')
+            collisions['collisions_implicit'] = implicit
+            if implicit == False: developers['use_explicit_algorithm'] = True
+        return input_parameters
+    implicit = collisions.pop('collisions_implicit', None)
+    if collisions.get('include_collisions', False) != True: return input_parameters
+    if model == 'dougherty' and implicit is not None:
+        input_parameters.setdefault('collisions_dougherty', {})['collisions_implicit'] = implicit
+    if model in ['landau', 'fokker-planck']:
+        if 'use_explicit_algorithm' in developers: developers['collisions_implicit'] = not developers.pop('use_explicit_algorithm')
+        elif implicit == False: developers['collisions_implicit'] = False
+        if developers: input_parameters['collisions_landau_developers'] = developers
     return input_parameters
 
 #--------------------------------------------------------------

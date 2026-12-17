@@ -67,7 +67,7 @@ contains
    !****************************************************************************
    !                               Read input file                              
    !****************************************************************************
-   subroutine read_parameters_dougherty(include_electron_ion_collisions)
+   subroutine read_parameters_dougherty(include_electron_ion_collisions, collisions_implicit)
 
       use mp, only: broadcast
       use namelist_dissipation, only: read_namelist_collisions_dougherty
@@ -79,11 +79,14 @@ contains
       ! in &dissipation_and_collisions_options
       logical, intent(in out) :: include_electron_ion_collisions
 
+      ! Whether the implicit (default) or explicit algorithm is used, kept in dissipation_and_collisions.f90
+      logical, intent(out) :: collisions_implicit
+
       !-------------------------------------------------------------------------
 
       ! Read collisions namelist from input file
       call read_namelist_collisions_dougherty(momentum_conservation, energy_conservation, vpa_operator, mu_operator, &
-         include_electron_ion_collisions)
+         include_electron_ion_collisions, collisions_implicit)
 
       ! Broadcast the parameters to all processors
       call broadcast(momentum_conservation)

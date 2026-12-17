@@ -6,8 +6,9 @@
 # names (collision_model = 'fokker-planck', vnew_ref, &collisions_fokker_planck
 # with fieldpart and cfac) converts to an input file that stella reads without
 # notes on deprecated options and that gives the same simulation as the old file,
-# and that converting back (downgrade) turns nu_ee into vnew_ref, writes out the
-# density and gradient of the quasineutral_species and the Z_eff of the species.
+# that converting back (downgrade) turns nu_ee into vnew_ref, writes out the
+# density and gradient of the quasineutral_species and the Z_eff of the species,
+# and that collisions_implicit moves to the namelist of the collision model.
 ################################################################################
 
 # Python modules
@@ -130,4 +131,35 @@ def test_whether_downgraded_collision_options_are_correct(tmp_path):
     assert abs(collisions['zeff'] - 1.3) < 1e-12, f"zeff is {collisions['zeff']}, not 1.3."
     assert collisions['ecoll_zeff'] == True, 'include_electron_ion_collisions did not become ecoll_zeff.'
     print('  -->  Converting back gives vnew_ref, the quasineutral electron density and gradient, and Z_eff.')
+    return
+
+#-------------------------------------------------------------------------------
+#        collisions_implicit moves to the namelist of the collision model      #
+#-------------------------------------------------------------------------------
+@pytest.mark.parametrize('model', ['dougherty', 'landau'])
+def test_whether_collisions_implicit_moves_to_the_collision_model(model, tmp_path):
+    '''collisions_implicit moved from <dissipation_and_collisions_options> to <collisions_dougherty>, or to
+    <collisions_landau_developers> where it replaces use_explicit_algorithm, in Dec 2026; converting back restores it.'''
+    developers = '&collisions_landau_developers\n  use_explicit_algorithm = .true.\n/\n' if model == 'landau' else ''
+    text = f"""&dissipation_and_collisions_options
+  include_collisions = .true.
+  collision_model = '{model}'
+  collisions_implicit = .false.
+  nu_ref = 0.01
+/
+{developers}"""
+    old_input = tmp_path / 'old.in'
+    with open(old_input, 'w') as file: file.write(text)
+    new = update_inputFile(old_input)
+    namelist = 'collisions_dougherty' if model == 'dougherty' else 'collisions_landau_developers'
+    assert 'collisions_implicit' not in new['dissipation_and_collisions_options'], \
+        'collisions_implicit is still in <dissipation_and_collisions_options>.'
+    assert new[namelist] == {'collisions_implicit': False}, f'<{namelist}> is {new[namelist]}.'
+
+    # Converting back puts it in the namelist of the dissipation options
+    new_input = tmp_path / 'old_updated.in'
+    old = update_inputFile(new_input, downgrade=True)
+    collisions = {**old.get('dissipation', {}), **old.get('dissipation_and_collisions_options', {})}
+    assert collisions['collisions_implicit'] == False, 'Converting back lost collisions_implicit = .false.'
+    print(f'  -->  collisions_implicit moves to <{namelist}> and back.')
     return
