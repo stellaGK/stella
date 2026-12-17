@@ -7,7 +7,7 @@
 ! the same collision frequency, a finite-Larmor-radius (classical diffusion)
 ! term, and the momentum and energy restoring terms (momentum_conservation and
 ! energy_conservation). It only has collisions between particles of the same
-! species (it uses spec(is)%vnew(is)). The vpa and mu parts can be left out with
+! species (it uses spec(is)%nu(is)). The vpa and mu parts can be left out with
 ! include_vpa_operator and include_mu_operator in <collisions_dougherty> (called
 ! vpa_operator and mu_operator before Nov 2026, and in this module).
 ! 
@@ -182,7 +182,7 @@ contains
          do is = 1, nspec
             rate_flr = 0.5 * kfac * maxval(kperp2) * (spec(is)%smz / minval(bmag))**2
             cfl_dt_collisions = min(cfl_dt_collisions, &
-               2.0 / max(maxval(spec(is)%vnew) * (rate_vpa + rate_mu + rate_flr), epsilon(0.0)))
+               2.0 / max(maxval(spec(is)%nu) * (rate_vpa + rate_mu + rate_flr), epsilon(0.0)))
          end do
       end if
       
@@ -194,7 +194,7 @@ contains
    ! The energy conservation terms are proportional to J0 F0 (v_par^2 - 1/2 + v_perp^2 - 1). On the velocity grid,
    ! the integrals of F0 (v_par^2 - 1/2) and F0 (v_perp^2 - 1) are not exactly zero, so these terms changed the
    ! density. With kinetic electrons, the electron density changed by about 1e-6 per time step on the default mu
-   ! grid and 4e-4 on the equally spaced mu grid (vnew_ee = 13, dt = 0.01), which quasineutrality amplifies by
+   ! grid and 4e-4 on the equally spaced mu grid (nu_ee = 13, dt = 0.01), which quasineutrality amplifies by
    ! 1/(k_perp rho_i)^2, so that collisions alone were unstable (Dec 2026). Use the averages of v_par^2 and v_perp^2
    ! over F0 on the grid instead of 1/2 and 1, so that the factor has no density for J0 = 1; the density due to J0
    ! (finite Larmor radius) is kept. The integrals use the vpa weights of the collision operator (dvpa/sqrt(pi)),
@@ -261,8 +261,8 @@ contains
       
       ! 2nd order centered differences for d/dvpa (1/2 dh/dvpa + vpa h)
       do is = 1, nspec
-         aa_vpa(2:, is) = -code_dt * spec(is)%vnew(is) * 0.5 * (1.0 / dvpa - vpa(:nvpa - 1)) / dvpa
-         cc_vpa(:nvpa - 1, is) = -code_dt * spec(is)%vnew(is) * 0.5 * (1.0 / dvpa + vpa(2:)) / dvpa
+         aa_vpa(2:, is) = -code_dt * spec(is)%nu(is) * 0.5 * (1.0 / dvpa - vpa(:nvpa - 1)) / dvpa
+         cc_vpa(:nvpa - 1, is) = -code_dt * spec(is)%nu(is) * 0.5 * (1.0 / dvpa + vpa(2:)) / dvpa
       end do
 
       ia = 1
@@ -271,11 +271,11 @@ contains
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
          iz = iz_idx(kxkyz_lo, ikxkyz)
          is = is_idx(kxkyz_lo, ikxkyz)
-         bb_vpa(:, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+         bb_vpa(:, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 1./dvpa**2)
-         bb_vpa(1, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+         bb_vpa(1, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 0.5 * (1.0 / dvpa - vpa(1)) / dvpa)
-         bb_vpa(nvpa, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+         bb_vpa(nvpa, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 0.5 * (1.0 / dvpa + vpa(nvpa)) / dvpa)
       end do
 
@@ -317,8 +317,8 @@ contains
       ! 2nd order centered differences for dt * nu * d/dmu (mu/B*dh/dmu + 2*mu*h)
       do is = 1, nspec
          do iz = -nzgrid, nzgrid
-            aa_mu(iz, 2:, is) = -code_dt * spec(is)%vnew(is) * mu_cell(:nmu - 1) * (1.0 / (bmag(ia, iz) * dmu) - 1.0) / wgts_mu_bare(2:)
-            cc_mu(iz, :nmu - 1, is) = -code_dt * spec(is)%vnew(is) * mu_cell(:nmu - 1) * (1.0 / (bmag(ia, iz) * dmu) + 1.0) / wgts_mu_bare(:nmu - 1)
+            aa_mu(iz, 2:, is) = -code_dt * spec(is)%nu(is) * mu_cell(:nmu - 1) * (1.0 / (bmag(ia, iz) * dmu) - 1.0) / wgts_mu_bare(2:)
+            cc_mu(iz, :nmu - 1, is) = -code_dt * spec(is)%nu(is) * mu_cell(:nmu - 1) * (1.0 / (bmag(ia, iz) * dmu) + 1.0) / wgts_mu_bare(:nmu - 1)
          end do
       end do
 
@@ -333,14 +333,14 @@ contains
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
          iz = iz_idx(kxkyz_lo, ikxkyz)
          is = is_idx(kxkyz_lo, ikxkyz)
-         bb_mu(1, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+         bb_mu(1, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
              * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
                 + dmu_cell(1) * (1.0 / (dmu(1) * bmag(ia, iz)) - 1.0) / wgts_mu_bare(1))
-         bb_mu(2:nmu - 1, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+         bb_mu(2:nmu - 1, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
                + (mu_cell(2:nmu - 1) / dmu(2:) + mu_cell(:nmu - 2) / dmu(:nmu - 2)) &
                / (wgts_mu_bare(2:nmu - 1) * bmag(ia, iz)) - dmu_cell(2:nmu - 1) / wgts_mu_bare(2:nmu - 1))
-         bb_mu(nmu, ikxkyz) = 1.0 + code_dt * spec(is)%vnew(is) &
+         bb_mu(nmu, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
                + mu_cell(nmu - 1) * (1.0 / (dmu(nmu - 1) * bmag(ia, iz)) + 1.0) / wgts_mu_bare(nmu))
       end do
@@ -475,7 +475,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
             do imu = 1, nmu
-               gvmu(:, imu, ikxkyz) = 2.*code_dt * spec(is)%vnew(is) * vpa * aj0v(imu, ikxkyz) * maxwell_vpa(:, is) * maxwell_mu(1, iz, imu, is)
+               gvmu(:, imu, ikxkyz) = 2.*code_dt * spec(is)%nu(is) * vpa * aj0v(imu, ikxkyz) * maxwell_vpa(:, is) * maxwell_mu(1, iz, imu, is)
                call tridag(1, aa_vpa(:, is), bb_vpa(:, ikxkyz), cc_vpa(:, is), gvmu(:, imu, ikxkyz))
             end do
          end do
@@ -523,7 +523,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
             do imu = 1, nmu
-               gvmu(:, imu, ikxkyz) = 2.*code_dt * spec(is)%vnew(is) * (vpa**2 + vperp2(1, iz, imu) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) &
+               gvmu(:, imu, ikxkyz) = 2.*code_dt * spec(is)%nu(is) * (vpa**2 + vperp2(1, iz, imu) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) &
                                       * aj0v(imu, ikxkyz) * maxwell_vpa(:, is) * maxwell_mu(1, iz, imu, is)
                call tridag(1, aa_vpa(:, is), bb_vpa(:, ikxkyz), cc_vpa(:, is), gvmu(:, imu, ikxkyz))
             end do
@@ -740,7 +740,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
             do iv = 1, nvpa
-               gvmu(iv, :, ikxkyz) = 2.*code_dt * spec(is)%vnew(is) * kperp2(iky, ikx, ia, iz) * vperp2(ia, iz, :) &
+               gvmu(iv, :, ikxkyz) = 2.*code_dt * spec(is)%nu(is) * kperp2(iky, ikx, ia, iz) * vperp2(ia, iz, :) &
                                      * (spec(is)%smz / bmag(ia, iz))**2 * aj1v(:, ikxkyz) * maxwell_vpa(iv, is) * maxwell_mu(ia, iz, :, is)
                call tridag(1, aa_mu(iz, :, is), bb_mu(:, ikxkyz), cc_mu(iz, :, is), gvmu(iv, :, ikxkyz))
             end do
@@ -789,7 +789,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
             do iv = 1, nvpa
-               gvmu(iv, :, ikxkyz) = 2.0 * code_dt * spec(is)%vnew(is) * (vpa(iv)**2 + vperp2(1, iz, :) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) &
+               gvmu(iv, :, ikxkyz) = 2.0 * code_dt * spec(is)%nu(is) * (vpa(iv)**2 + vperp2(1, iz, :) - energy_offset_vpa(iz, is) - energy_offset_mu(iz, is)) &
                                      * aj0v(:, ikxkyz) * maxwell_vpa(iv, is) * maxwell_mu(1, iz, :, is)
                call tridag(1, aa_mu(iz, :, is), bb_mu(:, ikxkyz), cc_mu(iz, :, is), gvmu(iv, :, ikxkyz))
             end do
@@ -1238,11 +1238,11 @@ contains
             do it = 1, ntubes
                do iz = -nzgrid, nzgrid
                   g0k = 0.5 * kfac * tmp_vmulo(:, :, iz, it, ivmu) * kperp2(:, :, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2
-                  gke_rhs(:, :, iz, it, ivmu) = gke_rhs(:, :, iz, it, ivmu) - code_dt * spec(is)%vnew(is) * g0k
+                  gke_rhs(:, :, iz, it, ivmu) = gke_rhs(:, :, iz, it, ivmu) - code_dt * spec(is)%nu(is) * g0k
 
                   g0k = g0k * (dkperp2dr(:, :, ia, iz) - 2.0 * dBdrho(iz) / bmag(ia, iz) - spec(is)%tprim)
                   call multiply_by_rho(g0k)
-                  gke_rhs(:, :, iz, it, ivmu) = gke_rhs(:, :, iz, it, ivmu) - code_dt * spec(is)%vnew(is) * g0k
+                  gke_rhs(:, :, iz, it, ivmu) = gke_rhs(:, :, iz, it, ivmu) - code_dt * spec(is)%nu(is) * g0k
                end do
             end do
          end do
@@ -1315,7 +1315,7 @@ contains
 
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             is = is_idx(vmu_lo, ivmu)
-            gke_rhs(:, :, :, :, ivmu) = gke_rhs(:, :, :, :, ivmu) + code_dt * spec(is)%vnew(is) * tmp_vmulo(:, :, :, :, ivmu)
+            gke_rhs(:, :, :, :, ivmu) = gke_rhs(:, :, :, :, ivmu) + code_dt * spec(is)%nu(is) * tmp_vmulo(:, :, :, :, ivmu)
          end do
 
          deallocate (g0k, g0x)
@@ -1367,7 +1367,7 @@ contains
 
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             is = is_idx(vmu_lo, ivmu)
-            gke_rhs(:, :, :, :, ivmu) = gke_rhs(:, :, :, :, ivmu) + code_dt * spec(is)%vnew(is) * tmp_vmulo(:, :, :, :, ivmu)
+            gke_rhs(:, :, :, :, ivmu) = gke_rhs(:, :, :, :, ivmu) + code_dt * spec(is)%nu(is) * tmp_vmulo(:, :, :, :, ivmu)
          end do
       end if
 
@@ -1404,7 +1404,7 @@ contains
       ! + vpa(iv+1) * h(iv+1) + vpa(iv) * h(iv)), and no flux through +/- vpa_max, so that it conserves the density on
       ! the vpa grid. Before (Dec 2026), h = 0 was used beyond +/- vpa_max, so that h, including its Maxwellian part
       ! (Z/T) phi J0 F0, flowed out of the grid: with kinetic electrons, the electron density changed by about 7e-6 per
-      ! time step (vnew_ee = 13, dt = 0.01, vpa_max = 3), which quasineutrality amplifies by 1/(k_perp rho_i)^2.
+      ! time step (nu_ee = 13, dt = 0.01, vpa_max = 3), which quasineutrality amplifies by 1/(k_perp rho_i)^2.
       iv = 1
       Dh(iv) = (0.5 * h(iv + 1) * (tfac / dvpa + vpa(iv + 1)) - 0.5 * h(iv) * (tfac / dvpa - vpa(iv))) / dvpa
       iv = nvpa
@@ -1670,7 +1670,7 @@ contains
                imu = imu_idx(vmu_lo, ivmu)
                iv = iv_idx(vmu_lo, ivmu)
 
-               prefac = 2.0 / (spec(is)%dens * spec(is)%temp) * code_dt * spec(is)%vnew(is) &
+               prefac = 2.0 / (spec(is)%dens * spec(is)%temp) * code_dt * spec(is)%nu(is) &
                         * maxwell_mu(ia, iz, imu, is) * maxwell_vpa(iv, is) * maxwell_fac(is)
 
                g0k = aj0x(:, :, iz, aj_index(ivmu)) * vpa(iv) * field1(:, :, iz, it) &
@@ -1786,7 +1786,7 @@ contains
                imu = imu_idx(vmu_lo, ivmu)
                iv = iv_idx(vmu_lo, ivmu)
 
-               prefac = 4.0 / (3.0 * spec(is)%dens * spec(is)%temp**2) * code_dt * spec(is)%vnew(is) &
+               prefac = 4.0 / (3.0 * spec(is)%dens * spec(is)%temp**2) * code_dt * spec(is)%nu(is) &
                         * maxwell_mu(ia, iz, imu, is) * maxwell_vpa(iv, is) * maxwell_fac(is)
 
                g0k = aj0x(:, :, iz, aj_index(ivmu)) * field(:, :, iz, it) &
@@ -2021,7 +2021,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             it = it_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
-            tmp = 2.0 * code_dt * spec(is)%vnew(is) &
+            tmp = 2.0 * code_dt * spec(is)%nu(is) &
                   * spread(maxwell_vpa(:, is), 2, nmu) * spread(aj0v(:, ikxkyz) * maxwell_mu(1, iz, :, is), 1, nvpa)
             if (momentum_conservation) &
                g(:, :, ikxkyz) = g(:, :, ikxkyz) + tmp * spread(vpa * flds(iky, ikx, iz, it, is + 1), 2, nmu)
@@ -2231,7 +2231,7 @@ contains
             iz = iz_idx(kxkyz_lo, ikxkyz)
             it = it_idx(kxkyz_lo, ikxkyz)
             is = is_idx(kxkyz_lo, ikxkyz)
-            tmp = 2.0 * code_dt * spec(is)%vnew(is) &
+            tmp = 2.0 * code_dt * spec(is)%nu(is) &
                   * spread(maxwell_vpa(:, is), 2, nmu) * spread(maxwell_mu(1, iz, :, is), 1, nvpa)
             if (momentum_conservation) &
                g(:, :, ikxkyz) = g(:, :, ikxkyz) + tmp * kperp2(iky, ikx, ia, iz) &

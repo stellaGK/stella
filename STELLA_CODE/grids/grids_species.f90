@@ -443,18 +443,18 @@ contains
             do is = 1, nspec
             
                ! Initialise nu_ss' = 0 for all s'
-               spec(is)%vnew = 0.
+               spec(is)%nu = 0.
                
                ! Set collision frequency for self collisions, i.e., is=is; the collisions between different
                ! species are left out (for operators that only have like-species collisions, e.g. Dougherty)
-               spec(is)%vnew(is) = nu_ref * spec(is)%dens * spec(is)%z**4 &
+               spec(is)%nu(is) = nu_ref * spec(is)%dens * spec(is)%z**4 &
                    / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                    
                ! Add the electron-ion (and electron-impurity) collisions to the electron self-collision frequency:
                ! nu_ee (1 + Z_eff), the usual approximation of the pitch-angle scattering of electrons off ions with
                ! effective charge Z_eff, which is then treated as part of the electron-electron operator
                if (spec(is)%type == electron_species) then
-                  spec(is)%vnew(is) = spec(is)%vnew(is) * (1.+zeff)
+                  spec(is)%nu(is) = spec(is)%nu(is) * (1.+zeff)
                end if
                
             end do
@@ -465,24 +465,24 @@ contains
             ! Iterate over the species
             do is = 1, nspec
             
-               ! Initialise nu_ss' = 0 for all s', since <vnew> has more elements than species
-               spec(is)%vnew = 0.
+               ! Initialise nu_ss' = 0 for all s', since <nu> has more elements than species
+               spec(is)%nu = 0.
                
                do is2 = 1, nspec
                
                   ! Set electron-electron collision frequency
                   if (spec(is)%type == electron_species) then
-                     spec(is)%vnew(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
+                     spec(is)%nu(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
                          / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                          
                   ! Set ion-ion collision frequency
                   else if ((spec(is)%type == ion_species) .and. (spec(is2)%type == ion_species)) then
-                     spec(is)%vnew(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
+                     spec(is)%nu(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
                          / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                          
                   ! Set ion-electron collision frequency
                   else if ((spec(is)%type == ion_species) .and. (spec(is2)%type == electron_species)) then
-                     spec(is)%vnew(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
+                     spec(is)%nu(is2) = nu_ref * spec(is2)%dens * spec(is)%z**2 * spec(is2)%z**2 &
                          / (sqrt(spec(is)%mass) * spec(is)%temp**1.5)
                   end if
                   
@@ -516,7 +516,7 @@ contains
             call broadcast(spec(is)%temp)
             call broadcast(spec(is)%tprim)
             call broadcast(spec(is)%fprim)
-            call broadcast(spec(is)%vnew)
+            call broadcast(spec(is)%nu)
             call broadcast(spec(is)%d2ndr2)
             call broadcast(spec(is)%d2Tdr2)
             call broadcast(spec(is)%dens_psi0)
@@ -582,12 +582,12 @@ contains
       filename = trim(trim(run_name)//'.species.input')
       open (1003, file=filename, status='unknown')
       write (1003, '(9a12,a9)') '#1.z', '2.mass', '3.dens', &
-         '4.temp', '5.tprim', '6.fprim', '7.vnewss', &
+         '4.temp', '5.tprim', '6.fprim', '7.nu_ss', &
          '8.dens_psi0', '9.temp_psi0', '11.type'
       do is = 1, nspec
          write (1003, '(9e12.4,i9)') spec(is)%z, spec(is)%mass, &
             spec(is)%dens, spec(is)%temp, spec(is)%tprim, &
-            spec(is)%fprim, spec(is)%vnew(is), &
+            spec(is)%fprim, spec(is)%nu(is), &
             spec(is)%dens_psi0, spec(is)%temp_psi0, &
             spec(is)%type
       end do

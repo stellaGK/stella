@@ -364,7 +364,7 @@ contains
                '&velocity_grids, since it only conserves the density with these vpa integration weights. Aborting.')
          end if
 
-         ! The Dougherty operator only has collisions between particles of the same species (vnew(is) of every
+         ! The Dougherty operator only has collisions between particles of the same species (nu(is) of every
          ! species), so the collision frequencies between different species are left out
          if (proc0 .and. collision_model == "dougherty" .and. nspec > 1 .and. .not. include_electron_ion_collisions) then
             write (*, '(A)') 'Warning: the Dougherty operator only has collisions between particles of the same '// &

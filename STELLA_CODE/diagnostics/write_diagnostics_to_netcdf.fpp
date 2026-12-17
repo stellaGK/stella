@@ -27,7 +27,7 @@
 !   - The number of mesh points, i.e., nmesh = (2*nzgrid + 1) * ntubes * nvpa * nmu * nakx * naky * nspec
 ! 
 ! The species characteristics are written to the NetCDF file:
-!   - charge, mass, dens, temp, vnew, tprim, fprim, type
+!   - charge, mass, dens, temp, nu_ss (and vnew, its name before Dec 2026), tprim, fprim, type
 ! 
 ! The following geometric quantities are written to the NetCDF file:
 !   - beta, q, shat, drhodpsi, jtwist, d2psidr2, d2qrd2,
@@ -590,14 +590,14 @@ contains
 
       ! Local variables
       integer :: is
-      real, dimension(nspec) :: vnew
-      real, dimension(nspec, nspec) :: vnew_ab
+      real, dimension(nspec) :: nu_ss
+      real, dimension(nspec, nspec) :: nu_ab
       
       !-------------------------------------------------------------------------
 
       ! TODO: FLAG - Ignoring cross-species collisions for now
       do is = 1, nspec
-         vnew(is) = spec(is)%vnew(is)
+         nu_ss(is) = spec(is)%nu(is)
       end do
 
       ! Save the characteristics of the species (charge, mass, temp, ...) to the NetCDF file.
@@ -606,15 +606,18 @@ contains
       call neasyf_write(file_id, "mass", (spec%mass), dim_names=["species"], long_name="Atomic mass", units="AMU")
       call neasyf_write(file_id, "dens", (spec%dens), dim_names=["species"], long_name="Normalised density", units="nref")
       call neasyf_write(file_id, "temp", (spec%temp), dim_names=["species"], long_name="Normalised temperature", units="Tref")
-      call neasyf_write(file_id, "vnew", vnew, dim_names=["species"], long_name="Collisionality", units="vtref/aref")
+      call neasyf_write(file_id, "nu_ss", nu_ss, dim_names=["species"], long_name="Collision frequency of each species with itself", &
+         units="vtref/aref")
+      call neasyf_write(file_id, "vnew", nu_ss, dim_names=["species"], &
+         long_name="Collision frequency of each species with itself (deprecated name, use nu_ss)", units="vtref/aref")
 
       ! The collision frequencies of every pair of species, nu_ab = nu_ref n_b Z_a^2 Z_b^2 / (sqrt(m_a) T_a^(3/2)), after
-      ! the factors scale_nu_* of the Landau operator (vnew_ab(a, b) is species a colliding with species b), the
+      ! the factors scale_nu_* of the Landau operator (nu_ab(a, b) is species a colliding with species b), the
       ! reference collision frequency nu_ref, and the effective charge of the species (-1 if it is not known)
       do is = 1, nspec
-         vnew_ab(is, :) = spec(is)%vnew(:nspec)
+         nu_ab(is, :) = spec(is)%nu(:nspec)
       end do
-      call neasyf_write(file_id, "collision_frequency", vnew_ab, dim_names=[character(len=9)::"species", "species_b"], &
+      call neasyf_write(file_id, "collision_frequency", nu_ab, dim_names=[character(len=9)::"species", "species_b"], &
          long_name="Collision frequency of species a with species b", units="vtref/aref")
       call neasyf_write(file_id, "nu_ref", nu_ref, &
          long_name="Collision frequency of the reference species with itself", units="vtref/aref")
