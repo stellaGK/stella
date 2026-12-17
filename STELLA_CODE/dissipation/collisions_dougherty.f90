@@ -66,17 +66,23 @@ contains
    !****************************************************************************
    !                               Read input file                              
    !****************************************************************************
-   subroutine read_parameters_dougherty
+   subroutine read_parameters_dougherty(include_electron_ion_collisions)
 
       use mp, only: broadcast
       use namelist_dissipation, only: read_namelist_collisions_dougherty
 
       implicit none
 
+      ! The electron-ion collisions through nu_ee (1 + Z_eff) are kept in dissipation_and_collisions.f90, since the
+      ! species module, which sets the collision frequencies, needs them; it comes in with its old name ecoll_zeff
+      ! in &dissipation_and_collisions_options
+      logical, intent(in out) :: include_electron_ion_collisions
+
       !-------------------------------------------------------------------------
 
       ! Read collisions namelist from input file
-      call read_namelist_collisions_dougherty(momentum_conservation, energy_conservation, vpa_operator, mu_operator)
+      call read_namelist_collisions_dougherty(momentum_conservation, energy_conservation, vpa_operator, mu_operator, &
+         include_electron_ion_collisions)
 
       ! Broadcast the parameters to all processors
       call broadcast(momentum_conservation)

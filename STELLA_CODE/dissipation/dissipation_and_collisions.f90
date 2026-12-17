@@ -20,9 +20,9 @@ module dissipation_and_collisions
    public :: advance_collisions_explicit, advance_collisions_implicit
    
    ! Make parameters available
-   public :: include_collisions, hyper_dissipation, ecoll_zeff
+   public :: include_collisions, hyper_dissipation, include_electron_ion_collisions
    public :: collisions_implicit, cfl_dt_collisions
-   public :: zeff, nu_ref, nu_ii, nu_ee
+   public :: zeff_deprecated, nu_ref, nu_ii, nu_ee
 
    private
 
@@ -30,14 +30,19 @@ module dissipation_and_collisions
    logical :: include_collisions
    logical :: collisions_implicit
    logical :: hyper_dissipation
-   logical :: ecoll_zeff
+   ! The Dougherty operator only has collisions between particles of the same species; with
+   ! include_electron_ion_collisions (in &collisions_dougherty) the electron-electron collision frequency becomes
+   ! nu_ee (1 + Z_eff), with the Z_eff of the species module (zeff in &species_options, checked against the species)
+   logical :: include_electron_ion_collisions
    
    ! Collision model is "dougherty" or "landau"
    character(30) :: collision_model
 
    ! Parameters
    real :: cfl_dt_collisions = huge(0.0)
-   real :: zeff
+   ! The zeff of &dissipation_and_collisions_options before Dec 2026, now in &species_options; it is passed to
+   ! read_parameters_species() when the Dougherty operator uses it, and is -1 otherwise
+   real :: zeff_deprecated
 
    ! The collision frequencies, in units of v_th,ref/a, of which the input file gives one (-1 means not given):
    !     nu_ref   the collision frequency of the reference species (dens = temp = mass = 1, |z| = 1) with itself
@@ -91,18 +96,18 @@ contains
       
       ! Read <dissipation> namelist in the input file
       call read_namelist_dissipation_and_collisions_options(include_collisions, &
-         collisions_implicit, collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee)
+         collisions_implicit, collision_model, hyper_dissipation, include_electron_ion_collisions, zeff_deprecated, &
+         nu_ref, nu_ii, nu_ee)
 
       ! Broadcast to all processors
       call broadcast(include_collisions)
       call broadcast(collisions_implicit)
       call broadcast(collision_model)
       call broadcast(hyper_dissipation)
-      call broadcast(ecoll_zeff)
+      call broadcast(include_electron_ion_collisions)
       call broadcast(nu_ref)
       call broadcast(nu_ii)
       call broadcast(nu_ee)
-      call broadcast(zeff)
       collision_frequency_in_input_file = any([nu_ref, nu_ii, nu_ee] >= 0.0)
 
       ! An unknown collision model would otherwise run without collisions. These checks stop on proc0 only, since
@@ -123,11 +128,17 @@ contains
       ! Read input parameters for the Dougherty or Landau collision model
       if (include_collisions) then
          if (collision_model == "dougherty") then
-            call read_parameters_dougherty
+            call read_parameters_dougherty(include_electron_ion_collisions)
          else if (collision_model == "landau") then
             call read_parameters_fp(collisions_implicit)
          end if
       end if
+      call broadcast(include_electron_ion_collisions)
+      ! The old zeff only matters for the electron-ion collisions of the Dougherty operator
+      if (.not. (include_collisions .and. collision_model == "dougherty" .and. include_electron_ion_collisions)) then
+         zeff_deprecated = -1.0
+      end if
+      call broadcast(zeff_deprecated)
 
       ! Implicit collisions are advanced in the implicit part of the time step, which is skipped
       ! when fully_explicit = .true. (set in read_parameters_numerical, which is called before this
@@ -198,7 +209,7 @@ contains
    subroutine set_reference_collision_frequency
 
       use mp, only: proc0, broadcast, mp_abort
-      use grids_species, only: nspec, spec, ion_species, electron_species
+      use grids_species, only: nspec, spec, ion_species, electron_species, zeff
       use grids_species, only: species_option_switch, species_option_inputprofs, species_option_euterpe
       use debug_flags, only: print_extra_info_to_terminal
 
@@ -262,6 +273,19 @@ contains
                'nu_ee (in units of v_th,ref/a) in &dissipation_and_collisions_options. Aborting.')
          end if
 
+         ! The electron-ion collisions of the Dougherty operator, nu_ee (1 + Z_eff), with the Z_eff of the species
+         ! module: zeff in &species_options, which must match sum_i n_i Z_i^2 / n_e of the kinetic species unless
+         ! allow_inconsistent_zeff = .true., or that of the species if zeff is not given
+         if (collision_model == "dougherty" .and. include_electron_ion_collisions) then
+            if (electron == 0) then
+               write (*, '(A)') 'Warning: include_electron_ion_collisions in &collisions_dougherty has no effect '// &
+                  'without kinetic electrons.'
+            else if (zeff < 0.0) then
+               call mp_abort('include_electron_ion_collisions in &collisions_dougherty needs zeff in '// &
+                  '&species_options, since there are no kinetic ion species to compute it from. Aborting.')
+            end if
+         end if
+
       end if
 
       ! Print the collisions section to the terminal here rather than when the namelist is read, since the
@@ -296,6 +320,10 @@ contains
             write (*, '(ES12.4, A, I0, A)') nu_ref * spec(is)%dens * spec(is)%z**4 &
                / (sqrt(spec(is)%mass) * spec(is)%temp**1.5), '  (species ', is, ' with itself)'
          end do
+         if (collision_model == "dougherty" .and. include_electron_ion_collisions .and. electron > 0) then
+            write (*, '(A, ES12.4, A)') '   Z_eff  = ', zeff, '  (the Dougherty operator adds the electron-ion '// &
+               'collisions as nu_ee (1 + Z_eff))'
+         end if
          write (*, *)
       end if
 
@@ -327,20 +355,11 @@ contains
 
          ! The Dougherty operator only has collisions between particles of the same species (vnew(is) of every
          ! species), so the collision frequencies between different species are left out
-         if (proc0 .and. collision_model == "dougherty" .and. nspec > 1 .and. .not. ecoll_zeff) then
+         if (proc0 .and. collision_model == "dougherty" .and. nspec > 1 .and. .not. include_electron_ion_collisions) then
             write (*, '(A)') 'Warning: the Dougherty operator only has collisions between particles of the same '// &
                'species, so the collisions between different species (e.g. between electrons and ions) are left '// &
-               'out. Set ecoll_zeff = .true. to include the electron-ion collisions in the electron collision '// &
-               'frequency, or use collision_model = "landau".'
-         end if
-
-         ! ecoll_zeff sets the collision frequencies between different species to zero and multiplies nu_ee by
-         ! (1 + zeff), the approximation for an operator that only has like-species collisions
-         if (proc0 .and. collision_model == "landau" .and. ecoll_zeff) then
-            write (*, '(A)') 'Warning: ecoll_zeff = .true. sets the collision frequencies between different species '// &
-               'to zero and multiplies the electron-electron collision frequency by (1 + zeff), so the Landau '// &
-               'operator has no collisions between different species, and include_unlike_species_collisions, '// &
-               'scale_nu_ie and scale_nu_ei have no effect. Use ecoll_zeff = .false. with the Landau operator.'
+               'out. Set include_electron_ion_collisions = .true. in &collisions_dougherty to include the '// &
+               'electron-ion collisions in the electron collision frequency, or use collision_model = "landau".'
          end if
       end if
 

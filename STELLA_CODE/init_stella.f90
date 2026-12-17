@@ -281,7 +281,7 @@ contains
       use gk_flow_shear, only: read_parameters_flow_shear
       
       ! Parse collision variables to read_parameters_species to avoid circular dependencies
-      use dissipation_and_collisions, only: nu_ref
+      use dissipation_and_collisions, only: nu_ref, zeff_deprecated
       
       ! Parse parallelisation variables to read_parameters_numerical to avoid circular dependencies
       use parallelisation_layouts, only: fields_kxkyz
@@ -312,7 +312,7 @@ contains
       if (debug) write (6, *) "stella::init_stella::read_parameters_z_grid"
       call read_parameters_z_grid
       if (debug) write (6, *) "stella::init_stella::read_species_options"
-      call read_parameters_species(nu_ref)
+      call read_parameters_species(nu_ref, zeff_deprecated)
       if (debug) write (6, *) "stella::init_stella::read_parameters_kxky_grids"
       call read_parameters_kxky_grids
       if (debug) write (6, *) "stella::init_stella::read_velocity_grids_parameters"
@@ -469,8 +469,7 @@ contains
       use grids_kxky, only: naky, nalpha
       
       ! Parse collision variables to init_species to avoid circular dependencies
-      use dissipation_and_collisions, only: ecoll_zeff
-      use dissipation_and_collisions, only: zeff
+      use dissipation_and_collisions, only: include_electron_ion_collisions
       use dissipation_and_collisions, only: nu_ref
       use dissipation_and_collisions, only: set_reference_collision_frequency
    
@@ -492,12 +491,12 @@ contains
       
       ! Read species_parameters from input file and use the info to, e.g.,
       ! determine if a modified Boltzmann response is to be used
-      ! Note that <ecoll_zeff> has already been read in read_parameters_dissipation_and_collisions()
+      ! Note that <include_electron_ion_collisions> has already been read in read_parameters_dissipation_and_collisions()
       ! The reference collision frequency <nu_ref> is computed from <nu_ii> or <nu_ee> if one of them is given
       if (debug) write (6, *) 'stella::init_stella::set_reference_collision_frequency'
       call set_reference_collision_frequency
       if (debug) write (6, *) 'stella::init_stella::init_species'
-      call init_species(ecoll_zeff, zeff, nu_ref)
+      call init_species(include_electron_ion_collisions, nu_ref)
       
       ! Setup the (kx,ky) grids and (x,y) grids, if applicable
       if (debug) write (6, *) 'stella::init_stella::init_multibox_subcalls'

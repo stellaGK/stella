@@ -5,13 +5,19 @@
 # nu_ref, nu_ii and nu_ee is given (or the species are read from profiles), when
 # one of them is negative, and when nu_ii is given with several ion species;
 # nu_ii, nu_ee and the old name vnew_ref of nu_ref give the same simulation as
-# the equivalent nu_ref, and stella prints the collision frequencies. It warns
-# when options are silently ignored: namelists of a collision model that is not
-# used, or of hyper-dissipation when it is switched off, the collisions between
-# different species with the Dougherty operator, ecoll_zeff with the Landau
-# operator, exact_conservation_algorithm without exact_conservation, and the
-# factors on the ion collision frequencies with several ion species (impurities),
-# and notes that the retired exact_field_particle_density is ignored.
+# the equivalent nu_ref, and stella prints the collision frequencies. stella
+# stops when the species are not quasineutral (unless allow_non_quasineutral =
+# .true.), when zeff in <species_options> differs from the Z_eff of the species
+# (unless allow_inconsistent_zeff = .true.), and when the factors on the ion
+# collision frequencies are changed with several ion species; quasineutral_species computes the density and its
+# derivatives of one species, and include_electron_ion_collisions in
+# <collisions_dougherty> and zeff in <species_options> give the same simulation
+# as their old names ecoll_zeff and zeff. It warns when options are silently
+# ignored: namelists of a collision model that is not used, or of
+# hyper-dissipation when it is switched off, the collisions between different
+# species with the Dougherty operator, the old ecoll_zeff with the Landau
+# operator and exact_conservation_algorithm without exact_conservation, and
+# notes that the retired exact_field_particle_density is ignored.
 # The collision model is accepted in any case and with an underscore, and its old
 # name 'fokker-planck' gives the same simulation as 'landau'. The old
 # names of the hyper-dissipation and Dougherty options (d_hyper, hyp_zed, hyp_vpa,
@@ -53,6 +59,15 @@ def hyper(options):
         (namelist_landau, namelist_landau + '\n&hyper_dissipation\n' + options + '/')]
 dougherty = [("collision_model = 'landau'", "collision_model = 'dougherty'"), (namelist_landau, '')]
 
+# Lines added to <species_options>
+def species_options(lines):
+    return [('nspec = 2', 'nspec = 2\n' + lines.rstrip('\n'))]
+
+# The Dougherty operator with the given lines in <dissipation_and_collisions_options> and <collisions_dougherty>
+def dougherty_with(dissipation_lines='', dougherty_lines=''):
+    return dougherty + [(end_dissipation, end_dissipation.replace('/', dissipation_lines + '/')
+        + ('\n&collisions_dougherty\n' + dougherty_lines + '/' if dougherty_lines else ''))]
+
 # Inputs that must stop stella: replacements in the input file, and part of the message
 stops = {
     'no_collision_frequency': ([(end_dissipation, '/')],
@@ -64,8 +79,28 @@ stops = {
         'Only one of nu_ref, nu_ii and nu_ee can be set'),
     'old_and_new_name_of_nu_ref': (collision_frequency('nu_ref = 0.3\n  vnew_ref = 0.3'),
         'Both the deprecated option vnew_ref and its new name nu_ref are set'),
+    'zeff_differs_from_the_species': (species_options('  zeff = 1.5\n'),
+        'in &species_options differs from the Z_eff of the species'),
+    'zeff_differs_from_the_species_with_an_impurity': ([(a, b.replace('nspec = 3', 'nspec = 3\n  zeff = 1.5'))
+        if a == 'nspec = 2' else (a, b) for a, b in with_impurity], 'in &species_options differs from the Z_eff of the species'),
+    'old_and_new_place_of_zeff': (dougherty_with('  ecoll_zeff = .true.\n  zeff = 1.0\n')
+        + species_options('  zeff = 1.0\n'), 'Both the deprecated option zeff in &dissipation_and_collisions_options'),
+    'old_and_new_name_of_ecoll_zeff': (dougherty_with('  ecoll_zeff = .true.\n',
+        '  include_electron_ion_collisions = .true.\n'), 'Both the deprecated option ecoll_zeff'),
     'nu_ii_with_several_ion_species': (with_impurity + collision_frequency('nu_ii = 0.3'),
         'nu_ii in &dissipation_and_collisions_options is ambiguous with several ion species'),
+    'not_quasineutral_in_the_density': ([('&species_parameters_1\n  dens = 1.0', '&species_parameters_1\n  dens = 0.9')],
+        'The species are not quasineutral'),
+    'not_quasineutral_in_the_density_gradient': ([('&species_parameters_1\n  dens = 1.0\n  fprim = 1.0',
+        '&species_parameters_1\n  dens = 1.0\n  fprim = 2.0')], 'The species are not quasineutral'),
+    'factors_on_ion_collisions_with_an_impurity': (with_impurity + [
+        (namelist_landau, namelist_landau.replace('/', '  scale_nu_ii = 0.5\n/'))],
+        'are not implemented for several ion species'),
+    'not_quasineutral_in_d2ndr2': ([('&species_parameters_1\n  dens = 1.0\n', '&species_parameters_1\n  dens = 1.0\n  d2ndr2 = 1.0\n')],
+        'The species are not quasineutral'),
+    'adiabatic_electrons_not_quasineutral': ([('nspec = 2', 'nspec = 1'),
+        (namelist_landau, namelist_landau + '\n&adiabatic_electron_response\n  nine = 0.9\n/')] + collision_frequency('nu_ref = 0.3'),
+        'the adiabatic electrons have the density dens_1/nine'),
     'nu_ee_without_kinetic_electrons': ([('nspec = 2', 'nspec = 1')] + collision_frequency('nu_ee = 12.9'),
         'nu_ee in &dissipation_and_collisions_options needs a kinetic electron species'),
     'unknown_collision_model': ([("collision_model = 'landau'", "collision_model = 'sugama'")],
@@ -83,6 +118,11 @@ same_simulations = {
     'nu_ee_instead_of_nu_ref': ([], collision_frequency(f'nu_ee = {0.3/mass_electrons**0.5!r}'),
         collision_frequency('nu_ref = 0.1')),
     'old_name_of_nu_ref': ([], collision_frequency('vnew_ref = 0.3'), collision_frequency('nu_ref = 0.1')),
+    'quasineutral_species': ([], [('  dens = 1.0\n  fprim = 1.0\n  mass = 0.0005446', '  dens = 0.5\n  fprim = 0.0\n  mass = 0.0005446')]
+        + species_options('  quasineutral_species = 2\n'), collision_frequency('nu_ref = 0.1')),
+    'old_names_of_the_dougherty_electron_ion_collisions': (
+        dougherty_with('', '  include_electron_ion_collisions = .true.\n'),
+        dougherty_with('  ecoll_zeff = .true.\n  zeff = 1.0\n'), dougherty),
     'old_names_of_the_hyper_dissipation': (
         hyper('  d_perp = 0.5\n  include_zed_hyper_dissipation = .true.\n  include_vpa_hyper_dissipation = .true.\n'),
         hyper('  d_hyper = 0.5\n  hyp_zed = .true.\n  hyp_vpa = .true.\n'), hyper('')),
@@ -102,6 +142,8 @@ same_simulations = {
 retired = 'exact_field_particle_density (density_conservation_field before Nov 2026) is no longer used and is ignored'
 warnings = {
     'collision_frequencies_are_printed': ([], 'nu_ee  = '),
+    'not_quasineutral_allowed': ([('&species_parameters_1\n  dens = 1.0', '&species_parameters_1\n  dens = 0.9'),
+        ('nspec = 2', 'nspec = 2\n  allow_non_quasineutral = .true.')], 'which allow_non_quasineutral = .true. allows'),
     'old_name_of_nu_ref': (collision_frequency('vnew_ref = 0.3'),
         'vnew_ref in &dissipation_and_collisions_options is deprecated: use nu_ref'),
     'unused_dougherty_namelist': ([(namelist_landau, namelist_landau
@@ -117,6 +159,20 @@ warnings = {
         + '\n&hyper_dissipation\n  d_zed = 0.1\n/')], 'the namelist &hyper_dissipation is ignored'),
     'dougherty_with_several_species': ([("collision_model = 'landau'", "collision_model = 'dougherty'")],
         'the Dougherty operator only has collisions between particles of the same species'),
+    'ecoll_zeff_with_landau': ([(end_dissipation, end_dissipation.replace('/', '  ecoll_zeff = .true.\n/'))],
+        'ecoll_zeff in &dissipation_and_collisions_options is ignored'),
+    'inconsistent_zeff_allowed': (species_options('  zeff = 1.5\n  allow_inconsistent_zeff = .true.\n'),
+        'which allow_inconsistent_zeff = .true. allows'),
+    'zeff_of_the_species_with_an_impurity': ([(a, b.replace('nspec = 3', 'nspec = 3\n  zeff = 1.3'))
+        if a == 'nspec = 2' else (a, b) for a, b in with_impurity], ' Z_eff =   1.3000E+00  (sum_i n_i Z_i^2 / n_e of the species)'),
+    'old_place_of_zeff': (dougherty_with('  ecoll_zeff = .true.\n  zeff = 1.0\n'),
+        'zeff in &dissipation_and_collisions_options is deprecated: use zeff in &species_options'),
+    'quasineutral_species_is_printed': ([('  dens = 1.0\n  fprim = 1.0\n  mass = 0.0005446', '  dens = 0.5\n  fprim = 0.0\n  mass = 0.0005446')]
+        + species_options('  quasineutral_species = 2\n'), 'Quasineutrality sets species 2: dens =   1.0000E+00, fprim =   1.0000E+00'),
+    'old_name_of_ecoll_zeff': (dougherty_with('  ecoll_zeff = .true.\n'),
+        'ecoll_zeff in &dissipation_and_collisions_options is deprecated: use include_electron_ion_collisions'),
+    'zeff_of_the_species_is_printed': (dougherty_with('', '  include_electron_ion_collisions = .true.\n'),
+        'Z_eff  =   1.0000E+00  (the Dougherty operator adds the electron-ion collisions'),
     'exact_conservation_algorithm_without_exact_conservation': ([(namelist_landau, namelist_landau
         + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'block_products'\n/")],
         'exact_conservation_algorithm in &collisions_landau_developers is ignored'),
@@ -125,11 +181,6 @@ warnings = {
     'exact_conservation_algorithm_in_any_case': ([(namelist_landau, namelist_landau
         + "\n&collisions_landau_developers\n  exact_conservation_algorithm = 'Block-Products'\n/")],
         'exact_conservation_algorithm in &collisions_landau_developers is ignored'),
-    'ecoll_zeff_with_landau': ([(end_dissipation, end_dissipation.replace('/', '  ecoll_zeff = .true.\n/'))],
-        'the Landau operator has no collisions between different species'),
-    'factors_on_ion_collisions_with_an_impurity': (with_impurity + [
-        (namelist_landau, namelist_landau.replace('/', '  scale_nu_ii = 0.5\n/'))],
-        'scale_nu_ii, scale_nu_ie and scale_nu_ei act on every ion species, also on impurities'),
     'retired_exact_field_particle_density': ([(namelist_landau, namelist_landau
         + '\n&collisions_landau_developers\n  exact_field_particle_density = .true.\n/')], retired),
     'retired_density_conservation_field': ([(namelist_landau,

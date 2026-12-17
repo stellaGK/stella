@@ -309,10 +309,9 @@ contains
       use diagnostics_omega, only: init_diagnostics_omega
       use diagnostics_fluxes, only: init_diagnostics_fluxes
       use diagnostics_potential, only: init_diagnostics_potential
-      use dissipation_and_collisions, only: ecoll_zeff
+      use dissipation_and_collisions, only: include_electron_ion_collisions
       use dissipation_and_collisions, only: nu_ref
       use dissipation_and_collisions, only: set_reference_collision_frequency
-      use dissipation_and_collisions, only: zeff
       use parallelisation_layouts, only: fields_kxkyz
       
       ! Netcdf output file
@@ -354,7 +353,7 @@ contains
       call init_z_grid
       call init_grids_kxky
       call set_reference_collision_frequency
-      call init_species(ecoll_zeff, zeff, nu_ref)
+      call init_species(include_electron_ion_collisions, nu_ref)
       call read_parameters_distribution_function
       call init_distribution_function(restart, istep0)
       call init_arrays_vperp_kperp

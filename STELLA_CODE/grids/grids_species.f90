@@ -38,6 +38,7 @@ module grids_species
    ! Make the following parameters public
    public :: nspec, spec
    public :: has_electron_species, has_ion_species
+   public :: zeff
    
    ! Adiabatic species
    public :: modified_adiabatic_electrons
@@ -56,6 +57,12 @@ module grids_species
    ! Flags for radial variation
    logical :: read_profile_variation
    logical :: write_profile_variation
+   logical :: allow_non_quasineutral, allow_inconsistent_zeff
+   integer :: quasineutral_species
+
+   ! The effective charge Z_eff = sum_i n_i Z_i^2 / n_e of the kinetic species, or the zeff of the input file
+   ! without kinetic ions or electrons (-1 if neither is known), see check_quasineutrality_and_zeff()
+   real :: zeff = -1.0
 
    ! Species parameters
    integer :: nspec
@@ -80,7 +87,7 @@ contains
 !################################ READ NAMELIST ################################
 !###############################################################################
 
-   subroutine read_parameters_species(nu_ref)
+   subroutine read_parameters_species(nu_ref, zeff_deprecated)
    
       use mp, only: proc0, broadcast, mp_abort
       use namelist_species, only: read_namelist_species_options
@@ -93,6 +100,10 @@ contains
       implicit none
       
       real, intent(in out) :: nu_ref
+
+      ! The zeff of &dissipation_and_collisions_options before Dec 2026, for the electron-ion collisions of the
+      ! Dougherty operator (-1 if it is not used); it is now zeff in &species_options
+      real, intent(in), optional :: zeff_deprecated
       
       !-------------------------------------------------------------------------
       
@@ -102,7 +113,8 @@ contains
 
       ! Read the "species_options" namelists in the input file
       call read_namelist_species_options(nspec, species_option_switch, &
-         read_profile_variation, write_profile_variation)
+         read_profile_variation, write_profile_variation, allow_non_quasineutral, quasineutral_species, zeff, &
+         allow_inconsistent_zeff)
    
       ! Broadcast the species options to all processors
       call broadcast_species_options
@@ -125,9 +137,135 @@ contains
          if (species_option_switch == species_option_euterpe) then
             call read_species_euterpe(nspec, spec, tite, nine, nu_ref)
          end if
+         if (present(zeff_deprecated)) then
+            if (zeff_deprecated /= -1.0) then
+               if (zeff /= -1.0) call mp_abort('Both the deprecated option zeff in &dissipation_and_collisions_options '// &
+                  'and its new place zeff in &species_options are set: set only zeff in &species_options. Aborting.')
+               write (*, '(A)') 'Note: zeff in &dissipation_and_collisions_options is deprecated: use zeff in '// &
+                  '&species_options instead.'
+               zeff = zeff_deprecated
+            end if
+         end if
+         call check_quasineutrality_and_zeff
       end if
+      call broadcast(zeff)
       
    contains
+
+      !------------------- Check quasineutrality and Z_eff ---------------------
+      ! The background must be quasineutral, sum_s Z_s n_s = 0, and so must its radial derivatives,
+      ! sum_s Z_s n_s fprim_s = 0 (with fprim_s = -a dln(n_s)/dr) and sum_s Z_s n_s d2ndr2_s = 0 (with
+      ! d2ndr2_s = (1/n_s) d^2 n_s/drho^2, used with radial variation); otherwise the equilibrium has a net charge or
+      ! charge gradient that the gyrokinetic equations assume to be zero. With quasineutral_species = N, the density
+      ! and its derivatives of species N follow from these conditions,
+      !     n_N = -sum_(s /= N) Z_s n_s / Z_N,   fprim_N = -sum_(s /= N) Z_s n_s fprim_s / (Z_N n_N),
+      !     d2ndr2_N = -sum_(s /= N) Z_s n_s d2ndr2_s / (Z_N n_N),
+      ! and otherwise stella stops when they are not met (relative tolerance 1e-6, which allows densities rounded to
+      ! about seven digits), unless allow_non_quasineutral = .true. With adiabatic electrons, whose density is
+      ! n_e = n_1/nine (nine in &adiabatic_electron_response, with species 1 an ion species, as in the field
+      ! equations), only the density is checked, since the adiabatic electrons have no gradient in the input file;
+      ! with adiabatic ions nothing is checked. The effective charge Z_eff = sum_i n_i Z_i^2 / n_e then follows from the
+      ! species; a zeff given in the input file must match it (a check of e.g. the impurity density), unless
+      ! allow_inconsistent_zeff = .true.
+      subroutine check_quasineutrality_and_zeff
+
+         use mp, only: mp_abort
+
+         implicit none
+
+         integer :: is, iqn, electron
+         real :: charge, charge_gradient, charge_curvature, scale_charge, scale_gradient, scale_curvature
+         real :: dens_electrons, zeff_species
+         logical :: adiabatic_electrons_only
+         character(len=300) :: message
+
+         ! With kinetic ions and adiabatic electrons, the electron density is n_1/nine; without kinetic ions, only a
+         ! zeff of the input file is known
+         adiabatic_electrons_only = has_ion_species(spec) .and. .not. has_electron_species(spec)
+         if (.not. has_ion_species(spec)) then
+            if (quasineutral_species > 0) call mp_abort('quasineutral_species in &species_options needs kinetic ions '// &
+               'and electrons, since an adiabatic species has no density in the input file. Aborting.')
+            if (zeff >= 0.0) write (*, '(A, ES12.4, A)') ' Z_eff = ', zeff, '  (from zeff in &species_options)'
+            return
+         end if
+         if (adiabatic_electrons_only .and. quasineutral_species > 0) call mp_abort('quasineutral_species in '// &
+            '&species_options needs kinetic ions and electrons; with adiabatic electrons, set nine in '// &
+            '&adiabatic_electron_response instead. Aborting.')
+
+         ! The density and its derivatives of <quasineutral_species> from quasineutrality
+         iqn = quasineutral_species
+         if (iqn > 0) then
+            spec(iqn)%dens = -sum(spec(:nspec)%z * spec(:nspec)%dens, mask=[(is /= iqn, is = 1, nspec)]) / spec(iqn)%z
+            spec(iqn)%dens_psi0 = spec(iqn)%dens
+            if (spec(iqn)%dens <= 0.0) call mp_abort('quasineutral_species in &species_options gives a negative '// &
+               'density: check the charges and densities of the other species. Aborting.')
+            spec(iqn)%fprim = -sum(spec(:nspec)%z * spec(:nspec)%dens * spec(:nspec)%fprim, &
+               mask=[(is /= iqn, is = 1, nspec)]) / (spec(iqn)%z * spec(iqn)%dens)
+            spec(iqn)%d2ndr2 = -sum(spec(:nspec)%z * spec(:nspec)%dens * spec(:nspec)%d2ndr2, &
+               mask=[(is /= iqn, is = 1, nspec)]) / (spec(iqn)%z * spec(iqn)%dens)
+            write (*, '(A, I0, A, ES12.4, A, ES12.4, A, ES12.4, A)') ' Quasineutrality sets species ', iqn, ': dens = ', &
+               spec(iqn)%dens, ', fprim = ', spec(iqn)%fprim, ', d2ndr2 = ', spec(iqn)%d2ndr2, &
+               '  (quasineutral_species in &species_options)'
+         end if
+
+         ! The electron density: that of the kinetic electrons, or n_1/nine for adiabatic electrons
+         if (adiabatic_electrons_only) then
+            dens_electrons = spec(1)%dens / nine
+         else
+            electron = 0
+            do is = nspec, 1, -1
+               if (spec(is)%type == electron_species) electron = is
+            end do
+            dens_electrons = spec(electron)%dens
+         end if
+
+         ! Quasineutrality of the densities and of their derivatives
+         scale_charge = sum(abs(spec(:nspec)%z * spec(:nspec)%dens))
+         if (adiabatic_electrons_only) then
+            charge = sum(spec(:nspec)%z * spec(:nspec)%dens) - dens_electrons
+            if (abs(charge) > 1.e-6 * scale_charge) then
+               write (message, '(A, ES12.4, A, ES12.4, A, ES12.4, A)') 'The species are not quasineutral: the '// &
+                  'adiabatic electrons have the density dens_1/nine =', dens_electrons, ', but sum_s z_s dens_s of '// &
+                  'the kinetic ions is', dens_electrons + charge, ' (nine =', spec(1)%dens / (dens_electrons + charge), &
+                  ' would make them quasineutral)'
+               if (.not. allow_non_quasineutral) call mp_abort(trim(message)//'. Correct nine in '// &
+                  '&adiabatic_electron_response or the ion densities, or set allow_non_quasineutral = .true. in '// &
+                  '&species_options. Aborting.')
+               write (*, '(A)') 'Warning: '//trim(message)//', which allow_non_quasineutral = .true. allows.'
+            end if
+         else
+            charge = sum(spec(:nspec)%z * spec(:nspec)%dens)
+            charge_gradient = sum(spec(:nspec)%z * spec(:nspec)%dens * spec(:nspec)%fprim)
+            charge_curvature = sum(spec(:nspec)%z * spec(:nspec)%dens * spec(:nspec)%d2ndr2)
+            scale_gradient = max(sum(abs(spec(:nspec)%z * spec(:nspec)%dens * spec(:nspec)%fprim)), scale_charge)
+            scale_curvature = max(sum(abs(spec(:nspec)%z * spec(:nspec)%dens * spec(:nspec)%d2ndr2)), scale_charge)
+            if (abs(charge) > 1.e-6 * scale_charge .or. abs(charge_gradient) > 1.e-6 * scale_gradient &
+                .or. abs(charge_curvature) > 1.e-6 * scale_curvature) then
+               write (message, '(A, ES12.4, A, ES12.4, A, ES12.4, A)') 'The species are not quasineutral: sum_s z_s '// &
+                  'dens_s =', charge, ', sum_s z_s dens_s fprim_s =', charge_gradient, ' and sum_s z_s dens_s d2ndr2_s =', &
+                  charge_curvature, ' (all must be zero)'
+               if (.not. allow_non_quasineutral) call mp_abort(trim(message)//'. Correct dens, fprim or d2ndr2 of the '// &
+                  'species, set quasineutral_species, or set allow_non_quasineutral = .true. in &species_options. Aborting.')
+               write (*, '(A)') 'Warning: '//trim(message)//', which allow_non_quasineutral = .true. allows.'
+            end if
+         end if
+
+         ! The effective charge of the species, Z_eff = sum_i n_i Z_i^2 / n_e, and the check of a given zeff
+         zeff_species = sum(spec(:nspec)%dens * spec(:nspec)%z**2, mask=spec(:nspec)%type == ion_species) &
+            / dens_electrons
+         if (zeff >= 0.0 .and. abs(zeff - zeff_species) > 1.e-6 * zeff_species) then
+            write (message, '(A, ES12.4, A, ES12.4)') 'zeff = ', zeff, ' in &species_options differs from the Z_eff '// &
+               'of the species, sum_i n_i Z_i^2 / n_e =', zeff_species
+            if (.not. allow_inconsistent_zeff) call mp_abort(trim(message)//': correct the densities or charges of '// &
+               'the species or zeff, leave zeff out, or set allow_inconsistent_zeff = .true. Aborting.')
+            write (*, '(A)') 'Warning: '//trim(message)//', which allow_inconsistent_zeff = .true. allows; zeff is used.'
+         else
+            zeff = zeff_species
+         end if
+         write (*, '(A, ES12.4, A)') ' Z_eff = ', zeff, '  (sum_i n_i Z_i^2 / n_e of the species)'
+         write (*, *)
+
+      end subroutine check_quasineutrality_and_zeff
    
       !-------------------------- Broadcast parameters--------------------------
       subroutine broadcast_species_options
@@ -229,7 +367,7 @@ contains
    !****************************************************************************
    !                                INITIALISE SPECIES
    !****************************************************************************
-   subroutine init_species(ecoll_zeff, zeff, nu_ref)
+   subroutine init_species(include_electron_ion_collisions, nu_ref)
 
       use mp, only: broadcast, mp_abort
       use parameters_multibox, only: include_pressure_variation
@@ -239,8 +377,8 @@ contains
 
       ! Mote that the dissipation_and_collisions module depends on the species module 
       ! so we can not import collision parameters and have to pass it through instead
-      logical, intent (in) :: ecoll_zeff
-      real, intent(in) :: zeff, nu_ref
+      logical, intent (in) :: include_electron_ion_collisions
+      real, intent(in) :: nu_ref
 
       ! Local variables
       integer :: is, is2
@@ -251,7 +389,7 @@ contains
       if (initialised_init_species) return
       initialised_init_species = .true.
       
-      ! Based on <ecoll_zeff> set the collision frequencies
+      ! Based on <include_electron_ion_collisions> set the collision frequencies
       call init_collision_frequencies(zeff, nu_ref)
 
       ! Pressure variation
@@ -297,9 +435,9 @@ contains
          ! Calculate collision frequencies only on the first processor
          if (.not. proc0) return
 
-         ! If <ecoll_zeff> = True, we only consider intra-species collisions, so
+         ! If <include_electron_ion_collisions> = True (Dougherty operator), we only consider intra-species collisions, so
          ! account for e-i and e-impurity collisions using zeff.
-         if (ecoll_zeff) then
+         if (include_electron_ion_collisions) then
          
             ! Iterate over the species
             do is = 1, nspec
@@ -321,7 +459,7 @@ contains
                
             end do
             
-         ! If <ecoll_zeff> = False, we consider full intra- and inter-species collision frequencies
+         ! If <include_electron_ion_collisions> = False, we consider full intra- and inter-species collision frequencies
          else
          
             ! Iterate over the species

@@ -126,7 +126,8 @@ contains
    !                              SPECIES OPTIONS                              !
    !****************************************************************************
    subroutine read_namelist_species_options(nspec, species_option_switch, &
-      read_profile_variation, write_profile_variation)
+      read_profile_variation, write_profile_variation, allow_non_quasineutral, quasineutral_species, zeff, &
+      allow_inconsistent_zeff)
 
       use mp, only: proc0, mp_abort
       use parameters_physics, only: initialised_parameters_physics
@@ -137,6 +138,20 @@ contains
       integer, intent (out) :: nspec
       logical, intent (out) :: read_profile_variation, write_profile_variation
       integer, intent (out) :: species_option_switch
+
+      ! With only kinetic species, stella stops when they are not quasineutral, sum_s Z_s n_s /= 0 or
+      ! sum_s Z_s n_s fprim_s /= 0, unless allow_non_quasineutral = .true. (check_quasineutrality in grids_species.f90)
+      logical, intent (out) :: allow_non_quasineutral
+
+      ! With quasineutral_species = N > 0, stella computes the density and density gradient (dens and fprim) of
+      ! species N from quasineutrality, sum_s Z_s n_s = 0 and sum_s Z_s n_s fprim_s = 0, instead of reading them
+      integer, intent (out) :: quasineutral_species
+
+      ! The effective charge Z_eff = sum_i n_i Z_i^2 / n_e is computed from the kinetic species; a zeff given in the
+      ! input file is a check of the species (e.g. of the impurity density), and stella stops when they differ,
+      ! unless allow_inconsistent_zeff = .true.; without kinetic ions or electrons, zeff is taken as given
+      real, intent (out) :: zeff
+      logical, intent (out) :: allow_inconsistent_zeff
       
       ! Local variable to set <species_option_switch>
       character(20) :: species_option
@@ -167,6 +182,10 @@ contains
          species_option = 'stella'
          read_profile_variation = .false.
          write_profile_variation = .false.
+         allow_non_quasineutral = .false.
+         quasineutral_species = 0
+         zeff = -1.0
+         allow_inconsistent_zeff = .false.
 
       end subroutine set_default_species_options
 
@@ -188,7 +207,8 @@ contains
 
          ! Variables in the <species_options> namelist
          namelist /species_options/ nspec, read_profile_variation, &
-            write_profile_variation, species_option
+            write_profile_variation, species_option, allow_non_quasineutral, quasineutral_species, zeff, &
+            allow_inconsistent_zeff
             
          !----------------------------------------------------------------------
 
@@ -214,6 +234,10 @@ contains
 
          ! Make sure we have at least one kinetic species
          if (nspec < 1) call mp_abort('Invalid nspec in species_options. Aborting.')
+         if (quasineutral_species < 0 .or. quasineutral_species > nspec) call mp_abort('quasineutral_species in '// &
+            '&species_options must be 0 (off) or the number of a species (1 to nspec). Aborting.')
+         if (zeff < 0.0 .and. zeff /= -1.0) call mp_abort('zeff in &species_options must be positive, or -1 to '// &
+            'compute it from the species. Aborting.')
          
          ! Will need to readjust the species parameters in the left/right boxes
          if (runtype_option_switch == runtype_multibox .and. (job /= 1) .and. radial_variation) then
@@ -236,6 +260,10 @@ contains
          write (unit, '(A, A, A)') '  species_option = "', trim(species_option), '"'
          write (unit, '(A, L1)') '  read_profile_variation = ', read_profile_variation
          write (unit, '(A, L1)') '  write_profile_variation = ', write_profile_variation
+         write (unit, '(A, L1)') '  allow_non_quasineutral = ', allow_non_quasineutral
+         write (unit, '(A, I0)') '  quasineutral_species = ', quasineutral_species
+         write (unit, '(A, ES12.4)') '  zeff = ', zeff
+         write (unit, '(A, L1)') '  allow_inconsistent_zeff = ', allow_inconsistent_zeff
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 

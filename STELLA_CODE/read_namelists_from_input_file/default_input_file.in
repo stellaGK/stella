@@ -437,8 +437,6 @@
   collisions_implicit = .true.
   hyper_dissipation = .false.
   collision_model = 'landau'
-  ecoll_zeff = .false.
-  zeff = 1.0
   nu_ref = -1.0
   nu_ii = -1.0
   nu_ee = -1.0
@@ -449,6 +447,9 @@
   energy_conservation = .true.
   include_vpa_operator = .true.
   include_mu_operator = .true.
+  include_electron_ion_collisions = .false.
+  zeff = -1.0
+  allow_inconsistent_zeff = .false.
 /
 
 &collisions_landau

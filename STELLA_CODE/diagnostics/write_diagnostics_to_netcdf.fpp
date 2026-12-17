@@ -580,7 +580,7 @@ contains
    subroutine nc_species(file_id)
 
       ! Grids
-      use grids_species, only: spec, nspec
+      use grids_species, only: spec, nspec, zeff
       use dissipation_and_collisions, only: nu_ref
 
       implicit none
@@ -609,8 +609,8 @@ contains
       call neasyf_write(file_id, "vnew", vnew, dim_names=["species"], long_name="Collisionality", units="vtref/aref")
 
       ! The collision frequencies of every pair of species, nu_ab = nu_ref n_b Z_a^2 Z_b^2 / (sqrt(m_a) T_a^(3/2)), after
-      ! the factors scale_nu_* of the Landau operator (vnew_ab(a, b) is species a colliding with species b), and the
-      ! reference collision frequency nu_ref
+      ! the factors scale_nu_* of the Landau operator (vnew_ab(a, b) is species a colliding with species b), the
+      ! reference collision frequency nu_ref, and the effective charge of the species (-1 if it is not known)
       do is = 1, nspec
          vnew_ab(is, :) = spec(is)%vnew(:nspec)
       end do
@@ -618,6 +618,7 @@ contains
          long_name="Collision frequency of species a with species b", units="vtref/aref")
       call neasyf_write(file_id, "nu_ref", nu_ref, &
          long_name="Collision frequency of the reference species with itself", units="vtref/aref")
+      call neasyf_write(file_id, "zeff", zeff, long_name="Effective charge sum_i n_i Z_i^2 / n_e")
       call neasyf_write(file_id, "tprim", (spec%tprim), dim_names=["species"], long_name="Normalised temperature gradient scale length -1/rho dT/drho", units="1/aref")
       call neasyf_write(file_id, "fprim", (spec%fprim), dim_names=["species"], long_name="Normalised density gradient scale length -1/rho dn/drho", units="1/aref")
       call neasyf_write(file_id, "type_of_species", (spec%type), dim_names=["species"], long_name="Species type: 1=ion, 2=electron, 3=slowing down, 4=trace")

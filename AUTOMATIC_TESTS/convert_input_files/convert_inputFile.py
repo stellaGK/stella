@@ -44,6 +44,7 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
     # The options of the collisions changed in Dec 2026; go back first, since the renames below work on the names of
     # stella v1.0
     if downgrade: input_parameters = keep_old_default_collision_model(input_parameters, downgrade=True)
+    if downgrade: input_parameters = move_zeff_and_quasineutral_species(input_parameters, downgrade=True)
     if downgrade: input_parameters = rename_collision_frequency(input_parameters, downgrade=True)
             
     #===============================================================================
@@ -1136,6 +1137,9 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         input_parameters = keep_old_default_collision_model(input_parameters)
         input_parameters = rename_collision_frequency(input_parameters)
 
+        # ecoll_zeff and zeff moved to <collisions_dougherty> and <species_options> in Dec 2026
+        input_parameters = move_zeff_and_quasineutral_species(input_parameters)
+
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
         if 'knobs' not in input_parameters.keys(): input_parameters['knobs'] = {}
@@ -1355,6 +1359,26 @@ def first_species(input_parameters, species_type):
     species = [input_parameters[name] for name in names if str(input_parameters[name].get('type', 'ion')).lower() == species_type]
     return species[0] if species else None
 
+def zeff_of_species(input_parameters):
+    '''Z_eff = sum_i n_i Z_i^2 / n_e of the ion species, as stella computes it, or None without electrons.'''
+    electrons = first_species(input_parameters, 'electron')
+    if electrons is None: return None
+    ions = [input_parameters[name] for name in input_parameters.keys() if name.startswith('species_parameters_')
+        and str(input_parameters[name].get('type', 'ion')).lower() == 'ion']
+    return sum(float(s.get('dens', 1.0)) * float(s.get('z', 1.0))**2 for s in ions) / float(electrons.get('dens', 1.0))
+
+def set_quasineutral_species(input_parameters, quasineutral_species):
+    '''Write out dens and fprim of species <quasineutral_species> (if > 0) from quasineutrality, sum_s Z_s n_s = 0
+    and sum_s Z_s n_s fprim_s = 0, as stella computes them, for stella versions without quasineutral_species.'''
+    if quasineutral_species <= 0: return
+    nspec = int(input_parameters.get('species_options', {}).get('nspec', 2))
+    species = [input_parameters.setdefault(f'species_parameters_{i}', {}) for i in range(1, nspec + 1)]
+    others = [s for i, s in enumerate(species) if i + 1 != quasineutral_species]
+    s = species[quasineutral_species - 1]
+    z = float(s.get('z', 1.0))
+    s['dens'] = -sum(float(o.get('z', 1.0)) * float(o.get('dens', 1.0)) for o in others) / z
+    s['fprim'] = -sum(float(o.get('z', 1.0)) * float(o.get('dens', 1.0)) * float(o.get('fprim', 0.0)) for o in others) / (z * s['dens'])
+
 def keep_old_default_collision_model(input_parameters, downgrade=False):
     '''The default collision model is the Landau operator since Dec 2026, and was the Dougherty operator before: keep
     the Dougherty operator in an input file with collisions that does not set collision_model, and with <downgrade>
@@ -1386,6 +1410,40 @@ def rename_collision_frequency(input_parameters, downgrade=False):
                 / (float(s.get('dens', 1.0)) * float(s.get('z', 1.0))**4)
         return input_parameters
     if 'vnew_ref' in collisions: collisions['nu_ref'] = collisions.pop('vnew_ref')
+    return input_parameters
+
+def move_zeff_and_quasineutral_species(input_parameters, downgrade=False):
+    '''Move ecoll_zeff from <dissipation_and_collisions_options> to <collisions_dougherty> as
+    include_electron_ion_collisions (only the Dougherty operator uses it), and zeff to <species_options>. With
+    <downgrade>, go back: zeff is written out (the Z_eff of the species if it was not set, since the old default was
+    1), and so are the density and gradient of the quasineutral_species, which older stella versions do not have.'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    if downgrade:
+        species_options = input_parameters.get('species_options', {})
+        set_quasineutral_species(input_parameters, int(species_options.pop('quasineutral_species', 0)))
+        for option in ['allow_non_quasineutral', 'allow_inconsistent_zeff']: species_options.pop(option, None)
+        zeff = float(species_options.pop('zeff', -1.0))
+        dougherty = input_parameters.get('collisions_dougherty', {})
+        if dougherty.pop('include_electron_ion_collisions', False) == True:
+            collisions['ecoll_zeff'] = True
+            if zeff < 0: zeff = zeff_of_species(input_parameters) or 1.0
+            collisions['zeff'] = zeff
+        return input_parameters
+    # ecoll_zeff and zeff only act on the Dougherty operator; zeff without ecoll_zeff had no effect. Without zeff,
+    # stella now computes Z_eff from the species (the old default was 1, the same for a plasma of one ion species)
+    ecoll_zeff, zeff = collisions.pop('ecoll_zeff', False), collisions.pop('zeff', None)
+    model = str(collisions.get('collision_model', '')).lower()
+    if ecoll_zeff == True and model == 'dougherty':
+        dougherty = input_parameters.setdefault('collisions_dougherty', {})
+        dougherty['include_electron_ion_collisions'] = True
+        if zeff is not None:
+            input_parameters.setdefault('species_options', {})['zeff'] = zeff
+            zeff_species = zeff_of_species(input_parameters)
+            if zeff_species is not None and abs(float(zeff) - zeff_species) > 1e-6 * zeff_species:
+                print(f'Warning: zeff = {zeff} differs from the Z_eff of the species ({zeff_species}), so stella will '
+                      'stop; correct the species or zeff, or set allow_inconsistent_zeff = .true. in <species_options>.')
+    elif ecoll_zeff == True:
+        print('Note: ecoll_zeff is left out of the converted input file, since it only acts on the Dougherty operator.')
     return input_parameters
 
 #--------------------------------------------------------------
