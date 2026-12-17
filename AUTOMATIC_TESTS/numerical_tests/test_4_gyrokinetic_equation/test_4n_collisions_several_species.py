@@ -84,9 +84,11 @@ def test_whether_the_order_of_the_species_does_not_matter(tmp_path, stella_versi
         'electrons_carbon_ions': [electrons, carbon, main_ions]}
     phi = {name: potential(run(input_collisions, order, tmp_path / name, stella_version, gyrokinetic_terms=True))
         for name, order in orders.items()}
+    # The order of the species changes the order of the sums over the species, which gives round-off differences of
+    # about 1e-10 (Dec 2026), hence the tolerance
     for name in list(orders)[1:]:
         difference = relative_difference(phi['ions_electrons_carbon'], phi[name])
-        assert difference < 1e-10, f'The order {name} gives another potential (relative difference {difference:.1e}).'
+        assert difference < 1e-8, f'The order {name} gives another potential (relative difference {difference:.1e}).'
     print('  -->  Every order of ions, electrons and carbon gives the same simulation.')
     return
 
