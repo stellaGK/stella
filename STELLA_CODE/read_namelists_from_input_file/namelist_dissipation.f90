@@ -8,16 +8,17 @@
 !     include_collisions = .false.
 !     collisions_implicit = .true.
 !     hyper_dissipation = .false.
-!     collision_model = 'dougherty'
-!     ecoll_zeff = .false.
-!     zeff = 1.0
-!     vnew_ref = -1.0
+!     collision_model = 'landau'
+!     nu_ref = -1.0
+!     nu_ii = -1.0
+!     nu_ee = -1.0
 !   
 !   collisions_dougherty
 !     momentum_conservation = .true.
 !     energy_conservation = .true.
 !     include_vpa_operator = .true.
 !     include_mu_operator = .true.
+!     include_electron_ion_collisions = .false.
 !   
 !   collisions_landau
 !     field_part_model = 'hirshman-sigmar' (with collisions_implicit, otherwise 'none')
@@ -104,9 +105,13 @@ contains
    !                                DISSIPATION                                !
    !****************************************************************************
    subroutine read_namelist_dissipation_and_collisions_options(include_collisions, &
-      collisions_implicit, collision_model, hyper_dissipation, ecoll_zeff, zeff, vnew_ref)
+      collisions_implicit, collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee)
 
-      use mp, only: proc0
+      ! ecoll_zeff and zeff are the options before Dec 2026 that became include_electron_ion_collisions in
+      ! &collisions_dougherty (read_namelist_collisions_dougherty() combines the old and new names) and zeff in
+      ! &species_options (read_parameters_species() combines them)
+
+      use mp, only: proc0, mp_abort
       
       implicit none
 
@@ -114,7 +119,13 @@ contains
       logical, intent(out) :: include_collisions, collisions_implicit, hyper_dissipation
       character(30), intent(out) :: collision_model
       logical, intent (out) :: ecoll_zeff
-      real, intent(out) :: zeff, vnew_ref
+      real, intent(out) :: zeff, nu_ref, nu_ii, nu_ee
+
+      ! The name of nu_ref before Dec 2026
+      real :: vnew_ref
+
+      ! Whether <collision_model> is given in the input file (the default changed from dougherty to landau in Dec 2026)
+      logical :: collision_model_given
          
       !-------------------------------------------------------------------------
 
@@ -136,11 +147,19 @@ contains
          collisions_implicit = .true.
          hyper_dissipation = .false.
          ecoll_zeff = .false.
-         zeff = 1.0
+         zeff = -1.0
+
+         ! The collision frequency is given by one of nu_ref, nu_ii or nu_ee (in units of v_th,ref/a, see
+         ! set_reference_collision_frequency in dissipation_and_collisions.f90); -1 means that it is not given.
+         ! There is no default collision frequency: with include_collisions = .true., stella stops unless exactly
+         ! one of them is given, or the species are read from profiles, which give nu_ref
+         nu_ref = -1.0
+         nu_ii = -1.0
+         nu_ee = -1.0
          vnew_ref = -1.0
          
-         ! Text options: dougherty or landau
-         collision_model = 'dougherty'
+         ! Text options: landau (the linearised Landau operator, the default since Dec 2026) or dougherty
+         collision_model = 'landau'
 
       end subroutine set_default_parameters_dissipation_and_collisions_options
 
@@ -151,9 +170,14 @@ contains
          implicit none
 
          namelist /dissipation_and_collisions_options/ include_collisions, collisions_implicit, &
-            collision_model, hyper_dissipation, ecoll_zeff, zeff, vnew_ref
+            collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee, vnew_ref
          in_file = input_unit_exist('dissipation_and_collisions_options', dexist)
+
+         ! Read <collision_model> into a blank string, so that we know whether it was given
+         collision_model = ''
          if (dexist) read (unit=in_file, nml=dissipation_and_collisions_options)
+         collision_model_given = (collision_model /= '')
+         if (.not. collision_model_given) collision_model = 'landau'
 
       end subroutine read_input_file_dissipation_and_collisions_options
 
@@ -169,6 +193,29 @@ contains
 
          if (.not. include_collisions) collisions_implicit = .false.
 
+         ! nu_ref was called vnew_ref before Dec 2026
+         if (vnew_ref /= -1.0) then
+            if (nu_ref /= -1.0) call mp_abort('Both the deprecated option vnew_ref and its new name nu_ref are set '// &
+               'in &dissipation_and_collisions_options: set only nu_ref. Aborting.')
+            if (include_collisions) write (*, '(A)') 'Note: vnew_ref in &dissipation_and_collisions_options is '// &
+               'deprecated: use nu_ref in &dissipation_and_collisions_options instead.'
+            nu_ref = vnew_ref
+         end if
+
+         ! With collisions, at most one of nu_ref, nu_ii and nu_ee may be given (the others follow from it), and a
+         ! given collision frequency must not be negative (-1 means not given). That one of them is given is checked
+         ! in set_reference_collision_frequency, after the species are read, since profiles can also give nu_ref
+         if (include_collisions) then
+            if (count([nu_ref, nu_ii, nu_ee] /= -1.0) > 1) then
+               call mp_abort('Only one of nu_ref, nu_ii and nu_ee can be set in &dissipation_and_collisions_options, '// &
+                  'since each of them sets all collision frequencies. Aborting.')
+            end if
+            if (any([nu_ref, nu_ii, nu_ee] < 0.0 .and. [nu_ref, nu_ii, nu_ee] /= -1.0)) then
+               call mp_abort('The collision frequency nu_ref, nu_ii or nu_ee in &dissipation_and_collisions_options '// &
+                  'must not be negative. Aborting.')
+            end if
+         end if
+
          ! Accept the collision model in any case and with an underscore, e.g. 'Landau' or 'Fokker_Planck'
          call normalise_text_option(collision_model)
 
@@ -179,6 +226,25 @@ contains
                '"landau" (the linearised Landau operator): use collision_model = "landau" instead.'
             collision_model = 'landau'
             old_collision_model_name = .true.
+         end if
+
+         ! The default collision model was the Dougherty operator before Dec 2026: tell the user, since input files
+         ! written for older versions without <collision_model> now use the Landau operator
+         if (include_collisions .and. .not. collision_model_given) then
+            write (*, '(A)') 'Note: collision_model is not set in &dissipation_and_collisions_options, so the Landau '// &
+               'operator is used, which is the default since Dec 2026 (the Dougherty operator was the default before): '// &
+               'set collision_model = "dougherty" to use the Dougherty operator.'
+         end if
+
+         ! ecoll_zeff and zeff only act on the Dougherty operator, and are now read from &collisions_dougherty; with the
+         ! Landau operator, which has the collisions between electrons and ions, they are ignored (zeff on its own,
+         ! e.g. the old default zeff = 1.0 in input files written with the defaults, had no effect anyway)
+         if (include_collisions .and. collision_model /= 'dougherty') then
+            if (ecoll_zeff) write (*, '(A)') 'Warning: ecoll_zeff in &dissipation_and_collisions_options is ignored, '// &
+               'since it is only used by the Dougherty operator (now as include_electron_ion_collisions in '// &
+               '&collisions_dougherty); the Landau operator has the collisions between electrons and ions.'
+            ecoll_zeff = .false.
+            zeff = -1.0
          end if
 
          ! The namelists of a collision model are only read when that model is used, and <hyper_dissipation> only
@@ -224,9 +290,9 @@ contains
          write (unit, '(A, L1)') '  include_collisions = ', include_collisions
          write (unit, '(A, A, A)') '  collision_model = "', trim(collision_model),'"'
          write (unit, '(A, L1)') '  collisions_implicit = ', collisions_implicit
-         write (unit, '(A, L1)') '  ecoll_zeff = ', ecoll_zeff
-         write (unit, '(A, ES12.4)') '  zeff = ', zeff
-         write (unit, '(A, ES12.4)') '  vnew_ref = ', vnew_ref
+         write (unit, '(A, ES12.4)') '  nu_ref = ', nu_ref
+         write (unit, '(A, ES12.4)') '  nu_ii = ', nu_ii
+         write (unit, '(A, ES12.4)') '  nu_ee = ', nu_ee
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 
@@ -238,14 +304,18 @@ contains
    !                           COLLISIONS: DOUGHERTY                           !
    !****************************************************************************
    subroutine read_namelist_collisions_dougherty(momentum_conservation, &
-      energy_conservation, vpa_operator, mu_operator)
+      energy_conservation, vpa_operator, mu_operator, include_electron_ion_collisions)
 
-      use mp, only: proc0
+      use mp, only: proc0, mp_abort
       
       implicit none
 
       ! Variables that are read from the input file
       logical, intent(out) :: momentum_conservation, energy_conservation, vpa_operator, mu_operator
+
+      ! include_electron_ion_collisions comes in with the value of its old name ecoll_zeff in
+      ! &dissipation_and_collisions_options (.false. if it is not set)
+      logical, intent(in out) :: include_electron_ion_collisions
          
       !-------------------------------------------------------------------------
 
@@ -278,14 +348,37 @@ contains
          implicit none
 
          logical :: include_vpa_operator, include_mu_operator
+         logical :: ecoll_zeff, include_electron_ion_collisions_new
 
+         ! The Dougherty operator only has collisions between particles of the same species. With
+         ! include_electron_ion_collisions = .true., the collisions of the electrons with the ions are added to the
+         ! electron-electron collisions, as nu_ee (1 + Z_eff), the approximation of the pitch-angle scattering of
+         ! electrons off ions of effective charge Z_eff = sum_i n_i Z_i^2 / n_e; the electrons still feel no friction
+         ! with the ions, since the operator conserves their momentum. Z_eff is that of the species, or zeff in
+         ! &species_options without kinetic ions (check_quasineutrality_and_zeff() in grids_species.f90)
          namelist /collisions_dougherty/ momentum_conservation, energy_conservation, include_vpa_operator, &
-            include_mu_operator, vpa_operator, mu_operator
+            include_mu_operator, vpa_operator, mu_operator, include_electron_ion_collisions
 
          include_vpa_operator = .true.
          include_mu_operator = .true.
+
+         ! The old name ecoll_zeff in &dissipation_and_collisions_options (before Dec 2026)
+         ecoll_zeff = include_electron_ion_collisions
+         include_electron_ion_collisions = .false.
+
          in_file = input_unit_exist('collisions_dougherty', dexist)
          if (dexist) read (unit=in_file, nml=collisions_dougherty)
+
+         ! Combine the old and the new names
+         include_electron_ion_collisions_new = include_electron_ion_collisions
+         if (ecoll_zeff) then
+            if (include_electron_ion_collisions_new) call mp_abort('Both the deprecated option ecoll_zeff in '// &
+               '&dissipation_and_collisions_options and its new name include_electron_ion_collisions in '// &
+               '&collisions_dougherty are set: set only include_electron_ion_collisions. Aborting.')
+            write (*, '(A)') 'Note: ecoll_zeff in &dissipation_and_collisions_options is deprecated: use '// &
+               'include_electron_ion_collisions in &collisions_dougherty instead.'
+            include_electron_ion_collisions = .true.
+         end if
          call combine_renamed_logical('vpa_operator', vpa_operator, 'include_vpa_operator', include_vpa_operator, &
             'collisions_dougherty')
          call combine_renamed_logical('mu_operator', mu_operator, 'include_mu_operator', include_mu_operator, &
@@ -307,6 +400,7 @@ contains
          write (unit, '(A, L1)') '  energy_conservation = ', energy_conservation
          write (unit, '(A, L1)') '  include_vpa_operator = ', vpa_operator
          write (unit, '(A, L1)') '  include_mu_operator = ', mu_operator
+         write (unit, '(A, L1)') '  include_electron_ion_collisions = ', include_electron_ion_collisions
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
          

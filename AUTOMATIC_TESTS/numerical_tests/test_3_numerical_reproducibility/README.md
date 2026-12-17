@@ -41,7 +41,7 @@ Every quantity must satisfy `max|local - expected| <= rtol * max|expected| + ato
 `rtol = 1e-8` (see `reproducibility_settings.py`). For reference, changing the number of
 processors or the layouts changes the results by less than 1e-10, and the results are
 bit-for-bit identical when a simulation is repeated. Perturbing a single input parameter
-(delt, vnew_ref, tprim or kappa) by a relative amount of 1e-6 makes these tests fail.
+(delt, nu_ref, tprim or kappa) by a relative amount of 1e-6 makes these tests fail.
 
 
 Known bugs

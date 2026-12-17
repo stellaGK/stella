@@ -172,7 +172,7 @@ contains
 !########################### INITIALISE VELOCITY GRIDS #########################
 !###############################################################################
 
-   subroutine init_velocity_grids(vnew_ref)
+   subroutine init_velocity_grids(nu_ref)
 
       use grids_species, only: read_parameters_species
       use parameters_numerical, only: read_parameters_numerical
@@ -181,7 +181,7 @@ contains
       implicit none
       
       ! Parse in the collisions variables to avoid circular dependencies
-      real, intent(in out) :: vnew_ref
+      real, intent(in out) :: nu_ref
       
       !-------------------------------------------------------------------------
 
@@ -191,7 +191,7 @@ contains
       
       ! Make sure the dependencies of the velocity grids are initialised
       call read_parameters_numerical(fields_kxkyz)
-      call read_parameters_species(vnew_ref)
+      call read_parameters_species(nu_ref)
 
       ! Set up the vpa and mu grid points and integration weights
       call init_vpa_grid

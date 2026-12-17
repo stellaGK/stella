@@ -306,7 +306,7 @@ contains
       integer :: is, is2
       integer, parameter :: ion_species = 1
       integer, parameter :: electron_species = 2
-      real :: vnew_max
+      real :: nu_max
 
       !-------------------------------------------------------------------------
 
@@ -314,7 +314,7 @@ contains
       ! matrices built in init_fp_diffmatrix() and init_fp_conserve() carry code_dt, so they
       ! are rebuilt on every call.
       ! Everything else is independent of the time step and is set up only on the first call.
-      ! In particular, the knobs below rescale spec%vnew in place and must not be applied twice.
+      ! In particular, the knobs below rescale spec%nu in place and must not be applied twice.
       if (.not. initialised_fokker_planck) then
 
          ! The field-particle part is only implemented in the implicit algorithm: the explicit algorithm
@@ -325,7 +325,7 @@ contains
                //'is only implemented in the implicit algorithm. Aborting.')
          end if
 
-         ! The explicit algorithm only has like-species collisions (it uses vnew(is) of the species itself), so stop
+         ! The explicit algorithm only has like-species collisions (it uses nu(is) of the species itself), so stop
          ! instead of silently dropping the collisions between different species
          if (.not. collisions_implicit .and. include_unlike_species_collisions .and. nspec > 1) then
             call abort_on_proc0('The explicit algorithm of the Landau operator only has collisions between particles of the same ' &
@@ -432,7 +432,7 @@ contains
             do is = 1, nspec
                do is2 = 1, nspec
                   if (is /= is2) then
-                     spec(is)%vnew(is2) = 0.
+                     spec(is)%nu(is2) = 0.
                   end if
                end do
             end do
@@ -443,32 +443,34 @@ contains
             do is = 1, nspec
                do is2 = 1, nspec
                   if (is == is2) then
-                     spec(is)%vnew(is2) = 0.
+                     spec(is)%nu(is2) = 0.
                   end if
                end do
             end do
          end if
 
-         ! The species are only of type ion or electron, so with several ion species (e.g. an impurity) the factors
-         ! on the ion collision frequencies act on all of them: scale_nu_ii on the collisions between any two ion
-         ! species, scale_nu_ie and scale_nu_ei on those of every ion species with the electrons
+         ! The species are only of type ion or electron, so with several ion species (main ions and impurities, or
+         ! deuterium and tritium) the factors on the ion collision frequencies would act on all of them alike:
+         ! scale_nu_ii on the collisions between any two ion species, scale_nu_ie and scale_nu_ei on those of every
+         ! ion species with the electrons. Separate factors per pair of species are not implemented, so stop
          if (proc0 .and. count(spec(:nspec)%type == ion_species) > 1 .and. &
              any([scale_nu_ii, scale_nu_ie, scale_nu_ei] /= 1.)) then
-            write (*, '(A)') 'Warning: scale_nu_ii, scale_nu_ie and scale_nu_ei act on every ion species, also on '// &
-               'impurities: stella has no separate factors for the collisions of impurities.'
+            call mp_abort('scale_nu_ii, scale_nu_ie and scale_nu_ei in &collisions_landau are not implemented for '// &
+               'several ion species (e.g. impurities, or deuterium and tritium), since they would act on every ion '// &
+               'species alike. Aborting.')
          end if
 
          ! control inter-species collisions
          do is = 1, nspec
             do is2 = 1, nspec
                if ((spec(is)%type == ion_species) .and. (spec(is2)%type == ion_species)) then
-                  spec(is)%vnew(is2) = spec(is)%vnew(is2) * scale_nu_ii
+                  spec(is)%nu(is2) = spec(is)%nu(is2) * scale_nu_ii
                else if ((spec(is)%type == ion_species) .and. (spec(is2)%type == electron_species)) then
-                  spec(is)%vnew(is2) = spec(is)%vnew(is2) * scale_nu_ie
+                  spec(is)%nu(is2) = spec(is)%nu(is2) * scale_nu_ie
                else if ((spec(is)%type == electron_species) .and. (spec(is2)%type == electron_species)) then
-                  spec(is)%vnew(is2) = spec(is)%vnew(is2) * scale_nu_ee
+                  spec(is)%nu(is2) = spec(is)%nu(is2) * scale_nu_ee
                else if ((spec(is)%type == electron_species) .and. (spec(is2)%type == ion_species)) then
-                  spec(is)%vnew(is2) = spec(is)%vnew(is2) * scale_nu_ei
+                  spec(is)%nu(is2) = spec(is)%nu(is2) * scale_nu_ei
                end if
                ! AVB: to do - add impurity collision control
             end do
@@ -479,7 +481,7 @@ contains
          if (exact_conservation) then
             do is = 1, nspec
                do is2 = 1, nspec
-                  if ((spec(is)%vnew(is2) == 0.) .neqv. (spec(is2)%vnew(is) == 0.)) then
+                  if ((spec(is)%nu(is2) == 0.) .neqv. (spec(is2)%nu(is) == 0.)) then
                      call abort_on_proc0('exact_conservation needs the collisions between two species in both ' &
                         //'directions: set scale_nu_ie and scale_nu_ei both to zero or both to a nonzero value. Aborting.')
                   end if
@@ -509,13 +511,13 @@ contains
          if (.not. initialised_fokker_planck) call init_deltaj_vmu
          call init_fp_conserve
       else
-         vnew_max = 0.0
+         nu_max = 0.0
          do is = 1, nspec
-            vnew_max = max(vnew_max, maxval(spec(is)%vnew))
+            nu_max = max(nu_max, maxval(spec(is)%nu))
          end do
          ! With every collision frequency zero (e.g. without like-species collisions) there is no limit
-         if (vnew_max > 0.0) then
-            cfl_dt_collisions = min(2.0 * dvpa**2 / vnew_max, minval(bmag) / (vnew_max * maxval(mu(2:) / dmu(:nmu - 1)**2)))
+         if (nu_max > 0.0) then
+            cfl_dt_collisions = min(2.0 * dvpa**2 / nu_max, minval(bmag) / (nu_max * maxval(mu(2:) / dmu(:nmu - 1)**2)))
          else
             cfl_dt_collisions = huge(0.0)
          end if
@@ -569,8 +571,8 @@ contains
                   do imu = 1, nmu
                      x = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mu(imu))
                      Gf = (erf(x / sqrt(massr)) - x / sqrt(massr) * (2 / sqrt(pi)) * exp(-x**2 / massr)) / (2 * x**2 / massr)
-                     nuD(iv, imu, iz, is, isb) = scale_pitch_angle_scattering * spec(is)%vnew(isb) * (erf(x / sqrt(massr)) - Gf) / x**3
-                     nupa(iv, imu, iz, is, isb) = spec(is)%vnew(isb) * 2 * Gf / x**3
+                     nuD(iv, imu, iz, is, isb) = scale_pitch_angle_scattering * spec(is)%nu(isb) * (erf(x / sqrt(massr)) - Gf) / x**3
+                     nupa(iv, imu, iz, is, isb) = spec(is)%nu(isb) * 2 * Gf / x**3
                      velvpamu(iv, imu, iz) = x
                      mw(iv, imu, iz, is) = maxwell_vpa(iv, is) * maxwell_mu(1, iz, imu, is)
                   end do
@@ -584,7 +586,7 @@ contains
                   do iv = 1, nvpa
                      do imu = 1, nmu
                         x = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mu(imu))
-                        nuD(iv, imu, iz, is, isb) = scale_pitch_angle_scattering * spec(is)%vnew(isb) * 1./x**3
+                        nuD(iv, imu, iz, is, isb) = scale_pitch_angle_scattering * spec(is)%nu(isb) * 1./x**3
                      end do
                   end do
                end do
@@ -723,13 +725,13 @@ contains
                      vpap = 0.5 * (vpa(iv) + vpa(iv + 1))
                      mwpv = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
                      xpv = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
-                     nupapv = spec(is)%vnew(isb) * 2 * (erf(xpv / sqrt(massr)) &
+                     nupapv = spec(is)%nu(isb) * 2 * (erf(xpv / sqrt(massr)) &
                                           - xpv / sqrt(massr) * (2 / sqrt(pi)) * exp(-(xpv / sqrt(massr))**2)) / (2 * (xpv / sqrt(massr))**2) / xpv**3
 
                      if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                        nuDpv = spec(is)%vnew(isb) / xpv**3
+                        nuDpv = spec(is)%nu(isb) / xpv**3
                      else
-                        nuDpv = spec(is)%vnew(isb) * (erf(xpv / sqrt(massr)) - (erf(xpv / sqrt(massr)) &
+                        nuDpv = spec(is)%nu(isb) * (erf(xpv / sqrt(massr)) - (erf(xpv / sqrt(massr)) &
                                        - (xpv / sqrt(massr)) * (2 / sqrt(pi)) * exp(-(xpv / sqrt(massr))**2)) / (2 * (xpv / sqrt(massr))**2)) / xpv**3
                      end if
 
@@ -759,12 +761,12 @@ contains
                            mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDp = spec(is)%vnew(isb) / xp**3
+                              nuDp = spec(is)%nu(isb) / xp**3
                            else
-                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%nu(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
-      nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
+      nupap = spec(is)%nu(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
@@ -833,12 +835,12 @@ contains
                            mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDm = spec(is)%vnew(isb) / xm**3
+                              nuDm = spec(is)%nu(isb) / xm**3
                            else
-                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%nu(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
-      nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
+      nupam = spec(is)%nu(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            if (conservative_test_particle_density) then
@@ -918,16 +920,16 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDp = spec(is)%vnew(isb) / xp**3
-                              nuDm = spec(is)%vnew(isb) / xm**3
+                              nuDp = spec(is)%nu(isb) / xp**3
+                              nuDm = spec(is)%nu(isb) / xm**3
                            else
-                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%nu(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
-                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%nu(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
-      nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
+      nupap = spec(is)%nu(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
+      nupam = spec(is)%nu(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
@@ -969,11 +971,11 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
                      mwmv = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
                      xmv = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-                   nupamv = spec(is)%vnew(isb)*2*(erf(xmv/sqrt(massr))-xmv/sqrt(massr)*(2/sqrt(pi))*exp(-xmv**2/massr)) / (2*xmv**2/massr)/xmv**3
+                   nupamv = spec(is)%nu(isb)*2*(erf(xmv/sqrt(massr))-xmv/sqrt(massr)*(2/sqrt(pi))*exp(-xmv**2/massr)) / (2*xmv**2/massr)/xmv**3
                      if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                        nuDmv = spec(is)%vnew(isb) / xmv**3
+                        nuDmv = spec(is)%nu(isb) / xmv**3
                      else
-                        nuDmv = spec(is)%vnew(isb) * (erf(xmv / sqrt(massr)) &
+                        nuDmv = spec(is)%nu(isb) * (erf(xmv / sqrt(massr)) &
                                - (erf(xmv / sqrt(massr)) - xmv / sqrt(massr) * (2 / sqrt(pi)) * exp(-xmv**2 / massr)) / (2 * xmv**2 / massr)) / xmv**3
                      end if
                      if (imu == 1) then
@@ -1005,12 +1007,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDp = spec(is)%vnew(isb) / xp**3
+                              nuDp = spec(is)%nu(isb) / xp**3
                            else
-                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%nu(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
-      nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
+      nupap = spec(is)%nu(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
 
@@ -1085,12 +1087,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDm = spec(is)%vnew(isb) / xm**3
+                              nuDm = spec(is)%nu(isb) / xm**3
                            else
-                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%nu(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
-      nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
+      nupam = spec(is)%nu(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
      gam_mu  = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            if (conservative_test_particle_density) then
@@ -1170,14 +1172,14 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDp = spec(is)%vnew(isb) / xp**3
-                              nuDm = spec(is)%vnew(isb) / xm**3
+                              nuDp = spec(is)%nu(isb) / xp**3
+                              nuDm = spec(is)%nu(isb) / xm**3
                            else
-                                     nuDp = spec(is)%vnew(isb)*(erf(xp/sqrt(massr))-(erf(xp/sqrt(massr))-xp/sqrt(massr)*(2/sqrt(pi))*exp(-xp**2/massr)) / (2*xp**2/massr)) / xp**3
-                                     nuDm = spec(is)%vnew(isb)*(erf(xm/sqrt(massr))-(erf(xm/sqrt(massr))-xm/sqrt(massr)*(2/sqrt(pi))*exp(-xm**2/massr)) / (2*xm**2/massr)) / xm**3
+                                     nuDp = spec(is)%nu(isb)*(erf(xp/sqrt(massr))-(erf(xp/sqrt(massr))-xp/sqrt(massr)*(2/sqrt(pi))*exp(-xp**2/massr)) / (2*xp**2/massr)) / xp**3
+                                     nuDm = spec(is)%nu(isb)*(erf(xm/sqrt(massr))-(erf(xm/sqrt(massr))-xm/sqrt(massr)*(2/sqrt(pi))*exp(-xm**2/massr)) / (2*xm**2/massr)) / xm**3
                            end if
-      nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
+      nupap = spec(is)%nu(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
+      nupam = spec(is)%nu(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
@@ -1222,15 +1224,15 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                      mwpv = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
                      xpv = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
                      xmv = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-                   nupamv = spec(is)%vnew(isb)*2*(erf(xmv/sqrt(massr))-xmv/sqrt(massr)*(2/sqrt(pi))*exp(-xmv**2/massr)) / (2*xmv**2/massr)/xmv**3
-                   nupapv = spec(is)%vnew(isb)*2*(erf(xpv/sqrt(massr))-xpv/sqrt(massr)*(2/sqrt(pi))*exp(-xpv**2/massr)) / (2*xpv**2/massr)/xpv**3
+                   nupamv = spec(is)%nu(isb)*2*(erf(xmv/sqrt(massr))-xmv/sqrt(massr)*(2/sqrt(pi))*exp(-xmv**2/massr)) / (2*xmv**2/massr)/xmv**3
+                   nupapv = spec(is)%nu(isb)*2*(erf(xpv/sqrt(massr))-xpv/sqrt(massr)*(2/sqrt(pi))*exp(-xpv**2/massr)) / (2*xpv**2/massr)/xpv**3
                      if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                        nuDmv = spec(is)%vnew(isb) / xmv**3
-                        nuDpv = spec(is)%vnew(isb) / xpv**3
+                        nuDmv = spec(is)%nu(isb) / xmv**3
+                        nuDpv = spec(is)%nu(isb) / xpv**3
                      else
-                        nuDmv = spec(is)%vnew(isb) * (erf(xmv / sqrt(massr)) &
+                        nuDmv = spec(is)%nu(isb) * (erf(xmv / sqrt(massr)) &
                                - (erf(xmv / sqrt(massr)) - xmv / sqrt(massr) * (2 / sqrt(pi)) * exp(-xmv**2 / massr)) / (2 * xmv**2 / massr)) / xmv**3
-                        nuDpv = spec(is)%vnew(isb) * (erf(xpv / sqrt(massr)) &
+                        nuDpv = spec(is)%nu(isb) * (erf(xpv / sqrt(massr)) &
                                - (erf(xpv / sqrt(massr)) - xpv / sqrt(massr) * (2 / sqrt(pi)) * exp(-xpv**2 / massr)) / (2 * xpv**2 / massr)) / xpv**3
                      end if
 
@@ -1275,12 +1277,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDp = spec(is)%vnew(isb) / xp**3
+                              nuDp = spec(is)%nu(isb) / xp**3
                            else
-                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%nu(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
                            end if
-      nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
+      nupap = spec(is)%nu(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
                    bb_blcs(iv, imu, imu, ikxkyzt, is, isb) = bb_blcs(iv, imu, imu, ikxkyzt, is, isb) - code_dt * (gam_mu*(-1) / dmu(imu) * dmu(imu) / 2./mu(imu) &
@@ -1356,12 +1358,12 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDm = spec(is)%vnew(isb) / xm**3
+                              nuDm = spec(is)%nu(isb) / xm**3
                            else
-                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%nu(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
-      nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
+      nupam = spec(is)%nu(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
 
@@ -1458,16 +1460,16 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                            xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
                            xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
                            if ((is == 2) .and. (isb == 1) .and. (mass_ratio_approximation_ei)) then
-                              nuDp = spec(is)%vnew(isb) / xp**3
-                              nuDm = spec(is)%vnew(isb) / xm**3
+                              nuDp = spec(is)%nu(isb) / xp**3
+                              nuDm = spec(is)%nu(isb) / xm**3
                            else
-                              nuDp = spec(is)%vnew(isb) * (erf(xp / sqrt(massr)) &
+                              nuDp = spec(is)%nu(isb) * (erf(xp / sqrt(massr)) &
                                     - (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr)) / xp**3
-                              nuDm = spec(is)%vnew(isb) * (erf(xm / sqrt(massr)) &
+                              nuDm = spec(is)%nu(isb) * (erf(xm / sqrt(massr)) &
                                     - (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr)) / xm**3
                            end if
-      nupap = spec(is)%vnew(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
-      nupam = spec(is)%vnew(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
+      nupap = spec(is)%nu(isb) * 2 * (erf(xp / sqrt(massr)) - xp / sqrt(massr) * (2 / sqrt(pi)) * exp(-xp**2 / massr)) / (2 * xp**2 / massr) / xp**3
+      nupam = spec(is)%nu(isb) * 2 * (erf(xm / sqrt(massr)) - xm / sqrt(massr) * (2 / sqrt(pi)) * exp(-xm**2 / massr)) / (2 * xm**2 / massr) / xm**3
       gam_mu = 2*(scale_energy_diffusion_ab*nupa(iv,imu,iz,is,isb)*mu(imu)**2+nuD(iv,imu,iz,is,isb)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)
                            gam_mum = 2 * (scale_energy_diffusion_ab * nupam * mum**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm
                            gam_mup = 2 * (scale_energy_diffusion_ab * nupap * mup**2 + scale_pitch_angle_scattering_ab * scale_pitch_angle_scattering * nuDp * vpa(iv)**2 / (2 * bmag(ia, iz)) * mup) * mwp
@@ -1892,7 +1894,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       ! Only on the z points of this processor, see init_local_z
       allocate (deltaj(0:lmax, 0:jmax, nspec, nspec, nvpa, nmu, ia, nz_local))
       allocate (deltaj_tp(0:lmax, 0:jmax, nspec, nspec, nvpa, nmu, ia, nz_local))
-      ! deltaj_tp is not calculated for the pairs of species that do not collide (vnew = 0)
+      ! deltaj_tp is not calculated for the pairs of species that do not collide (nu = 0)
       deltaj_tp = 0
       allocate (psijnorm(0:lmax, 0:jmax, nspec, nspec, -nzgrid:nzgrid))
 
@@ -1977,7 +1979,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   else
                      if ((exact_conservation_block_products) .and. (ll == 1) .and. (jj == 0)) then
 
-                        if (spec(isa)%vnew(isb) == 0) cycle
+                        if (spec(isa)%nu(isb) == 0) cycle
 
                         ! calculate delta_{j,l}^{ab} using the differential test particle operator C^{ab} acting on m_a v_\parallel F0a, on every z point
                         call apply_testpart_matrix(vpaF0vec, 1, isa, isb, (spec(isa)%mass / spec(isb)%mass)**2)
@@ -2017,7 +2019,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   else
                      if ((exact_conservation_block_products) .and. (ll == 0) .and. (jj == 1)) then
 
-                        if (spec(isa)%vnew(isb) == 0) cycle
+                        if (spec(isa)%nu(isb) == 0) cycle
 
                         ! calculate delta_{j,l}^{ab} using the differential test particle operator C^{ab} acting on m_a v^2 F0a, on every z point
                         call apply_testpart_matrix(v2F0vec, 2, isa, isb, -(spec(isa)%mass / spec(isb)%mass)**1.5)
@@ -2139,7 +2141,7 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
    !****************************************************************************
    !        The test-particle operator applied to a moment of F0 on every z
    !****************************************************************************
-   ! vec(:, iz) = factor * C^{isa, isb}[F0 moment] = factor * tp_f0moments / code_dt / vnew
+   ! vec(:, iz) = factor * C^{isa, isb}[F0 moment] = factor * tp_f0moments / code_dt / nu
    ! on every z point, with moment 1 for vpa F0a and 2 for v^2 F0a, for the exact
    ! conservation terms of init_deltaj_vmu, which do not depend on (ky, kx). The operator
    ! of one point per z point, (iky = naky, ikx = 1, tube 1), is used (get_tp_f0moments);
@@ -2167,9 +2169,9 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
 
       do iz = -nzgrid, nzgrid
          ikxkyzt = idx(kxkyzt_lo, naky, 1, iz, 1)
-         ! without a-b collisions (vnew = 0) the operator and the term are zero
-         if (ikxkyzt >= kxkyzt_lo%llim_proc .and. ikxkyzt <= kxkyzt_lo%ulim_proc .and. spec(isa)%vnew(isb) /= 0.) then
-            vec(:, iz) = factor * tp_f0moments(:, moment, izl(iz), isa, isb) / code_dt / spec(isa)%vnew(isb)
+         ! without a-b collisions (nu = 0) the operator and the term are zero
+         if (ikxkyzt >= kxkyzt_lo%llim_proc .and. ikxkyzt <= kxkyzt_lo%ulim_proc .and. spec(isa)%nu(isb) /= 0.) then
+            vec(:, iz) = factor * tp_f0moments(:, moment, izl(iz), isa, isb) / code_dt / spec(isa)%nu(isb)
          else
             vec(:, iz) = 0.
          end if
@@ -2730,13 +2732,13 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
             do iv = 1, nvpa
                do imu = 1, nmu
                   if (mm == 0) then
-                     ghrs(nmu * (iv - 1) + imu) = code_dt * spec(isa)%vnew(is) * clm * legendre_vpamu(ll, mm, iv, imu, izl(iz)) &
+                     ghrs(nmu * (iv - 1) + imu) = code_dt * spec(isa)%nu(is) * clm * legendre_vpamu(ll, mm, iv, imu, izl(iz)) &
                                    * jm(imu, mm, iky, ikx, izl(iz), isa) * (spec(isa)%mass / spec(is)%mass)**(-1.5) * deltaj(ll, jj, isa, is, iv, imu, ia, izl(iz))
                   else if (mm > 0) then
-                     ghrs(nmu * (iv - 1) + imu) = code_dt * spec(isa)%vnew(is) * clm * legendre_vpamu(ll, mm, iv, imu, izl(iz)) &
+                     ghrs(nmu * (iv - 1) + imu) = code_dt * spec(isa)%nu(is) * clm * legendre_vpamu(ll, mm, iv, imu, izl(iz)) &
                                    * jm(imu, mm, iky, ikx, izl(iz), isa) * (spec(isa)%mass / spec(is)%mass)**(-1.5) * deltaj(ll, jj, isa, is, iv, imu, ia, izl(iz))
                   else if (mm < 0) then
-                     ghrs(nmu * (iv - 1) + imu) = (-1)**mm * code_dt * spec(isa)%vnew(is) * clm * legendre_vpamu(ll, mm, iv, imu, izl(iz)) &
+                     ghrs(nmu * (iv - 1) + imu) = (-1)**mm * code_dt * spec(isa)%nu(is) * clm * legendre_vpamu(ll, mm, iv, imu, izl(iz)) &
                               * jm(imu, abs(mm), iky, ikx, izl(iz), isa) * (spec(isa)%mass / spec(is)%mass)**(-1.5) * deltaj(ll, jj, isa, is, iv, imu, ia, izl(iz))
                   end if
                end do
@@ -2865,10 +2867,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   ! redistribute, similar to the zgbtrs sites elsewhere in this module.
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
                   ! blockmatrix is zero for a pair of species that does not collide
-                  if (spec(is)%vnew(isa) == 0) then
+                  if (spec(is)%nu(isa) == 0) then
                      g0 = 0.
                   else
-                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%vnew(isa), ghrs)
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%nu(isa), ghrs)
                      do iv = 1, nvpa
                         g0(iv, :) = -vpa(iv) * ghrs(nmu * (iv - 1) + 1:nmu * iv)
                      end do
@@ -2880,10 +2882,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   end do
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
                   ! blockmatrix is zero for a pair of species that does not collide
-                  if (spec(is)%vnew(isa) == 0) then
+                  if (spec(is)%nu(isa) == 0) then
                      g0 = 0.
                   else
-                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%vnew(isa), ghrs)
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, is, isa) / code_dt / spec(is)%nu(isa), ghrs)
                      do iv = 1, nvpa
                         g0(iv, :) = velvpamu(iv, :, iz)**2 * ghrs(nmu * (iv - 1) + 1:nmu * iv)
                      end do
@@ -2940,10 +2942,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   ! Requires this rank to own the kxkyzt point; see TODO note above.
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
                   ! blockmatrix is zero for a pair of species that does not collide
-                  if (spec(isb)%vnew(isa) == 0) then
+                  if (spec(isb)%nu(isa) == 0) then
                      g0 = 0.
                   else
-                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%vnew(isa), ghrs)
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%nu(isa), ghrs)
                      do iv = 1, nvpa
                         g0(iv, :) = -vpa(iv) * ghrs(nmu * (iv - 1) + 1:nmu * iv)
                      end do
@@ -2956,10 +2958,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   end do
                   ikxkyzt = idx(kxkyzt_lo, iky, ikx, iz, it)
                   ! blockmatrix is zero for a pair of species that does not collide
-                  if (spec(isb)%vnew(isa) == 0) then
+                  if (spec(isb)%nu(isa) == 0) then
                      g0 = 0.
                   else
-                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%vnew(isa), ghrs)
+                     ghrs = matmul(-blockmatrix(:, :, ikxkyzt, isb, isa) / code_dt / spec(isb)%nu(isa), ghrs)
                      do iv = 1, nvpa
                         g0(iv, :) = velvpamu(iv, :, iz)**2 * ghrs(nmu * (iv - 1) + 1:nmu * iv)
                      end do
@@ -3643,8 +3645,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = 1
       vpap = 0.5 * (vpa(iv) + vpa(iv + 1))
       xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-      nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+      nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
       dvpahp = (h(iv + 1, imu) / mw(iv + 1, imu, iz, is) - h(iv, imu) / mw(iv, imu, iz, is)) / dvpa
 
@@ -3663,8 +3665,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = nvpa
       vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
       xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-      nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+      nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       mwm = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
       dvpahm = (h(iv, imu) / mw(iv, imu, iz, is) - h(iv - 1, imu) / mw(iv - 1, imu, iz, is)) / dvpa
 
@@ -3687,10 +3689,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
          xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
          xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-         nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-         nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
-         nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+         nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+         nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
          mwm = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
          dvpahp = (h(iv + 1, imu) / mw(iv + 1, imu, iz, is) - h(iv, imu) / mw(iv, imu, iz, is)) / dvpa
@@ -3769,8 +3771,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mup = 0.5 * (mu(imu) + mu(imu + 1))
       mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
       xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
-      nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-      nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+      nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       ! second mu-derivative term at mu_{i}:
       ! use d/dmu[...]_{1} = ([...]_{1+1/2} - [...]_{0})/(dmu_{1}/2+mu(1)), where [...]_{0} is a ghost cell at mu_{0} = 0, with [...]_{0} = 0.
  Dmuh2 = ( (2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh )*dmu(imu)/2./mu(imu) &
@@ -3806,8 +3808,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mum = 0.5 * (mu(imu) + mu(imu - 1))
       mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
       xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-      nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-      nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+      nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       ! second mu-derivative term at mu_{nmu}:
       ! use d/dmu[...]_{nmu} = ([...]_{nmu+1} - [...]_{nmu-1/2})/(dmu_{nmu-1}/2+dmu(nmu-1)), where [...]_{nmu+1} is a ghost cell at mu = mu_{nmu} + dmu(nmu-1), with [...]_{nmu+1} = 0.
       Dmuh2 = ((2 * (nupa(iv, imu, iz, is, is) * mu(imu)**2 + nuD(iv, imu, iz, is, is) * vpa(iv)**2 / (2 * bmag(ia, iz)) &
@@ -3852,10 +3854,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
          xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
          xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-         nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-         nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
-         nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+         nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+         nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          ! second mu-derivative term at mu_{i}:
          Dmuh2 = ( ( 2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh &
                     - 2 * (nupam * mum**2 + nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm * Dmuh_m) * dmu(imu) / dmu(imu - 1) &
@@ -3892,8 +3894,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = 1
       vpap = 0.5 * (vpa(iv) + vpa(iv + 1))
       xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-      nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+      nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
       dvpahp = (h(iv + 1, imu) / mw(iv + 1, imu, iz, is) - h(iv, imu) / mw(iv, imu, iz, is)) / dvpa
 
@@ -3912,8 +3914,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       iv = nvpa
       vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
       xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-      nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-      nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+      nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       mwm = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
       dvpahm = (h(iv, imu) / mw(iv, imu, iz, is) - h(iv - 1, imu) / mw(iv - 1, imu, iz, is)) / dvpa
 
@@ -3936,10 +3938,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          vpam = 0.5 * (vpa(iv) + vpa(iv - 1))
          xp = sqrt(vpap**2 + 2 * bmag(ia, iz) * mu(imu))
          xm = sqrt(vpam**2 + 2 * bmag(ia, iz) * mu(imu))
-         nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-         nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
-         nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+         nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+         nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          mwp = exp(-vpap**2) * maxwell_mu(1, iz, imu, is)
          mwm = exp(-vpam**2) * maxwell_mu(1, iz, imu, is)
          dvpahp = (h(iv + 1, imu) / mw(iv + 1, imu, iz, is) - h(iv, imu) / mw(iv, imu, iz, is)) / dvpa
@@ -4034,8 +4036,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mup = 0.5 * (mu(imu) + mu(imu + 1))
       mwp = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mup)
       xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
-      nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-      nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+      nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+      nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
       ! second mu-derivative term at mu_{i}:
       ! use d/dmu[...]_{1} = ([...]_{1+1/2} - [...]_{0})/(dmu_{1}/2+mu(1)), where [...]_{0} is a ghost cell at mu_{0} = 0, with [...]_{0} = 0.
  Dmuh2 = ( (2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh )*dmu(imu)/2./mu(imu) &
@@ -4084,10 +4086,10 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
          mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
          xp = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mup)
          xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-         nuDp = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
-         nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-         nupap = spec(is)%vnew(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
-         nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+         nuDp = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xp) - (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2)) / xp**3
+         nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+         nupap = spec(is)%nu(is) * 2 * (erf(xp) - xp * (2 / sqrt(pi)) * exp(-xp**2)) / (2 * xp**2) / xp**3
+         nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
          ! second mu-derivative term at mu_{i}:
          Dmuh2 = ( ( 2*(nupa(iv,imu,iz,is,is)*mu(imu)**2+nuD(iv,imu,iz,is,is)*vpa(iv)**2/(2*bmag(ia,iz))*mu(imu))*mw(iv,imu,iz,is)*Dmuh &
                     - 2 * (nupam * mum**2 + nuDm * vpa(iv)**2 / (2 * bmag(ia, iz)) * mum) * mwm * Dmuh_m) * dmu(imu) / dmu(imu - 1) &
@@ -4123,8 +4125,8 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
       mum = 0.5 * (mu(imu) + mu(imu - 1))
       mwm = maxwell_vpa(iv, is) * exp(-2 * bmag(ia, iz) * mum)
       xm = sqrt(vpa(iv)**2 + 2 * bmag(ia, iz) * mum)
-      nuDm = scale_pitch_angle_scattering * spec(is)%vnew(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
-      nupam = spec(is)%vnew(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
+      nuDm = scale_pitch_angle_scattering * spec(is)%nu(is) * (erf(xm) - (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2)) / xm**3
+      nupam = spec(is)%nu(is) * 2 * (erf(xm) - xm * (2 / sqrt(pi)) * exp(-xm**2)) / (2 * xm**2) / xm**3
       ! second mu-derivative term at mu_{nmu}:
       ! to ensure density conservation
       ! use d/dmu[...]_{nmu} = ([...]_{nmu+1/2} - [...]_{nmu-1/2})/(dmu_{nmu-1}/2+dmu(nmu-1)/2), where [...]_{nmu+1/2} is a ghost cell at mu = mu_{nmu} + dmu(nmu-1)/2, with [...]_{nmu+1/2} = 0.
@@ -4387,15 +4389,15 @@ bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb)= bb_blcs(iv,imu,imu-1,ikxkyzt,is,isb) - cod
                   clm = sqrt(((2 * ll1 + 1) * gamma(ll1 - mm1 + 1.)) / (4 * pi * gamma(ll1 + mm1 + 1.)))
                   do isb = 1, nspec
                      if (mm1 == 0) then
-                g(:,:,ikxkyz) = g(:,:,ikxkyz) + code_dt*spec(is)%vnew(isb)*clm*legendre_vpamu(ll1,mm1,:,:,izl(iz))*spread(jm(:,mm1,iky,ikx,izl(iz),is),1,nvpa) &
+                g(:,:,ikxkyz) = g(:,:,ikxkyz) + code_dt*spec(is)%nu(isb)*clm*legendre_vpamu(ll1,mm1,:,:,izl(iz))*spread(jm(:,mm1,iky,ikx,izl(iz),is),1,nvpa) &
                                       * flds(iky, ikx, iz, it, 2 + (is - 1) * ((jmax + 1) * (lmax + 1)**2 * nspec) + (idx1 - 1) * nspec + (isb - 1)) &
                                         * (spec(is)%mass / spec(isb)%mass)**(-1.5) * deltaj(ll1, jj1, is, isb, :, :, ia, izl(iz))
                      else if (mm1 > 0) then
-                g(:,:,ikxkyz) = g(:,:,ikxkyz) + code_dt*spec(is)%vnew(isb)*clm*legendre_vpamu(ll1,mm1,:,:,izl(iz))*spread(jm(:,mm1,iky,ikx,izl(iz),is),1,nvpa) &
+                g(:,:,ikxkyz) = g(:,:,ikxkyz) + code_dt*spec(is)%nu(isb)*clm*legendre_vpamu(ll1,mm1,:,:,izl(iz))*spread(jm(:,mm1,iky,ikx,izl(iz),is),1,nvpa) &
                                       * flds(iky, ikx, iz, it, 2 + (is - 1) * ((jmax + 1) * (lmax + 1)**2 * nspec) + (idx1 - 1) * nspec + (isb - 1)) &
                                         * (spec(is)%mass / spec(isb)%mass)**(-1.5) * deltaj(ll1, jj1, is, isb, :, :, ia, izl(iz))
                      else if (mm1 < 0) then
- g(:,:,ikxkyz) = g(:,:,ikxkyz) + (-1)**mm1*code_dt*spec(is)%vnew(isb)*clm*legendre_vpamu(ll1,mm1,:,:,izl(iz))*spread(jm(:,abs(mm1),iky,ikx,izl(iz),is),1,nvpa) &
+ g(:,:,ikxkyz) = g(:,:,ikxkyz) + (-1)**mm1*code_dt*spec(is)%nu(isb)*clm*legendre_vpamu(ll1,mm1,:,:,izl(iz))*spread(jm(:,abs(mm1),iky,ikx,izl(iz),is),1,nvpa) &
                                       * flds(iky, ikx, iz, it, 2 + (is - 1) * ((jmax + 1) * (lmax + 1)**2 * nspec) + (idx1 - 1) * nspec + (isb - 1)) &
                                         * (spec(is)%mass / spec(isb)%mass)**(-1.5) * deltaj(ll1, jj1, is, isb, :, :, ia, izl(iz))
                      end if

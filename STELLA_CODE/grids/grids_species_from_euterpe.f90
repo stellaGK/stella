@@ -25,7 +25,7 @@ module grids_species_from_euterpe
 
 contains
 
-   subroutine read_species_euterpe(nspec, spec, tite, nine, vnew_ref)
+   subroutine read_species_euterpe(nspec, spec, tite, nine, nu_ref)
 
       use mp, only: mp_abort
       use calculations_finite_differences, only: fd3pt, d2_3pt
@@ -47,7 +47,7 @@ contains
       type(spec_type), dimension(:), intent(in out) :: spec
       
       ! Parse in the collisions variables to avoid circular dependencies
-      real, intent(in out) :: vnew_ref
+      real, intent(in out) :: nu_ref
 
       ! Local variables
       integer, parameter :: electron_species = 2
@@ -56,7 +56,7 @@ contains
       character(1000) :: euterpe_infile
 
       real :: mref, tref, nref, local_loglam, vtref, omega_ref, rho_ref
-      real :: vnew_ref_euterpe, rhostar_euterpe
+      real :: nu_ref_euterpe, rhostar_euterpe
 
       real, dimension(:), allocatable :: dr, rhotor, psitor
       real, dimension(:), allocatable :: ni, Ti
@@ -202,9 +202,9 @@ contains
       ! reference collision frequency for stella
       ! uses the mass, density and temperature of the reference species,
       ! along with the proton charge in the expression
-      ! vnew_ref = (aref/vtref)*(4/3)sqrt(2pi)/(4pi*epsilon_0)**2 * nref * e**4 * loglam / sqrt(mref) / Tref**1.5
+      ! nu_ref = (aref/vtref)*(4/3)sqrt(2pi)/(4pi*epsilon_0)**2 * nref * e**4 * loglam / sqrt(mref) / Tref**1.5
       ! note that all quantities are given in SI units and epsilon_0 is permittivity of vacuum
-      vnew_ref_euterpe = 28.5134 * (aref / vtref) * local_loglam * nref / (sqrt(mref) * tref**1.5)
+      nu_ref_euterpe = 28.5134 * (aref / vtref) * local_loglam * nref / (sqrt(mref) * tref**1.5)
 
       omega_ref = 9.5791e7 * bref / mref
       rho_ref = vtref / omega_ref
@@ -212,12 +212,12 @@ contains
       rhostar_euterpe = rho_ref / aref
 
       if (rhostar < 0.0) rhostar = rhostar_euterpe
-      if (vnew_ref < 0.0) vnew_ref = vnew_ref_euterpe
+      if (nu_ref < 0.0) nu_ref = nu_ref_euterpe
 
       ! Write euterpe values to an output file
       open (unit=unit_euterpe_output, file='euterpe.input', status='replace', action='write')
       write (unit_euterpe_output, *) 'aref: ', aref, 'mref: ', mref, 'nref: ', nref, 'tref: ', tref
-      write (unit_euterpe_output, *) 'loglam: ', local_loglam, 'vnew_ref_euterpe: ', vnew_ref_euterpe, 'vnew_ref: ', vnew_ref
+      write (unit_euterpe_output, *) 'loglam: ', local_loglam, 'nu_ref_euterpe: ', nu_ref_euterpe, 'nu_ref: ', nu_ref
       write (unit_euterpe_output, *) 'omega_ref: ', omega_ref, 'rho_ref: ', rho_ref
       write (unit_euterpe_output, *) 'rhostar_euterpe: ', rhostar_euterpe, 'rhostar: ', rhostar
       write (unit_euterpe_output, *) 'nine: ', nine, 'tite: ', tite, 'fprim: ', spec(1)%fprim, 'tprim: ', spec(1)%tprim

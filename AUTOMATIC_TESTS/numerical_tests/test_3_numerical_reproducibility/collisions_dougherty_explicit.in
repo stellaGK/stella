@@ -2,7 +2,7 @@
 ! Numerical reproducibility test (test 3): explicit Dougherty collisions with momentum and energy conservation.
 ! Identical to es_nonlinear.in except for:
 !     &dissipation_and_collisions_options: include_collisions = .true.
-!     &dissipation_and_collisions_options: vnew_ref = 0.01
+!     &dissipation_and_collisions_options: nu_ref = 0.01
 !     &dissipation_and_collisions_options: collision_model = 'dougherty'
 !     &dissipation_and_collisions_options: collisions_implicit = .false.
 
@@ -46,7 +46,7 @@
 &dissipation_and_collisions_options
   hyper_dissipation = .true.
   include_collisions = .true.
-  vnew_ref = 0.01
+  nu_ref = 0.01
   collision_model = 'dougherty'
   collisions_implicit = .false.
 /
@@ -97,6 +97,8 @@
   boundary_option = 'linked'
 /
 &velocity_grids
+  ! The Dougherty operator with kinetic electrons only conserves the density with these weights (Dec 2026)
+  conservative_wgts_vpa = .true.
   nmu = 3
   nvgrid = 4
 /

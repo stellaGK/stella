@@ -215,7 +215,7 @@ contains
    !****************************************************************************
    !                        Read the "input.profiles" file                      
    !****************************************************************************
-   subroutine read_inputprof_spec(nspec, spec, vnew_ref)
+   subroutine read_inputprof_spec(nspec, spec, nu_ref)
 
       use mp, only: mp_abort
       use calculations_finite_differences, only: fd3pt, d2_3pt
@@ -231,7 +231,7 @@ contains
       type(spec_type), dimension(:), intent(in out) :: spec
       
       ! Parse in the collisions variables to avoid circular dependencies
-      real, intent(in out) :: vnew_ref
+      real, intent(in out) :: nu_ref
 
       ! Local variables
       integer, parameter :: electron_species = 2
@@ -416,9 +416,9 @@ contains
       ! Reference collision frequency for stella
       ! uses the mass, density and temperature of the reference species,
       ! along with the proton charge in the expression
-      ! vnew_ref = (aref/vtref)*(4/3)sqrt(2pi)/(4pi*epsilon_0)**2 * nref * e**4 * loglam / sqrt(mref) / Tref**1.5
+      ! nu_ref = (aref/vtref)*(4/3)sqrt(2pi)/(4pi*epsilon_0)**2 * nref * e**4 * loglam / sqrt(mref) / Tref**1.5
       ! note that all quantities are given in SI units and epsilon_0 is permittivity of vacuum
-      vnew_ref = 28.5134 * (aref / vtref) * local_loglam * nref / (sqrt(mref) * tref**1.5)
+      nu_ref = 28.5134 * (aref / vtref) * local_loglam * nref / (sqrt(mref) * tref**1.5)
 
       bref = bt_exp
       omega_ref = 9.5791e7 * bref / mref

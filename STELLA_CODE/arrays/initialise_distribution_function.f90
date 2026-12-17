@@ -508,7 +508,6 @@ contains
 
       use mp, only: proc0, broadcast
       use constants, only: zi
-      use grids_species, only: spec
       use grids_z, only: nzgrid, zed
       use grids_kxky, only: naky, nakx, ikx_max
       use grids_kxky, only: theta0, akx, zonal_mode
@@ -595,13 +594,18 @@ contains
       ! need better way to initialise for full flux surface cases
       ia = 1
 
+      ! Every species gets the same relative density perturbation dn_s/n_s, so that the initial
+      ! charge sum_s Z_s dn_s = (dn/n) sum_s Z_s n_s vanishes for any quasineutral set of species.
+      ! Dividing by |Z_s| (as before Dec 2026) gave a net charge with species of different |Z_s|,
+      ! which quasineutrality turns into a potential larger by 1/(k_perp rho)^2: a trace impurity
+      ! with n_Z = 1e-8 and Z = 6 changed phi by 0.2% at k_y rho = 0.01.
       gvmu = 0.
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iz = iz_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
          iky = iky_idx(kxkyz_lo, ikxkyz)
          is = is_idx(kxkyz_lo, ikxkyz)
-         gvmu(:, :, ikxkyz) = phiinit * phi(iky, ikx, iz) / abs(spec(is)%z) &
+         gvmu(:, :, ikxkyz) = phiinit * phi(iky, ikx, iz) &
             * (den0 + 2.0 * zi * spread(vpa, 2, nmu) * upar0) &
             * spread(maxwell_mu(ia, iz, :, is), 1, nvpa) * spread(maxwell_vpa(:, is), 2, nmu) * maxwell_fac(is)
       end do
@@ -1052,7 +1056,6 @@ contains
 
       use mp, only: proc0, broadcast
       use constants, only: zi, pi
-      use grids_species, only: spec
       use grids_z, only: nzgrid, zed
       use grids_kxky, only: naky, nakx
       use grids_kxky, only: aky, akx
@@ -1123,7 +1126,8 @@ contains
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
          iky = iky_idx(kxkyz_lo, ikxkyz)
          is = is_idx(kxkyz_lo, ikxkyz)
-         gvmu(:, :, ikxkyz) = phiinit * phi(iky, ikx, iz) / abs(spec(is)%z) &
+         ! Same relative density perturbation for every species (charge neutral), see the maxwellian option
+         gvmu(:, :, ikxkyz) = phiinit * phi(iky, ikx, iz) &
                               * (den0 + 2.0 * zi * spread(vpa, 2, nmu) * upar0) &
                               * spread(maxwell_mu(ia, iz, :, is), 1, nvpa) &
                               * spread(maxwell_vpa(:, is), 2, nmu) * maxwell_fac(is)

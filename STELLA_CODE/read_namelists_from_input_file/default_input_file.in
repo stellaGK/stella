@@ -129,6 +129,10 @@
   species_option = 'stella'
   read_profile_variation = .false.
   write_profile_variation = .false.
+  allow_non_quasineutral = .false.
+  quasineutral_species = 0
+  zeff = -1.0
+  allow_inconsistent_zeff = .false.
 /
 
 &species_parameters_1
@@ -436,10 +440,10 @@
   include_collisions = .false.
   collisions_implicit = .true.
   hyper_dissipation = .false.
-  collision_model = 'dougherty'
-  ecoll_zeff = .false.
-  zeff = 1.0
-  vnew_ref = -1.0
+  collision_model = 'landau'
+  nu_ref = -1.0
+  nu_ii = -1.0
+  nu_ee = -1.0
 /
 
 &collisions_dougherty
@@ -447,6 +451,7 @@
   energy_conservation = .true.
   include_vpa_operator = .true.
   include_mu_operator = .true.
+  include_electron_ion_collisions = .false.
 /
 
 &collisions_landau

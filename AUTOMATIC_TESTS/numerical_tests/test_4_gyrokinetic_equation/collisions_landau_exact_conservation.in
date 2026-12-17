@@ -1,7 +1,7 @@
 ! Test 4g: with exact_conservation, the Landau collision operator must conserve the total parallel momentum and
 ! the total energy of ions and electrons to machine precision. Only collisions are switched on (no streaming, mirror,
 ! drifts, drive or potential), for ions and electrons with the real mass ratio at a large collision frequency
-! (vnew_ref = 0.3), one mode with k_perp ~ 0 (aky = 1e-6) and without the finite-Larmor-radius terms, starting from
+! (nu_ref = 0.3), one mode with k_perp ~ 0 (aky = 1e-6) and without the finite-Larmor-radius terms, starting from
 ! a distribution with a parallel flow and a temperature perturbation. exact_conservation needs the operator without
 ! the mixed-derivative terms (include_mixed_derivative_terms = .false.) and the conservative vpa weights. The test
 ! runs this input on the equally spaced mu grid (the block-products algorithm) and on the Gauss-Laguerre mu grid
@@ -105,7 +105,7 @@
   include_collisions = .true.
   collision_model = 'landau'
   collisions_implicit = .true.
-  vnew_ref = 0.3
+  nu_ref = 0.3
 /
 &collisions_landau
   field_part_model = 'hirshman-sigmar'
