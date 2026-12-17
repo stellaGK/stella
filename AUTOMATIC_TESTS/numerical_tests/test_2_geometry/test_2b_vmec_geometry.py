@@ -122,3 +122,71 @@ def test_whether_vmec_geometry_stops_without_nfield_periods(tmp_path, stella_ver
         run_stella(get_stella_path(stella_version), input_filename, nproc=1)
     print('  -->  stella stops when <nfield_periods> is not set for the VMEC geometry.')
     return
+
+#-------------------------------------------------------------------------------
+#      Check the phase shift of the periodic boundary condition (rhostar > 0)   #
+#-------------------------------------------------------------------------------
+def test_whether_vmec_phase_shift_depends_on_the_length_of_the_flux_tube(tmp_path, stella_version):
+    '''With rhostar > 0, the ends of a periodic flux tube are connected with the phase
+    exp(i ky phase_shift_angle), where -rhostar*phase_shift_angle = (dy/dalpha)*Delta alpha is the
+    binormal distance between the field lines through its ends. With alpha = theta - iota*zeta,
+    Delta alpha = iota*Delta zeta, with Delta zeta = 2*pi*nfield_periods/nfp the toroidal extent of
+    the tube. Until 12/2026 stella used Delta zeta = 2*pi for every tube.'''
+    if stella_version!='master': pytest.skip('This check has not been implemented for older stella versions.')
+    rhostar = 0.01
+    with xr.open_dataset(get_stella_expected_run_directory() / vmec_filename) as wout: nfp = int(wout['nfp'].values)
+
+    # Run the VMEC geometry test with periodic boundary conditions and rhostar > 0 for two lengths of the flux tube
+    text = (get_stella_expected_run_directory() / input_filename).read_text()
+    for old, new in [("boundary_option = 'stellarator'", "boundary_option = 'periodic'"), ('nstep = 10', 'nstep = 2')]:
+        assert old in text, f'{old} is not in {input_filename}.'
+        text = text.replace(old, new)
+    text += f'\n&physics_inputs\n  rhostar = {rhostar}\n/\n'
+    copy_vmec_file(vmec_filename, tmp_path)
+    os.chdir(tmp_path)
+    phase_shift_angles = []
+    for nfield_periods in [6.073867, 3.0]:
+        (tmp_path / input_filename).write_text(text.replace('nfield_periods = 6.073867', f'nfield_periods = {nfield_periods}'))
+        run_stella(get_stella_path(stella_version), input_filename, nproc=1)
+        with xr.open_dataset(tmp_path / input_filename.replace('.in', '.out.nc')) as netcdf:
+            phase_shift_angle, dydalpha, q = [float(netcdf[key].values) for key in ['phase_shift_angle', 'dydalpha', 'q']]
+        expected = -dydalpha * (2 * np.pi * nfield_periods / nfp) / q / rhostar
+        assert np.isclose(phase_shift_angle, expected, rtol=1e-6), \
+            f'phase_shift_angle = {phase_shift_angle} for nfield_periods = {nfield_periods}, instead of -(dy/dalpha)*iota*Delta zeta/rhostar = {expected}.'
+        phase_shift_angles.append(phase_shift_angle)
+    print(f'  -->  The phase shift of the periodic boundary condition is {phase_shift_angles[0]:.2f} and {phase_shift_angles[1]:.2f} for 6.07 and 3 field periods.')
+    return
+
+#-------------------------------------------------------------------------------
+#                   Check dB/dz along the field line (dbdzed)                   #
+#-------------------------------------------------------------------------------
+def test_whether_vmec_dbdzed_is_the_derivative_of_bmag(tmp_path, stella_version):
+    '''<dbdzed> enters the mirror force, the parallel nonlinearity and the neoclassical terms. For
+    VMEC it is calculated at every z from the Fourier series of B. Check it on the coarse z-grid of the
+    VMEC geometry test (nzed = 24, i.e. four points per field period) against the derivative of
+    <bmag> of the same flux tube on a fine z-grid (nzed = 480). Until 12/2026 <dbdzed> was the centred
+    difference of <bmag> on the z-grid of stella, which missed up to 51% of dB/dz on this grid, and its
+    periodic end points gave dB/dz = 0 at both ends of this tube instead of +-0.25.'''
+    if stella_version!='master': pytest.skip('This check has not been implemented for older stella versions.')
+
+    # Calculate only the geometry (one linear time step) on the coarse and on the fine z-grid
+    text = (get_stella_expected_run_directory() / input_filename).read_text()
+    for old, new in [('nstep = 10', 'nstep = 1'), ('include_nonlinear = .true.', 'include_nonlinear = .false.')]:
+        assert old in text, f'{old} is not in {input_filename}.'
+        text = text.replace(old, new)
+    copy_vmec_file(vmec_filename, tmp_path)
+    os.chdir(tmp_path)
+    data = {}
+    for nzed in [24, 480]:
+        input_file = f'vmec_geometry_nzed{nzed}.in'
+        (tmp_path / input_file).write_text(text.replace('nzed = 24', f'nzed = {nzed}'))
+        run_stella(get_stella_path(stella_version), input_file, nproc=1)
+        with xr.open_dataset(tmp_path / input_file.replace('.in', '.out.nc')) as netcdf:
+            data[nzed] = {key: netcdf[key].values.squeeze() for key in ['zed', 'bmag', 'dbdzed']}
+
+    # The centred difference of <bmag> on the fine grid, which is accurate to about 0.5% there
+    reference = np.interp(data[24]['zed'], data[480]['zed'], np.gradient(data[480]['bmag'], data[480]['zed'], edge_order=2))
+    error = np.max(np.abs(data[24]['dbdzed'] - reference)) / np.max(np.abs(reference))
+    assert error < 0.02, f'<dbdzed> differs from the derivative of <bmag> by {100*error:.1f}% of max|dB/dz| on the coarse z-grid.'
+    print(f'  -->  <dbdzed> on the coarse z-grid agrees with the derivative of <bmag> to {100*error:.2f}% of max|dB/dz|.')
+    return

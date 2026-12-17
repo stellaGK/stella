@@ -618,7 +618,7 @@ contains
    subroutine nc_geo(file_id)
       
       ! Geometric quantities
-      use geometry, only: bmag, b_dot_gradz_avg, B_times_gradB_dot_grady, B_times_gradB_dot_gradx
+      use geometry, only: bmag, dbdzed, b_dot_gradz_avg, B_times_gradB_dot_grady, B_times_gradB_dot_gradx
       use geometry, only: B_times_kappa_dot_grady, B_times_kappa_dot_gradx
       use geometry, only: grady_dot_grady, gradx_dot_grady, gradx_dot_gradx
       use geometry, only: grho, jacob, theta_vmec, zeta
@@ -666,6 +666,7 @@ contains
       call neasyf_write(file_id, "zeta", zeta, dim_names=flux_surface_dim, long_name="The zeta = q*theta straight-field-line coordinate.")
       call neasyf_write(file_id, "B_times_gradB_dot_grady", B_times_gradB_dot_grady, dim_names=flux_surface_dim, long_name="Magnetic gradient drift")
       call neasyf_write(file_id, "bmag", bmag, dim_names=flux_surface_dim, long_name="Magnitude of magnetic field", units="B_0")
+      call neasyf_write(file_id, "dbdzed", dbdzed, dim_names=flux_surface_dim, long_name="dB/dz along the field line", units="B_0")
       call neasyf_write(file_id, "bmag_psi0", bmag_psi0, dim_names=flux_surface_dim, long_name="Magnitude of magnetic field at the reference flux surface", units="B_0")
       call neasyf_write(file_id, "B_times_gradB_dot_gradx", B_times_gradB_dot_gradx, dim_names=flux_surface_dim)
       call neasyf_write(file_id, "B_times_kappa_dot_grady", B_times_kappa_dot_grady, dim_names=flux_surface_dim)

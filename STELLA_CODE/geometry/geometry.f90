@@ -232,6 +232,14 @@ contains
          ! Overwrite the selected geometric coefficients
          if (overwrite_geometry) call overwrite_selected_geometric_coefficients(nalpha)
 
+         ! For VMEC, <dbdzed> is calculated from the Fourier series of B in get_vmec_geometry; if <bmag> has been
+         ! overwritten from the *.geometry file, take the derivative of that <bmag> instead, so that both are consistent
+         if (geo_option_switch == geo_option_vmec .and. overwrite_geometry .and. overwrite_bmag) then
+            do iy = 1, nalpha
+               call get_dzed(nzgrid, delzed, bmag(iy, :), dbdzed(iy, :))
+            end do
+         end if
+
          ! <exb_nonlin_fac> = -(0.5/C)*Bref*(dx/dpsi)(dy/dalpha) = - 0.5 * (1/<clebsch_factor>) * <dxdpsi> * <dydalpha>
          exb_nonlin_fac = -0.5 / clebsch_factor * dxdpsi * dydalpha
          exb_nonlin_fac_p = 0.0
@@ -301,9 +309,14 @@ contains
 
       ! FLAG - would probably be better to compute this in the various geometry
       ! subroutines (Miller, VMEC, etc.), as there B is likely calculated on a finer z-grid
-      do iy = 1, nalpha
-         call get_dzed(nzgrid, delzed, bmag(iy, :), dbdzed(iy, :))
-      end do
+      ! For VMEC, <dbdzed> is already evaluated exactly at each z from the Fourier series of B (get_vmec_geometry):
+      ! on a coarse z-grid in a stellarator the centred difference below misses up to 51% of dB/dz, and its
+      ! periodic end points (which assume B(z) is periodic over the flux tube) set dB/dz = 0 at both ends
+      if (geo_option_switch /= geo_option_vmec) then
+         do iy = 1, nalpha
+            call get_dzed(nzgrid, delzed, bmag(iy, :), dbdzed(iy, :))
+         end do
+      end if
 
       ! Change the boundary conditions if the shear is too low or if |∇x . ∇y| is too low at the ends of the field line 
       select case (boundary_option_switch)
@@ -517,7 +530,7 @@ contains
                B_times_gradB_dot_gradalpha, B_times_gradB_dot_gradpsit, B_times_kappa_dot_gradalpha, B_times_kappa_dot_gradpsit, &
                gradzeta_gradpsit_R2overB2, gradzeta_gradalpha_R2overB2, b_dot_gradzeta_RR, &
                sign_torflux, theta_vmec, dzdzeta, aref, bref, alpha, zeta, &
-               field_period_ratio, psit_displacement_fac)
+               field_period_ratio, psit_displacement_fac, dbdzed)
 
       ! Flux surface quantities that we need
       rho = geo_surf%rhotor 
@@ -1524,6 +1537,8 @@ contains
       call broadcast(grad_x)
       call broadcast(bmag)
       call broadcast(bmag_psi0)
+      ! For VMEC, <dbdzed> is calculated on proc0 in get_vmec_geometry; other geometries recompute it below on all processors
+      call broadcast(dbdzed)
       call broadcast(btor)
       call broadcast(b_dot_gradz)
       call broadcast(b_dot_gradz_avg)
