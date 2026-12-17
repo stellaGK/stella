@@ -240,7 +240,7 @@ contains
       B_times_gradB_dot_gradpsit, B_times_kappa_dot_gradalpha, & 
       B_times_kappa_dot_gradpsit,theta, B_sub_zeta, B_sub_theta, psit_displacement_fac, &
       gradzeta_gradpsit_R2overB2, gradzeta_gradalpha_R2overB2, &
-      b_dot_gradzeta_RR, ierr)
+      b_dot_gradzeta_RR, dbdzeta, ierr)
 
       use mp, only: mp_abort
 
@@ -308,6 +308,7 @@ contains
       !     <B_times_gradB_dot_gradalpha> = a^2*Bref/B^3 * B x ∇B . ∇α 
       !     <B_times_kappa_dot_gradalpha> = a*Bref/B^2 * B x kappa . ∇α 
       !     <kappa> = (bhat . ∇bhat) 
+      !     <dbdzeta> = (1/Bref) dB/dζ along the field line = (1/Bref) (B . ∇B) / (B . ∇ζ)
       !*************************************************************************
 
       integer, intent(out) :: sign_toroidal_flux, ierr
@@ -323,6 +324,7 @@ contains
       real, dimension(:, -nzgrid:), intent(out) :: B_sub_theta, B_sub_zeta
       real, dimension(:, -nzgrid:), intent(out) :: gradzeta_gradpsit_R2overB2, gradzeta_gradalpha_R2overB2 
       real, dimension(:, -nzgrid:), intent(out) :: b_dot_gradzeta_RR
+      real, dimension(:, -nzgrid:), intent(out) :: dbdzeta
       real, dimension(-nzgrid:), intent(out) :: zeta
       real, dimension(:), intent(out) :: alpha 
 
@@ -459,6 +461,10 @@ contains
 
       ! <b_dot_gradzeta> = (a/B) B . ∇ζ = (a/B) B_zeta 
       b_dot_gradzeta = (a/B) * B_sup_zeta 
+
+      ! <dbdzeta> = (1/Bref) dB/dζ along the field line = (1/Bref) (B . ∇B) / (B . ∇ζ), evaluated exactly at each
+      ! zeta from the Fourier series of B, instead of by finite differences of <bmag> on the (coarse) stella z-grid
+      dbdzeta = (B_X * grad_B_X + B_Y * grad_B_Y + B_Z * grad_B_Z) / (B_sup_zeta * Bref)
 
       ! <grad_alpha_grad_alpha> = (a^2) ∇α . ∇α
       ! <grad_alpha_grad_psit> = (1/Bref) ∇α . ∇ψt 

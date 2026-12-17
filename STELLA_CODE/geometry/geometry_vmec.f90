@@ -114,7 +114,7 @@ contains
       B_times_kappa_dot_grady_alpha, B_times_kappa_dot_gradx_psi, &
       gradzeta_gradpsit_R2overB2, gradzeta_gradalpha_R2overB2, b_dot_gradzeta_RR, &
       sign_torflux, theta_vmec, dzdzeta, L_reference, B_reference, alpha, zeta, &
-      field_period_ratio, psit_displacement_fac)
+      field_period_ratio, psit_displacement_fac, dbdzed)
 
       ! Parallelisation
       use mp, only: mp_abort
@@ -160,6 +160,7 @@ contains
       real, dimension(:, -nzgrid:), intent(out) :: gradzeta_gradpsit_R2overB2
       real, dimension(:, -nzgrid:), intent(out) :: gradzeta_gradalpha_R2overB2
       real, dimension(:, -nzgrid:), intent(out) :: b_dot_gradzeta_RR
+      real, dimension(:, -nzgrid:), intent(out) :: dbdzed
 
       ! Local variables
       integer :: ierr
@@ -182,6 +183,7 @@ contains
       real, dimension(:, :), allocatable :: gradzeta_gradpsit_R2overB2_vmec
       real, dimension(:, :), allocatable :: gradzeta_gradalpha_R2overB2_vmec
       real, dimension(:, :), allocatable :: b_dot_gradzeta_RR_vmec
+      real, dimension(:, :), allocatable :: dbdzeta_vmec, dbdzeta
       real, dimension(:, :), allocatable :: b_dot_gradzeta, b_dot_grad_arclength
       real, dimension(:), allocatable :: b_dot_gradzeta_averaged, b_dot_grad_arclength_averaged 
 
@@ -215,6 +217,8 @@ contains
       allocate (gradzeta_gradpsit_R2overB2_vmec(nalpha, -nzgrid_vmec:nzgrid_vmec)); gradzeta_gradpsit_R2overB2_vmec = 0.0
       allocate (gradzeta_gradalpha_R2overB2_vmec(nalpha, -nzgrid_vmec:nzgrid_vmec)); gradzeta_gradalpha_R2overB2_vmec = 0.0
       allocate (b_dot_gradzeta_RR_vmec(nalpha, -nzgrid_vmec:nzgrid_vmec)); b_dot_gradzeta_RR_vmec = 0.0
+      allocate (dbdzeta_vmec(nalpha, -nzgrid_vmec:nzgrid_vmec)); dbdzeta_vmec = 0.0
+      allocate (dbdzeta(nalpha, -nzgrid:nzgrid)); dbdzeta = 0.0
       allocate (arc_length(nalpha, -nzgrid_vmec:nzgrid_vmec)); arc_length = 0.0
       allocate (zed_domain_size(nalpha)); zed_domain_size = 0.0 
       
@@ -242,7 +246,7 @@ contains
          B_times_kappa_dot_gradx_psi_vmec, thetamod_vmec, B_sub_zeta_mod, &
          B_sub_theta_vmec_mod, psit_displacement_fac_vmec, &
          gradzeta_gradpsit_R2overB2_vmec, gradzeta_gradalpha_R2overB2_vmec, &
-         b_dot_gradzeta_RR_vmec, ierr)
+         b_dot_gradzeta_RR_vmec, dbdzeta_vmec, ierr)
 
       ! Stop stella if we had too many errors when calculating the geometry arrays (TODO: I think this is broken now)
       if (ierr /= 0) then
@@ -327,6 +331,7 @@ contains
             call geo_spline(arc_length(ia, :), gradzeta_gradpsit_R2overB2_vmec(ia, :), zed, gradzeta_gradpsit_R2overB2(ia, :))
             call geo_spline(arc_length(ia, :), gradzeta_gradalpha_R2overB2_vmec(ia, :), zed, gradzeta_gradalpha_R2overB2(ia, :))
             call geo_spline(arc_length(ia, :), b_dot_gradzeta_RR_vmec(ia, :), zed, b_dot_gradzeta_RR(ia, :))
+            call geo_spline(arc_length(ia, :), dbdzeta_vmec(ia, :), zed, dbdzeta(ia, :))
 
             ! Here we still have that <b_dot_gradzeta> = b . ∇ζ but we want it to be b . ∇l = b . ∇ζ * dl/dζ.
             ! we have constructed <b_dot_gradz> = b . ∇l to be a function purely of alpha,
@@ -334,6 +339,9 @@ contains
             ! and ∇ζ * dl/dζ = ∇l, so multiply <gds23_psitalpha > and <gds24_psitalpha > with dl/dζ
             gds23_psitalpha (ia, :) = gds23_psitalpha (ia, :) * b_dot_grad_arclength(ia, :) / b_dot_gradzeta(ia, :)
             gds24_psitalpha (ia, :) = gds24_psitalpha (ia, :) * b_dot_grad_arclength(ia, :) / b_dot_gradzeta(ia, :)
+
+            ! dB/dl = dB/dζ * dζ/dl = dB/dζ * (b . ∇ζ) / (b . ∇l)
+            dbdzed(ia, :) = dbdzeta(ia, :) * b_dot_gradzeta(ia, :) / b_dot_grad_arclength(ia, :)
             
          end do
 
@@ -348,6 +356,7 @@ contains
          if (full_flux_surface .and. .not. const_alpha_geo) then
             do iz = -nzgrid, nzgrid
                call filter_geo_coef(naky, bmag(:, iz))
+               call filter_geo_coef(naky, dbdzed(:, iz))
                call filter_geo_coef(naky, grad_alpha_grad_alpha(:, iz))
                call filter_geo_coef(naky, grad_alpha_grad_psit(:, iz))
                call filter_geo_coef(naky, grad_psit_grad_psit(:, iz))
@@ -406,6 +415,9 @@ contains
          gds23_psitalpha  = gds23_psitalpha  * dzdzeta
          gds24_psitalpha  = gds24_psitalpha  * dzdzeta 
 
+         ! dB/dz = dB/dζ / (dz/dζ)
+         dbdzed = dbdzeta_vmec / dzdzeta
+
       end if
       
       ! Choose z-coordinate
@@ -429,6 +441,7 @@ contains
       deallocate (gradzeta_gradpsit_R2overB2_vmec)
       deallocate (gradzeta_gradalpha_R2overB2_vmec)
       deallocate (b_dot_gradzeta_RR_vmec)
+      deallocate (dbdzeta_vmec, dbdzeta)
 
       ! Calculate_vmec_geometry returns psitor/psitor_lcfs as rhoc
       ! stella uses rhoc = rho = sqrt(psitor/psitor_lcfs) = rhotor

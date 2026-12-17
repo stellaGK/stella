@@ -556,6 +556,8 @@ contains
          use geometry, only: twist_and_shift_geo_fac
          use geometry, only: geo_surf
          use geometry, only: dydalpha
+         use geometry, only: zeta
+         use grids_z, only: nzgrid
          use geometry, only: q_as_x
          use geometry, only: geo_option_switch
          use namelist_geometry, only: geo_option_vmec, geo_option_gvec
@@ -688,10 +690,16 @@ contains
          norm = 1.
          if (naky > 1) norm = aky(2)
          
-         ! TODO - write comments on phase_shift_angle
+         ! With <rhostar> > 0, the ends of a periodic flux tube are connected with the phase exp(i ky <phase_shift_angle>),
+         ! where <phase_shift_angle> = -Delta y/rhostar is the binormal distance between the field lines through the two ends
+         ! when they are compared at the same poloidal angle. Miller: alpha = zeta - q*theta, so a tube of N poloidal turns
+         ! has Delta alpha = 2 pi N q. VMEC and GVEC: alpha = theta - iota*zeta, so Delta alpha = iota*Delta zeta, with Delta zeta the
+         ! toroidal extent of the tube (2 pi N/iota for N poloidal turns). Before 11/2026 the VMEC formula used Delta zeta = 2 pi
+         ! for every tube, i.e. the phase of a tube of exactly one toroidal turn, whatever <nfield_periods> was
          if (rhostar > 0.) then
             if (geo_option_switch == geo_option_vmec .or. geo_option_switch == geo_option_gvec) then
-               phase_shift_angle = -2.*pi * (2 * nperiod - 1) * dydalpha / (rhostar * geo_surf%qinp_psi0)
+               phase_shift_angle = -(2 * nperiod - 1) * dydalpha * abs(zeta(1, nzgrid) - zeta(1, -nzgrid)) &
+                  / (rhostar * geo_surf%qinp_psi0)
             else
                phase_shift_angle = -2.*pi * (2 * nperiod - 1) * geo_surf%qinp_psi0 * dydalpha / rhostar
             end if
