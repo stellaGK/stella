@@ -30,7 +30,6 @@
 !     mirror_semi_lagrange = .true.
 !     mirror_linear_interp = .false.
 !     drifts_implicit = .false.
-!     fully_implicit = .false.
 !     split_parallel_dynamics = .true.
 !     maxwellian_inside_zed_derivative = .false.
 !     use_deltaphi_for_response_matrix = .false.
@@ -283,7 +282,7 @@ contains
    subroutine read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, &
       stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
       mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-      fully_implicit, maxwellian_inside_zed_derivative, &
+      maxwellian_inside_zed_derivative, &
       use_deltaphi_for_response_matrix, split_parallel_dynamics)
 
       use mp, only: proc0
@@ -294,11 +293,12 @@ contains
       integer, intent(out) :: explicit_algorithm_switch
       logical, intent(out) :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
       logical, intent(out) :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
-      logical, intent(out) :: drifts_implicit, fully_implicit, flip_flop
+      logical, intent(out) :: drifts_implicit, flip_flop
 
-      ! <fully_explicit> is still accepted in old input files, but it is ignored: stella decides whether the implicit
-      ! part of the time step is needed (include_implicit_step in parameters_numerical.f90), and always did
-      logical :: fully_explicit
+      ! <fully_implicit> and <fully_explicit> are still accepted in old input files, but they are ignored: stella
+      ! decides whether the explicit and implicit parts of the time step are needed (include_explicit_step and
+      ! include_implicit_step in parameters_numerical.f90), and always did
+      logical :: fully_implicit, fully_explicit
       logical, intent(out) :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
       logical, intent(out) :: split_parallel_dynamics
 
@@ -377,8 +377,10 @@ contains
          in_file = input_unit_exist('numerical_algorithms', dexist)
          if (dexist) read (unit=in_file, nml=numerical_algorithms)
 
-         ! The value of <fully_explicit> was always overwritten by stella, so a fully explicit time advance was never
-         ! forced by it; tell the user instead of silently ignoring it
+         ! The values of <fully_implicit> and <fully_explicit> were always overwritten by stella, so they never forced a
+         ! fully implicit or fully explicit time advance; tell the user instead of silently ignoring them
+         if (fully_implicit) write (*, '(A)') 'Note: fully_implicit in &numerical_algorithms is ignored: stella '// &
+            'advances the explicit part of the time step whenever it contains a term.'
          if (fully_explicit) write (*, '(A)') 'Note: fully_explicit in &numerical_algorithms is ignored: stella '// &
             'advances the implicit part of the time step whenever it contains a term (implicit mirror term or '// &
             'parallel streaming, implicit collisions, hyper-dissipation or perpendicular flow shear).'
@@ -409,7 +411,6 @@ contains
          write (unit, '(A, L1)') '  mirror_semi_lagrange = ', mirror_semi_lagrange
          write (unit, '(A, L1)') '  mirror_linear_interp = ', mirror_linear_interp
          write (unit, '(A, L1)') '  drifts_implicit = ', drifts_implicit
-         write (unit, '(A, L1)') '  fully_implicit = ', fully_implicit
          write (unit, '(A, L1)') '  maxwellian_inside_zed_derivative = ', maxwellian_inside_zed_derivative
          write (unit, '(A, L1)') '  use_deltaphi_for_response_matrix = ', use_deltaphi_for_response_matrix
          write (unit, '(A, L1)') '  split_parallel_dynamics = ', split_parallel_dynamics

@@ -761,17 +761,20 @@ contains
    !****************************************************************************
    !                   Check whether the explicit step is needed
    !****************************************************************************
-   ! With <fully_implicit> = .true. the explicit time advance is skipped. It is set in
-   ! check_numerical_inputs() from the mirror, parallel streaming, drifts, drive and
-   ! nonlinear terms, but the explicit step also advances the explicit collisions, the
-   ! hyper-dissipation, the flow shear, the radial variation and the Krook sources, which
-   ! are read later. Before November 2026 these terms were silently dropped from linear
-   ! runs with implicit drifts, e.g. explicit collisions with drifts_implicit = .true.
+   ! The explicit part of the operator-split time step advances the explicit gyrokinetic
+   ! terms (<explicit_gk_terms>: the explicit mirror term, parallel streaming, drifts and
+   ! drive, and the nonlinear term, set in check_numerical_inputs), but also the explicit
+   ! collisions, the hyper-dissipation in z and vpa, the parallel flow shear, the radial
+   ! variation and the Krook sources, which are read later. It is advanced
+   ! (<include_explicit_step> = .true.) whenever one of these terms is included; this is
+   ! decided here, after all of them have been read. Before November 2026 these terms were
+   ! silently dropped from linear runs with implicit drifts, e.g. explicit collisions with
+   ! drifts_implicit = .true. Before December 2026 this flag was <fully_implicit> = .not.
+   ! <include_explicit_step>.
    !****************************************************************************
    subroutine check_whether_explicit_step_is_needed
 
-      use mp, only: proc0
-      use parameters_numerical, only: fully_implicit
+      use parameters_numerical, only: include_explicit_step, explicit_gk_terms
       use parameters_physics, only: radial_variation
       use parameters_multibox, only: include_multibox_krook
       use dissipation_and_collisions, only: include_collisions, collisions_implicit, hyper_dissipation
@@ -782,13 +785,9 @@ contains
 
       !-------------------------------------------------------------------------
 
-      if (.not. fully_implicit) return
-      if ((include_collisions .and. .not. collisions_implicit) .or. hyper_dissipation .or. &
-          (g_exb**2) > epsilon(0.0) .or. radial_variation .or. include_multibox_krook .or. &
-          source_option_switch == source_option_krook) then
-         fully_implicit = .false.
-         if (proc0) write (*, *) 'Some terms are only advanced explicitly: keeping the explicit time advance (fully_implicit = F).'
-      end if
+      include_explicit_step = explicit_gk_terms .or. (include_collisions .and. .not. collisions_implicit) &
+         .or. hyper_dissipation .or. (g_exb**2) > epsilon(0.0) .or. radial_variation .or. include_multibox_krook &
+         .or. source_option_switch == source_option_krook
 
    end subroutine check_whether_explicit_step_is_needed
 
@@ -816,6 +815,7 @@ contains
 
       use mp, only: proc0
       use parameters_numerical, only: include_implicit_step, implicit_mirror_or_streaming, flip_flop
+      use parameters_numerical, only: include_explicit_step
       use dissipation_and_collisions, only: include_collisions, collisions_implicit, hyper_dissipation
       use gk_flow_shear, only: prp_shear_enabled
 
@@ -825,6 +825,13 @@ contains
 
       include_implicit_step = implicit_mirror_or_streaming .or. (include_collisions .and. collisions_implicit) &
          .or. hyper_dissipation .or. prp_shear_enabled
+
+      ! Without any term, advance the explicit step, so that the time step is still taken (this is called
+      ! after check_whether_explicit_step_is_needed)
+      if (.not. (include_explicit_step .or. include_implicit_step)) then
+         if (proc0) write (*, '(A)') 'Warning: no terms are included in the gyrokinetic equation.'
+         include_explicit_step = .true.
+      end if
 
       if (flip_flop .and. .not. implicit_mirror_or_streaming) then
          flip_flop = .false.
