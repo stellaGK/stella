@@ -46,10 +46,8 @@ contains
    subroutine advance_distribution_function_using_explicit_gyrokinetic_terms(g, restart_time_step, istep)
 
       ! Parallelisation
-      use mp, only: proc0
-      use job_manage, only: time_message
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: vmu_lo, iv_idx
-      use timers, only: time_gke
       
       ! Fields
       use parameters_physics, only: include_apar
@@ -88,7 +86,7 @@ contains
       !-------------------------------------------------------------------------
 
       ! Start the timer for the explicit part of the solve
-      if (proc0) call time_message(.false., time_gke(:, 8), ' explicit')
+      call region_start('explicit_gke')
       
       ! If the fields are not already updated, then update them
       if (include_apar) then
@@ -151,7 +149,7 @@ contains
       call enforce_periodicity(g)
 
       ! Stop the timer for the explicit part of the solve
-      if (proc0) call time_message(.false., time_gke(:, 8), ' explicit')
+      call region_end('explicit_gke')
 
    end subroutine advance_distribution_function_using_explicit_gyrokinetic_terms
    
@@ -166,7 +164,6 @@ contains
    subroutine add_explicit_gyrokinetic_terms(pdf, rhs_ky, restart_time_step, istep)
 
       ! Parallelisation
-      use job_manage, only: time_message
       use multibox, only: add_multibox_krook
       use parallelisation_layouts, only: vmu_lo
       use calculations_transforms, only: transform_y2ky
@@ -415,16 +412,14 @@ contains
    ! where <dbpar/dy> and <dbpar/dx> are gyro-averaged with J1/a, and the drive term
    ! - i omega_{*,k,s} J_0 ϕ_k = <wstar> * i ky J_0 chi_k is calculated with get_dchidy,
    ! with chi = fphi * phi - 2 vpa sqrt(T/m) apar (plus the bpar part).
-   ! The whole loop is timed under time_gke(:,4), so for a flux tube the
+   ! The whole loop is timed in the region 'magnetic_drift_y', so for a flux tube the
    ! 'magnetic drift y' timing includes the x-component and the drive term.
    !****************************************************************************
    subroutine advance_wdrift_and_wstar_explicit_flux_tube(g, phi, apar, bpar, gout)
 
       ! Parallelisation
-      use mp, only: proc0
-      use job_manage, only: time_message
       use parallelisation_layouts, only: vmu_lo
-      use timers, only: time_gke
+      use timers, only: region_start, region_end
 
       ! Data arrays
       use arrays, only: wdrifty_g, wdrifty_phi, wdrifty_bpar
@@ -459,14 +454,13 @@ contains
       !-------------------------------------------------------------------------
 
       ! Start timing the time advance due to the magnetic drifts and the driving gradients
-      if (proc0) call time_message(.false., time_gke(:, 4), ' dgdy advance')
+      call region_start('magnetic_drift_y')
 
       ! The x-component is also skipped if all kx are zero, since then wdriftx * kx = 0
       add_wdrifty = abs(ydriftknob) > epsilon(0.0)
       add_wdriftx = abs(xdriftknob) > epsilon(0.0) .and. .not. maxval(abs(akx)) < epsilon(0.)
 
-      ! <g0k> holds one term at a single ivmu point; the field derivatives are independent of ivmu
-      allocate (g0k(naky, nakx, -nzgrid:nzgrid, ntubes))
+      ! The field derivatives are independent of ivmu
       allocate (dphidy(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (dbpardy(naky, nakx, -nzgrid:nzgrid, ntubes))
       allocate (dphidx(naky, nakx, -nzgrid:nzgrid, ntubes))
@@ -478,7 +472,14 @@ contains
       if (add_wdriftx) call get_dgdx(phi, dphidx)
       if (add_wdriftx .and. include_bpar) call get_dgdx(bpar, dbpardx)
 
-      ! Iterate over the (mu,vpa,s) points
+      ! Iterate over the (mu,vpa,s) points; every thread has its own <g0k>, which holds one term at a single
+      ! ivmu point, and writes only to its own ivmu points of <gout>
+      !$omp parallel default(none) &
+      !$omp private(ivmu, g0k) &
+      !$omp shared(vmu_lo, naky, nakx, nzgrid, ntubes, add_wdrifty, add_wdriftx, include_bpar, g, gout, phi, apar, bpar, &
+      !$omp        dphidy, dbpardy, dphidx, dbpardx, wdrifty_g, wdrifty_phi, wdrifty_bpar, wdriftx_g, wdriftx_phi, wdriftx_bpar, wstar)
+      allocate (g0k(naky, nakx, -nzgrid:nzgrid, ntubes))
+      !$omp do
       do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
 
          ! Add vM . grad y dg/dy, vM . grad y d<phi>/dy and vM . grad y (4 mu d<bpar>/dy)
@@ -510,11 +511,14 @@ contains
          call add_explicit_term(ivmu, g0k, wstar(1, :, :), gout)
 
       end do
+      !$omp end do
+      deallocate (g0k)
+      !$omp end parallel
 
-      deallocate (g0k, dphidy, dbpardy, dphidx, dbpardx)
+      deallocate (dphidy, dbpardy, dphidx, dbpardx)
 
       ! Stop timing the time advance due to the magnetic drifts and the driving gradients
-      if (proc0) call time_message(.false., time_gke(:, 4), ' dgdy advance')
+      call region_end('magnetic_drift_y')
 
    end subroutine advance_wdrift_and_wstar_explicit_flux_tube
 

@@ -269,6 +269,10 @@ contains
       end do
 
       ia = 1
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo, ia, nvpa) &
+      !$omp private(ikxkyz, iky, ikx, iz, is) &
+      !$omp shared(bb_vpa, code_dt, spec, kperp2, bmag, dvpa, vpa)
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -281,6 +285,7 @@ contains
          bb_vpa(nvpa, ikxkyz) = 1.0 + code_dt * spec(is)%nu(is) &
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 + 0.5 * (1.0 / dvpa + vpa(nvpa)) / dvpa)
       end do
+      !$omp end parallel do
 
    end subroutine init_vpadiff_matrix
 
@@ -331,6 +336,10 @@ contains
       ! where h'(i+1/2) = (h(i+1)-h(i))/(mu(i+1)-mu(i))
       ! left  endpoint i=1   -> mu(i-1/2) = 0
       ! right endpoint i=nmu -> h(i+1/2) = h'(i+1/2) = 0 (these are the two boundary conditions)
+      !$omp parallel do default(none) &
+      !$omp firstprivate(kxkyz_lo, ia, nmu) &
+      !$omp private(ikxkyz, iky, ikx, iz, is) &
+      !$omp shared(bb_mu, code_dt, spec, kperp2, bmag, dmu, dmu_cell, mu_cell, wgts_mu_bare)
       do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
          iky = iky_idx(kxkyz_lo, ikxkyz)
          ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -347,6 +356,7 @@ contains
             * (0.25 * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 &
                + mu_cell(nmu - 1) * (1.0 / (dmu(nmu - 1) * bmag(ia, iz)) + 1.0) / wgts_mu_bare(nmu))
       end do
+      !$omp end parallel do
 
    end subroutine init_mudiff_matrix
 
@@ -1163,10 +1173,10 @@ contains
    !****************************************************************************
    !                                      Title
    !****************************************************************************
-   subroutine advance_collisions_dougherty_explicit(g, phi, bpar, gke_rhs, time_collisions)
+   subroutine advance_collisions_dougherty_explicit(g, phi, bpar, gke_rhs)
 
-      use mp, only: proc0, mp_abort
-      use job_manage, only: time_message
+      use mp, only: mp_abort
+      use timers, only: region_start, region_end
       use redistribute, only: scatter, gather
       use grids_time, only: code_dt
       use grids_z, only: nzgrid, ntubes
@@ -1194,7 +1204,6 @@ contains
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in) :: g
       complex, dimension(:, :, -nzgrid:, :), intent(in) :: phi, bpar
       complex, dimension(:, :, -nzgrid:, :, vmu_lo%llim_proc:), intent(in out) :: gke_rhs
-      real, dimension(:, :), intent(in out) :: time_collisions
 
       ! Local variables
       integer :: is, ikxkyz, imu, iv, ivmu, ikx, iky, iz, ia, it
@@ -1213,7 +1222,7 @@ contains
          call mp_abort("collisions not currently supported for full_flux_surface=T.  Aborting.")
       end if
 
-      if (proc0) call time_message(.false., time_collisions(:, 1), ' collisions')
+      call region_start('collisions')
 
       kfac = 0.0
       if (mu_operator) kfac = kfac + 0.5
@@ -1266,13 +1275,18 @@ contains
          end do
 
          ! Remap so that (vpa,mu) local
-         if (proc0) call time_message(.false., time_collisions(:, 2), ' coll_redist')
+         call region_start('collisions_redistribute')
          call scatter(kxkyz2vmu, tmp_vmulo, gvmu)
-         if (proc0) call time_message(.false., time_collisions(:, 2), ' coll_redist')
+         call region_end('collisions_redistribute')
 
          ! Take vpa derivatives
          allocate (coll(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu, ia, vpa_operator, mu_operator) &
+         !$omp private(ikxkyz, iky, ikx, iz, is, imu, iv, tfac, mucoll) &
+         !$omp shared(gvmu, coll, spec, rho_d_clamped, bmag, dBdrho, kperp2)
          allocate (mucoll(nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1300,7 +1314,10 @@ contains
             end if
             gvmu(:, :, ikxkyz) = coll(:, :, ikxkyz)
          end do
-         deallocate (coll, mucoll)
+         !$omp end do
+         deallocate (mucoll)
+         !$omp end parallel
+         deallocate (coll)
 
          ! Remap so that (ky,kx,z,tube) local
          call gather(kxkyz2vmu, gvmu, tmp_vmulo)
@@ -1330,15 +1347,20 @@ contains
          call g_to_h(tmp_vmulo, phi, bpar, fphi)
 
          ! Remap so that (vpa,mu) local
-         if (proc0) call time_message(.false., time_collisions(:, 2), ' coll_redist')
+         call region_start('collisions_redistribute')
          call scatter(kxkyz2vmu, tmp_vmulo, gvmu)
-         if (proc0) call time_message(.false., time_collisions(:, 2), ' coll_redist')
+         call region_end('collisions_redistribute')
 
          ia = 1
 
          ! Take vpa derivatives
          allocate (coll(nvpa, nmu, kxkyz_lo%llim_proc:kxkyz_lo%ulim_alloc))
+         !$omp parallel default(none) &
+         !$omp firstprivate(kxkyz_lo, nvpa, nmu, ia, kfac, vpa_operator, mu_operator, momentum_conservation, energy_conservation) &
+         !$omp private(ikxkyz, iky, ikx, iz, is, imu, iv, mucoll) &
+         !$omp shared(gvmu, coll, spec, bmag, kperp2)
          allocate (mucoll(nmu))
+         !$omp do
          do ikxkyz = kxkyz_lo%llim_proc, kxkyz_lo%ulim_proc
             iky = iky_idx(kxkyz_lo, ikxkyz)
             ikx = ikx_idx(kxkyz_lo, ikxkyz)
@@ -1363,7 +1385,10 @@ contains
             ! before re-allocating tmp_vmulo
             gvmu(:, :, ikxkyz) = coll(:, :, ikxkyz) - 0.5 * kfac * kperp2(iky, ikx, ia, iz) * (spec(is)%smz / bmag(ia, iz))**2 * gvmu(:, :, ikxkyz)
          end do
-         deallocate (coll, mucoll)
+         !$omp end do
+         deallocate (mucoll)
+         !$omp end parallel
+         deallocate (coll)
 
          ! Remap so that (ky,kx,z,tube) local
          call gather(kxkyz2vmu, gvmu, tmp_vmulo)
@@ -1380,7 +1405,7 @@ contains
       conservative_wgts = .false.
       call set_vpa_weights(conservative_wgts)
 
-      if (proc0) call time_message(.false., time_collisions(:, 1), ' collisions')
+      call region_end('collisions')
 
    end subroutine advance_collisions_dougherty_explicit
 

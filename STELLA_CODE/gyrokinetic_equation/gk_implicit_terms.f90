@@ -45,11 +45,12 @@ module gk_implicit_terms
    private
 
    ! Work arrays of get_gke_rhs, sweep_g_zext and the routines they call, which are called for every chain of the
-   ! extended z-grid; allocated by get_chain_work_arrays at the length of the longest chain, so that they are
-   ! not allocated and freed for every chain
+   ! extended z-grid; one set per OpenMP thread, allocated by get_chain_work_arrays at the length of the longest
+   ! chain, so that they are not allocated and freed for every chain
    complex, dimension(:), allocatable :: work_rhs_fields, work_scratch2, work_dpdf_dz, work_field, work_gyro_field
    complex, dimension(:), allocatable :: work_wdrift_ext, work_pdf_cf
    integer, dimension(:), allocatable :: work_iz_from_izext, work_ikx_from_izext, work_iz_ext
+   !$omp threadprivate(work_rhs_fields, work_scratch2, work_dpdf_dz, work_field, work_gyro_field, work_wdrift_ext, work_pdf_cf, work_iz_from_izext, work_ikx_from_izext, work_iz_ext)
 
 contains
 
@@ -62,9 +63,7 @@ contains
    !****************************************************************************
    subroutine advance_implicit_terms(g, phi, apar, bpar)
 
-      use mp, only: proc0
-      use job_manage, only: time_message
-      use timers, only: time_implicit_advance
+      use timers, only: region_start, region_end
       use parallelisation_layouts, only: vmu_lo
       use parallelisation_layouts, only: iv_idx, imu_idx, is_idx
       use arrays_distribution_function, only: g1, g2
@@ -107,7 +106,7 @@ contains
 
       if (debug) write (*, *) 'implicit_solve::advance_implicit_terms'
       ! Start timer 
-      if (proc0) call time_message(.false., time_implicit_advance(:, 1), ' Implicit time advance')
+      call region_start('implicit_advance')
 
       ! =====================================================================
       ! Allocate arrays that act as source terms for the RHS of the equation
@@ -241,10 +240,10 @@ contains
          !----------------------------------------------------------------------
          if (use_deltaphi_for_response_matrix) phi = phi - phi_old
          if (use_deltaphi_for_response_matrix .and. include_bpar) bpar = bpar - bpar_old
-         if (proc0) call time_message(.false., time_implicit_advance(:, 3), ' (back substitution)')
+         call region_start('back_substitution')
          ! For Drift kinetic implicit this is full phi^{n+1, i+1}
          call invert_parstream_response(phi, apar, bpar)
-         if (proc0) call time_message(.false., time_implicit_advance(:, 3), ' (back substitution)')
+         call region_end('back_substitution')
          
          ! If using deltaphi formulation, must account for fact that phi = phi^{n+1}-phi^{n*}, but
          ! tupwnd_p should multiply phi^{n+1}
@@ -300,7 +299,7 @@ contains
       if(driftkinetic_implicit) deallocate (fields_source_ffs)
       if(driftkinetic_implicit) deallocate (phi_source_ffs, drifts_source_ffs)
 
-      if (proc0) call time_message(.false., time_implicit_advance(:, 1), ' Stream advance')
+      call region_end('implicit_advance')
 
    contains
 
@@ -328,11 +327,14 @@ contains
           
          if (debug) write (*, *) 'implicit_solve::update_pdf'
          ! Start the timer for the pdf update
-         if (proc0) call time_message(.false., time_implicit_advance(:, 2), ' (bidiagonal solve)')
+         call region_start('bidiagonal_solve')
 
-         ! The scratch arrays are allocated once, at the length of the longest chain
+         ! The scratch arrays are allocated once per thread at the length of the longest chain
          nz_ext_max = maxval(nzext)
 
+         !$omp parallel default(none) &
+         !$omp private(ivmu, iky, it, ie, nz_ext, pdf1, pdf2, phiext, bparext, aparext, aparext_new, aparext_old, phiffsext, ulim) &
+         !$omp shared(vmu_lo, neigen, ntubes, naky, nzext, nz_ext_max, g1, phi_source, apar_source, apar, apar_old, bpar_source, phi_source_ffs, include_apar, include_bpar, mod, g)
          ! pdf1 and pdf2 will be scratch arrays needed to compute the pdf itself,
          ! as well as contributions to the GK equation
          allocate (pdf1(nz_ext_max), pdf2(nz_ext_max))
@@ -356,6 +358,7 @@ contains
          ! the implicit time advance; needed to convert from g^{n} to gbar^{n}
          allocate (aparext_old(nz_ext_max)); aparext_old = 0.0
          if (present(mod)) allocate (phiffsext(nz_ext_max))
+         !$omp do collapse(3)
          do ivmu = vmu_lo%llim_proc, vmu_lo%ulim_proc
             ! Solve for the pdf, given the sources for phi and the pdf on the RHS of the GK equation
             ! we do this on set of connected zed segments at a time
@@ -393,16 +396,19 @@ contains
                      call sweep_g_zext(iky, ie, it, ivmu, pdf2(:nz_ext))
                      ! Map the pdf 'pdf2' from the extended zed domain
                      ! to the standard zed domain; the mapped pdf is called 'g'
+                     ! Every point of g belongs to one chain (ie, it), so the threads write to different points
                      call map_from_extended_zgrid(it, ie, iky, pdf2(:nz_ext), g(iky, :, :, :, ivmu))
                   end do
                end do
             end do
          end do
+         !$omp end do
          deallocate (pdf1, pdf2, phiext, aparext, aparext_new, aparext_old, bparext)
          if (present(mod)) deallocate (phiffsext)
+         !$omp end parallel
 
          ! Stop the timer for the pdf update
-         if (proc0) call time_message(.false., time_implicit_advance(:, 2), ' (bidiagonal solve)')
+         call region_end('bidiagonal_solve')
 
       end subroutine update_pdf
 
@@ -437,7 +443,7 @@ contains
       ! nz_ext is the number of grid points in this extended zed domain
       nz_ext = size(pdf)
 
-      ! Allocate the work arrays if they are shorter than the chain
+      ! Allocate the work arrays of this thread if they are shorter than the chain
       call get_chain_work_arrays(nz_ext)
 
       ! work_rhs_fields will be the contribution to the GKE RHS from the given fields
@@ -1253,7 +1259,7 @@ contains
       iv = iv_idx(vmu_lo, ivmu)
       is = is_idx(vmu_lo, ivmu)
 
-      ! Allocate the work arrays if they are shorter than the chain
+      ! Allocate the work arrays of this thread if they are shorter than the chain
       nz_ext = size(pdf)
       call get_chain_work_arrays(nz_ext)
 
@@ -1390,7 +1396,7 @@ contains
    !****************************************************************************
    !                  WORK ARRAYS OF THE SWEEP OVER THE CHAINS
    !****************************************************************************
-   ! Allocate the work arrays (see the module variables)
+   ! Allocate the work arrays of this OpenMP thread (see the module variables)
    ! if they are shorter than nz_ext, at the length of the longest chain
    !****************************************************************************
    subroutine get_chain_work_arrays(nz_ext)
@@ -1515,6 +1521,10 @@ contains
       if (debug) write (*, *) 'implicit_solve::invert_parstream_response'
 
       ! Put the fields onto the extended zed grid and use LU back substitution
+      !$omp parallel default(none) &
+      !$omp private(iky, ie, it, ulim, ikx, offset_apar, offset_bpar, nresponse_per_field, nresponse, nzp, nz_ext, fld_ext, phi_ext, apar_ext, bpar_ext, fld) &
+      !$omp shared(phi,ntubes, periodic, naky, nzext, non_twisting, response_matrix, nzgrid, nfields, include_apar, include_bpar, apar, bpar, phase_shift, neigen)
+      !$omp do
       do iky = 1, naky
          ! Avoid double counting of periodic endpoints for zonal (and any other periodic) modes.
          ! In the non-twisting flux tube a periodic chain can change kx along z, so it uses the
@@ -1598,18 +1608,24 @@ contains
                   ! Get phi_ext contribution from fld_ext and map back to normal (z, kx) grid
                   phi_ext(:nresponse_per_field) = fld_ext(:nresponse_per_field)
                   if (periodic(iky)) phi_ext(nz_ext) = phi_ext(1) / phase_shift(iky)
+                  !$omp critical (write_phi)
                   call map_from_extended_zgrid(it, ie, iky, phi_ext, phi(iky, :, :, :))
+                  !$omp end critical (write_phi)
 
                   ! If advancing apar, get apar_ext from fld_ext and map back to (z, kx) grid
                   if (include_apar) then
                      apar_ext(:nresponse_per_field) = fld_ext(offset_apar + 1:nresponse_per_field + offset_apar)
                      if (periodic(iky)) apar_ext(nz_ext) = apar_ext(1) / phase_shift(iky)
+                     !$omp critical (write_apar)
                      call map_from_extended_zgrid(it, ie, iky, apar_ext, apar(iky, :, :, :))
+                     !$omp end critical (write_apar)
                   end if
                   if (include_bpar) then
                      bpar_ext(:nresponse_per_field) = fld_ext(offset_bpar + 1:nresponse_per_field + offset_bpar)
                      if (periodic(iky)) bpar_ext(nz_ext) = bpar_ext(1) / phase_shift(iky)
+                     !$omp critical (write_bpar)
                      call map_from_extended_zgrid(it, ie, iky, bpar_ext, bpar(iky, :, :, :))
+                     !$omp end critical (write_bpar)
                   end if
 
                   deallocate (fld_ext)
@@ -1620,6 +1636,7 @@ contains
             end do
          end if
       end do
+      !$omp end parallel
 
    end subroutine invert_parstream_response
 
