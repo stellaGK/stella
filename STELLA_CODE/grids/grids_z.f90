@@ -52,7 +52,7 @@ module grids_z
    public :: delzed
    public :: get_total_arc_length
    public :: get_arc_length_grid
-   public :: nzed, nperiod, ntubes, shat_zero, dkx_over_dky
+   public :: nzed, nperiod, ntubes, shat_zero
    public :: zed_equal_arc, grad_x_grad_y_zero
    public :: initialised_grids_z
 
@@ -62,7 +62,7 @@ module grids_z
    integer :: nzed, nzgrid, nztot, nz2pi
    integer :: nperiod, ntubes
    logical :: zed_equal_arc
-   real :: shat_zero, grad_x_grad_y_zero, dkx_over_dky
+   real :: shat_zero, grad_x_grad_y_zero
    real, dimension(:), allocatable :: zed, delzed
    integer :: boundary_option_switch
    
@@ -92,7 +92,7 @@ contains
       ! Read the "z_grid" and "z_boundary_condition" namelists in the input file
       call read_namelist_z_grid(nzed, nzgrid, nperiod, ntubes, zed_equal_arc)
       call read_namelist_z_boundary_condition (boundary_option_switch, &
-         shat_zero, grad_x_grad_y_zero, dkx_over_dky)
+         shat_zero, grad_x_grad_y_zero)
       
       ! Broadcast the parameters to all processors
       call broadcast_parameters
@@ -113,7 +113,6 @@ contains
          call broadcast(shat_zero)
          call broadcast(boundary_option_switch)
          call broadcast(grad_x_grad_y_zero)
-         call broadcast(dkx_over_dky)
 
       end subroutine broadcast_parameters
 

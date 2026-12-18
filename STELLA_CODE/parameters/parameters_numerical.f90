@@ -51,12 +51,12 @@ module parameters_numerical
    ! Numerical algorithms
    public :: explicit_algorithm_switch
    public :: flip_flop
-   public :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
+   public :: stream_implicit, driftkinetic_implicit
    public :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
    public :: drifts_implicit
    public :: include_explicit_step, explicit_gk_terms
    public :: include_implicit_step, implicit_mirror_or_streaming
-   public :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
+   public :: use_deltaphi_for_response_matrix
    public :: split_parallel_dynamics
 
    ! numerical_upwinding_for_derivatives
@@ -88,7 +88,7 @@ module parameters_numerical
    ! Numerical algorithms
    integer :: explicit_algorithm_switch
    logical :: flip_flop
-   logical :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
+   logical :: stream_implicit, driftkinetic_implicit
    logical :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
    logical :: drifts_implicit
 
@@ -103,7 +103,7 @@ module parameters_numerical
    ! <fully_implicit> = .not. <include_explicit_step> and <fully_explicit> = .not. <include_implicit_step>
    logical :: include_explicit_step, explicit_gk_terms
    logical :: include_implicit_step, implicit_mirror_or_streaming
-   logical :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
+   logical :: use_deltaphi_for_response_matrix
    
    ! if split_parallel_dynamics = .true. (default), use operator splitting
    ! to treat parallel streaming and mirror term separately
@@ -153,9 +153,8 @@ contains
       if (proc0) call read_namelist_time_step(delt, delt_option_switch, delt_max, delt_min, &
          cfl_cushion_upper, cfl_cushion_middle, cfl_cushion_lower)
       if (proc0) call read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, &
-         stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
+         stream_implicit, driftkinetic_implicit, &
          mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-         maxwellian_inside_zed_derivative, &
          use_deltaphi_for_response_matrix, split_parallel_dynamics)
       if (proc0) call read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind)
       if (proc0) call read_namelist_flux_annulus(nitt)
@@ -353,8 +352,6 @@ contains
          call broadcast(explicit_algorithm_switch)
          call broadcast(flip_flop)
          call broadcast(stream_implicit)
-         call broadcast(stream_iterative_implicit)
-         call broadcast(stream_matrix_inversion)
          call broadcast(driftkinetic_implicit)
          call broadcast(mirror_implicit)
          call broadcast(mirror_semi_lagrange)
@@ -364,7 +361,6 @@ contains
          call broadcast(include_implicit_step)
          call broadcast(explicit_gk_terms)
          call broadcast(include_explicit_step)
-         call broadcast(maxwellian_inside_zed_derivative)
          call broadcast(use_deltaphi_for_response_matrix)
          call broadcast(split_parallel_dynamics)
 

@@ -136,9 +136,6 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         #------------------- time_advance_knobs --> numerical_algorithms ------------------
         'time_advance_knobs:explicit_option:rk3'    : 'numerical_algorithms:explicit_algorithm:rk3',
         'time_advance_knobs:flip_flop:False'        : 'numerical_algorithms:flip_flop:False',
-        'numerical_algorithms:stream_iterative_implicit:DOESNT EXIST YET' : 'numerical_algorithms:stream_iterative_implicit:False',
-        'numerical_algorithms:fully_implicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_implicit:False',
-        'numerical_algorithms:fully_explicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_explicit:False',
         'numerical_algorithms:split_parallel_dynamics:DOESNT EXIST YET' : 'numerical_algorithms:split_parallel_dynamics:False',
         'numerical_algorithms:use_deltaphi_for_response_matrix:DOESNT EXIST YET' : 'numerical_algorithms:use_deltaphi_for_response_matrix:False',
         'numerical_algorithms:maxwellian_normalization:DOESNT EXIST YET' : 'numerical_algorithms:maxwellian_normalization:False',
@@ -284,9 +281,6 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         #-------------------------- parameters_physics -------------------------
         'parameters_physics:explicit_option:rk3'    : 'numerical_algorithms:explicit_algorithm:rk3',
         'parameters_physics:flip_flop:False'        : 'numerical_algorithms:flip_flop:False',
-        'parameters_physics:stream_iterative_implicit:DOESNT EXIST YET' : 'numerical_algorithms:stream_iterative_implicit:False',
-        'parameters_physics:fully_implicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_implicit:False',
-        'parameters_physics:fully_explicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_explicit:False',
         'parameters_physics:split_parallel_dynamics:DOESNT EXIST YET' : 'numerical_algorithms:split_parallel_dynamics:False',
         'parameters_physics:use_deltaphi_for_response_matrix:DOESNT EXIST YET' : 'numerical_algorithms:use_deltaphi_for_response_matrix:False',
         'parameters_physics:maxwellian_normalization:DOESNT EXIST YET' : 'numerical_algorithms:maxwellian_normalization:False',
@@ -409,7 +403,6 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         'zgrid_parameters:boundary_option:zero'     : 'z_boundary_condition:boundary_option:zero',
         'zgrid_parameters:shat_zero:1e-05'          : 'z_boundary_condition:shat_zero:1e-05',
         'zgrid_parameters:grad_x_grad_y_zero:1e-05' : 'z_boundary_condition:grad_x_grad_y_zero:1e-05',
-        'z_boundary_condition:dkx_over_dky:DOESNT EXIST YET' : 'z_boundary_condition:dkx_over_dky:-1.0',
         #------------------- vpamu_grids_parameters --> velocity_grids ------------------
         'vpamu_grids_parameters:nvgrid:24'          : 'velocity_grids:nvgrid:24',
         'vpamu_grids_parameters:vpa_max:3.0'        : 'velocity_grids:vpa_max:3.0',
@@ -1121,7 +1114,14 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         # Remove variables which are no longer read by stella, since stella aborts on unknown variables
         removed_variables = ['multibox_parameters:comm_at_init', 'numerical_algorithms:maxwellian_normalization',
             'debug_flags:ffs_solve_debug', 'debug_flags:fs_solve_debug', 'collisions_fokker_planck:cfac2',
-            'collisions_fokker_planck:nvel_local']
+            'collisions_fokker_planck:nvel_local',
+            # Removed in Dec 2026, since stella read them but never used them
+            'numerical_algorithms:maxwellian_inside_zed_derivative', 'numerical_algorithms:stream_matrix_inversion',
+            'numerical_algorithms:stream_iterative_implicit', 'z_boundary_condition:dkx_over_dky',
+            'debug_flags:debug_test_gyro_average',
+            # Removed in Dec 2026, since stella always overwrote them: it decides itself whether the explicit and
+            # implicit parts of the time step are advanced (include_explicit_step and include_implicit_step)
+            'numerical_algorithms:fully_implicit', 'numerical_algorithms:fully_explicit']
         for namelist_variable in removed_variables:
             namelist, variable = namelist_variable.split(':')
             if namelist in input_parameters.keys():

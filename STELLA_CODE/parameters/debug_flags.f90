@@ -42,7 +42,6 @@ module debug_flags
    public :: print_extra_info_to_terminal
 
    ! Extra debug flags used when developing new routines
-   public :: debug_test_gyro_average
    public :: calculations_debug
 
    ! Debug flug for debugging full flux surface
@@ -99,7 +98,6 @@ module debug_flags
    logical :: print_extra_info_to_terminal = .false.
 
    ! Extra debug flags used when developing new routines
-   logical :: debug_test_gyro_average = .false.
    logical :: calculations_debug = .false.
 
 contains
@@ -124,7 +122,7 @@ contains
          diagnostics_all_debug, diagnostics_parameters, diagnostics_fluxes_fluxtube_debug, &
          diagnostics_omega_debug, diagnostics_debug, dist_fn_debug,&
          gyro_averages_debug, fluxes_debug, geometry_debug,  const_alpha_geo, print_extra_info_to_terminal, &
-         debug_test_gyro_average, calculations_debug, parallelisation_debug)
+         calculations_debug, parallelisation_debug)
 
       ! Broadcast the parameters to all processors
       call broadcast_parameters
@@ -132,7 +130,6 @@ contains
       ! Most debug flags only control write messages, which we only want to see on proc0
       ! Exceptions are debug flags that control routines like:
       !     - const_alpha_geo
-      !     - debug_test_gyro_average
       !     - calculations_debug
       !     - parallelisation_debug
       ! Turn off debug flags if not on proc0
@@ -195,7 +192,6 @@ contains
          call broadcast(geometry_debug)
          call broadcast(const_alpha_geo)
          call broadcast(print_extra_info_to_terminal)
-         call broadcast(debug_test_gyro_average)
          call broadcast(calculations_debug)
          call broadcast(parallelisation_debug)
 
