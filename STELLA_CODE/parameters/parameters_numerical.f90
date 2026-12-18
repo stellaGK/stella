@@ -27,6 +27,10 @@ module parameters_numerical
    use namelist_parameters_numerical, only: explicit_algorithm_ssp93
    use namelist_parameters_numerical, only: explicit_algorithm_rk64
 
+   ! Read the parameters for <zed_scheme_switch> from namelist_parameters_numerical.f90
+   use namelist_parameters_numerical, only: zed_scheme_cell_centred_2nd
+   use namelist_parameters_numerical, only: zed_scheme_central_4th
+
    implicit none
    
    ! Although the parameters are available through namelist_species
@@ -57,11 +61,13 @@ module parameters_numerical
    public :: fully_implicit, fully_explicit
    public :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
    public :: split_parallel_dynamics
+   public :: zed_scheme_switch, zed_scheme_cell_centred_2nd, zed_scheme_central_4th, zed_central_4th
 
    ! numerical_upwinding_for_derivatives
    public :: time_upwind, time_upwind_plus, time_upwind_minus
    public :: zed_upwind, zed_upwind_plus, zed_upwind_minus
    public :: vpa_upwind
+   public :: zed_dissipation
 
    ! Flux annulus options
    public :: nitt
@@ -96,10 +102,15 @@ module parameters_numerical
    ! to treat parallel streaming and mirror term separately
    logical :: split_parallel_dynamics
 
+   ! Discretisation in z of the implicit parallel streaming; <zed_central_4th> = (zed_scheme = 'central_4th')
+   integer :: zed_scheme_switch
+   logical :: zed_central_4th
+
    ! numerical_upwinding_for_derivatives
    real :: time_upwind, time_upwind_plus, time_upwind_minus
    real :: zed_upwind, zed_upwind_plus, zed_upwind_minus
    real :: vpa_upwind
+   real :: zed_dissipation
 
    ! Extra - need to move
    integer :: nitt
@@ -143,8 +154,9 @@ contains
          stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
          mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
          fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-         use_deltaphi_for_response_matrix, split_parallel_dynamics)
-      if (proc0) call read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind)
+         use_deltaphi_for_response_matrix, split_parallel_dynamics, zed_scheme_switch)
+      if (proc0) call read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind, &
+         zed_dissipation)
       if (proc0) call read_namelist_flux_annulus(nitt)
       
       ! Check the numerical inputs
@@ -274,6 +286,22 @@ contains
          zed_upwind_plus = 0.5 * (1.0 + zed_upwind)
          zed_upwind_minus = 0.5 * (1.0 - zed_upwind)
          
+         ! The fourth-order scheme in z replaces the implicit solve of the parallel streaming, so it needs stream_implicit;
+         ! the other restrictions (full flux surface, non-twisting flux tube, radial variation) are checked
+         ! in init_parallel_streaming, once the grids are known
+         zed_central_4th = (zed_scheme_switch == zed_scheme_central_4th)
+         if (zed_central_4th) then
+            if (.not. stream_implicit .or. .not. include_parallel_streaming) then
+               write (*, *) "zed_scheme = 'central_4th' is only implemented for the implicit parallel streaming"
+               write (*, *) '(stream_implicit = .true. and include_parallel_streaming = .true.).'
+               error = .true.
+            end if
+            if (zed_dissipation < 0.0) then
+               write (*, *) 'zed_dissipation must be positive or zero.'
+               error = .true.
+            end if
+         end if
+
          if (.not. include_mirror) mirror_implicit = .false.
          
          if (.not. include_parallel_streaming) then
@@ -364,6 +392,8 @@ contains
          call broadcast(maxwellian_inside_zed_derivative)
          call broadcast(use_deltaphi_for_response_matrix)
          call broadcast(split_parallel_dynamics)
+         call broadcast(zed_scheme_switch)
+         call broadcast(zed_central_4th)
 
          ! numerical_upwinding_for_derivatives
          call broadcast(time_upwind_plus)
@@ -373,6 +403,7 @@ contains
          call broadcast(zed_upwind)
          call broadcast(vpa_upwind)
          call broadcast(time_upwind)
+         call broadcast(zed_dissipation)
 
          ! Extra - need to move
          call broadcast(nitt)

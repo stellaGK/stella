@@ -35,11 +35,13 @@
 !     split_parallel_dynamics = .true.
 !     maxwellian_inside_zed_derivative = .false.
 !     use_deltaphi_for_response_matrix = .false.
+!     zed_scheme = 'cell_centred_2nd'
 !   
 !   numerical_upwinding_for_derivatives
 !     zed_upwind = 0.02 (0.0 if include_apar = .true.)
 !     vpa_upwind = 0.02
 !     time_upwind = 0.02
+!     zed_dissipation = 0.02
 ! 
 !   flux_annulus
 !     nitt = 1
@@ -57,6 +59,10 @@
 !      = SSP(3,2), SSP(4,2), SSP(5,2), SSP(4,3), SSP(9,3)
 !    - Six-stage, fourth-order Runge-Kutta: {rk64} (RK4M / RK6-4,
 !      arXiv:1403.7402)
+! 
+! Text options for <zed_scheme> (discretisation in z of the implicit parallel streaming):
+!    - Second-order cell-centred scheme of the stella JCP 2019: {cell_centred_2nd, default}
+!    - Fourth-order central scheme on the grid points (summation by parts): {central_4th}
 ! 
 ! For each namelists two (or three) routines exist:
 !    - set_default_parameters_<namelist>
@@ -88,6 +94,9 @@ module namelist_parameters_numerical
    public :: explicit_algorithm_ssp32, explicit_algorithm_ssp42, explicit_algorithm_ssp52
    public :: explicit_algorithm_ssp43, explicit_algorithm_ssp93, explicit_algorithm_rk64
 
+   ! Parameters need to be public (zed_scheme)
+   public :: zed_scheme_cell_centred_2nd, zed_scheme_central_4th
+
    private
 
    ! Create parameters for <delt_option>
@@ -105,6 +114,10 @@ module namelist_parameters_numerical
    integer, parameter :: explicit_algorithm_ssp43 = 8
    integer, parameter :: explicit_algorithm_ssp93 = 9
    integer, parameter :: explicit_algorithm_rk64 = 10
+
+   ! Create parameters for <zed_scheme>
+   integer, parameter :: zed_scheme_cell_centred_2nd = 1
+   integer, parameter :: zed_scheme_central_4th = 2
 
    ! These variables are used in every single subroutine, so make them global
    integer :: in_file
@@ -285,7 +298,7 @@ contains
       stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
       mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
       fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-      use_deltaphi_for_response_matrix, split_parallel_dynamics)
+      use_deltaphi_for_response_matrix, split_parallel_dynamics, zed_scheme_switch)
 
       use mp, only: proc0
 
@@ -298,9 +311,11 @@ contains
       logical, intent(out) :: drifts_implicit, fully_implicit, fully_explicit, flip_flop
       logical, intent(out) :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
       logical, intent(out) :: split_parallel_dynamics
+      integer, intent(out) :: zed_scheme_switch
 
-      ! Local variable to set <explicit_algorithm_switch>
+      ! Local variables to set <explicit_algorithm_switch> and <zed_scheme_switch>
       character(30) :: explicit_algorithm
+      character(30) :: zed_scheme
       
       !-------------------------------------------------------------------------
 
@@ -333,6 +348,7 @@ contains
          maxwellian_inside_zed_derivative = .false.
          use_deltaphi_for_response_matrix = .false.
          split_parallel_dynamics = .true.
+         zed_scheme = 'cell_centred_2nd'
 
      end subroutine set_default_parameters_numerical_algorithms
 
@@ -360,13 +376,19 @@ contains
            text_option('ssp43', explicit_algorithm_ssp43), &
            text_option('ssp93', explicit_algorithm_ssp93), &
            text_option('rk64', explicit_algorithm_rk64)/)
+
+         ! Link text options for <zed_scheme> to an integer value
+         type(text_option), dimension(3), parameter :: zedschemeopts = &
+           (/text_option('default', zed_scheme_cell_centred_2nd), &
+           text_option('cell_centred_2nd', zed_scheme_cell_centred_2nd), &
+           text_option('central_4th', zed_scheme_central_4th)/)
            
          ! Variables in the <numerical_algorithms> namelist
          namelist /numerical_algorithms/ explicit_algorithm, flip_flop, &
             stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
             mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
             fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-            use_deltaphi_for_response_matrix, split_parallel_dynamics
+            use_deltaphi_for_response_matrix, split_parallel_dynamics, zed_scheme
          
          !----------------------------------------------------------------------
 
@@ -377,6 +399,10 @@ contains
          ! Read the text option in <explicit_algorithm> and store it in <explicit_algorithm_switch>
          call get_option_value(explicit_algorithm, explicitopts, explicit_algorithm_switch, &
              ierr, 'explicit_algorithm in parameters_numerical')
+
+         ! Read the text option in <zed_scheme> and store it in <zed_scheme_switch>
+         call get_option_value(zed_scheme, zedschemeopts, zed_scheme_switch, &
+             ierr, 'zed_scheme in parameters_numerical')
 
      end subroutine read_input_file_numerical_algorithms
 
@@ -405,6 +431,7 @@ contains
          write (unit, '(A, L1)') '  maxwellian_inside_zed_derivative = ', maxwellian_inside_zed_derivative
          write (unit, '(A, L1)') '  use_deltaphi_for_response_matrix = ', use_deltaphi_for_response_matrix
          write (unit, '(A, L1)') '  split_parallel_dynamics = ', split_parallel_dynamics
+         write (unit, '(A, A, A)') '  zed_scheme = "', trim(zed_scheme), '"'
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 
@@ -415,7 +442,8 @@ contains
    !****************************************************************************
    !                NUMERICAL UPWINDING FOR DERIVATIVES OPTIONS                !
    !****************************************************************************
-   subroutine read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind) 
+   subroutine read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind, &
+      zed_dissipation)
 
       use mp, only: proc0
 
@@ -426,6 +454,7 @@ contains
 
       ! Variables that are read from the input file
       real, intent (out) :: time_upwind, zed_upwind, vpa_upwind
+      real, intent (out) :: zed_dissipation
       
       !-------------------------------------------------------------------------
 
@@ -444,6 +473,8 @@ contains
          time_upwind = 0.02
          zed_upwind = 0.02
          vpa_upwind = 0.02
+         ! Fourth-order hyperdiffusion in z of zed_scheme = 'central_4th', see calculations_sbp_zed.f90
+         zed_dissipation = 0.02
 
          ! With A_parallel, upwinding the parallel streaming damps the kinetic-ballooning mode, increasingly so
          ! at low ky (the error scales as zed_upwind * delzed / ky^2), so it is switched off by default
@@ -457,7 +488,7 @@ contains
          use file_utils, only: input_unit_exist
          implicit none
 
-         namelist /numerical_upwinding_for_derivatives/ time_upwind, zed_upwind, vpa_upwind
+         namelist /numerical_upwinding_for_derivatives/ time_upwind, zed_upwind, vpa_upwind, zed_dissipation
          in_file = input_unit_exist('numerical_upwinding_for_derivatives', dexist)
          if (dexist) read (unit=in_file, nml=numerical_upwinding_for_derivatives)
 
@@ -476,6 +507,7 @@ contains
          write (unit, '(A, F0.4)') '  time_upwind = ', time_upwind
          write (unit, '(A, F0.4)') '  zed_upwind = ', zed_upwind
          write (unit, '(A, F0.4)') '  vpa_upwind = ', vpa_upwind
+         write (unit, '(A, F0.4)') '  zed_dissipation = ', zed_dissipation
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 

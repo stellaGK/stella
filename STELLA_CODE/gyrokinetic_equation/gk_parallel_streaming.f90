@@ -8,6 +8,11 @@
 ! In this module the parallel streaming coefficient is defined as:
 !        <stream> = - v_{th,s} * vpa * b . ∇z  * code_dt/dz
 ! 
+! With zed_scheme = 'central_4th' the implicit streaming is discretised on the grid
+! points with the fourth-order central (SBP) scheme of calculations_sbp_zed.f90: then
+! nothing is cell-centred (<center_zed> does nothing) and the z-derivatives on the
+! extended z-grid use the fourth-order operator of that scheme.
+! 
 !###############################################################################
 module gk_parallel_streaming
 
@@ -77,6 +82,9 @@ contains
       use parameters_physics, only: include_parallel_streaming, radial_variation
       use parameters_physics, only: full_flux_surface
       use parameters_physics, only: streamknob
+      use parameters_numerical, only: zed_central_4th
+      use grids_kxky, only: non_twisting
+      use mp, only: mp_abort
 
       implicit none
 
@@ -91,6 +99,20 @@ contains
       if (initialised_parallel_streaming) return
       initialised_parallel_streaming = .true.
       if (debug) write (6, *) 'parallel_streaming::init_parallel_streaming'
+
+      ! The fourth-order scheme in z is only implemented for the implicit streaming of flux tubes with twist-and-shift
+      ! (or periodic, or zero) boundary conditions
+      if (zed_central_4th) then
+         if (full_flux_surface .or. driftkinetic_implicit) then
+            call mp_abort("zed_scheme = 'central_4th' is not implemented for full flux surface simulations. Aborting.")
+         end if
+         if (non_twisting) then
+            call mp_abort("zed_scheme = 'central_4th' is not implemented for the non-twisting flux tube. Aborting.")
+         end if
+         if (radial_variation) then
+            call mp_abort("zed_scheme = 'central_4th' is not implemented with radial variation. Aborting.")
+         end if
+      end if
 
       ! ========================================================================
       if (.not. allocated(stream)) allocate (stream(nalpha, -nzgrid:nzgrid, nvpa, nspec)); stream = 0.
@@ -201,6 +223,7 @@ contains
 
       ! ========================================================================
       ! Create centered arrays, which are needed for implicit advance
+      ! (with the fourth-order scheme in z, <center_zed> does nothing and these arrays stay on the grid points)
       if (stream_implicit .or. driftkinetic_implicit) then
          call init_invert_stream_operator
          if (.not. allocated(stream_c)) allocate (stream_c(-nzgrid:nzgrid, nvpa, nspec))
@@ -794,10 +817,16 @@ contains
    !****************************************************************************
    !                      Get d./dz on the extended zed-domain
    !****************************************************************************
-   subroutine get_zed_derivative_extended_domain(iv, f, f_left, f_right, df_dz)
+   ! With zed_scheme = 'central_4th' the fourth-order derivative at the grid points is used,
+   ! which needs the ky index <iky> to know whether the chain is periodic.
+   !****************************************************************************
+   subroutine get_zed_derivative_extended_domain(iv, f, f_left, f_right, df_dz, iky)
 
       use grids_z, only: delzed
       use calculations_finite_differences, only: fd_cell_centers_zed
+      use calculations_sbp_zed, only: sbp_zed_derivative
+      use parameters_numerical, only: zed_central_4th, zed_dissipation
+      use grids_extended_zgrid, only: periodic, phase_shift
 
       implicit none
 
@@ -805,8 +834,16 @@ contains
       complex, dimension(:), intent(in) :: f
       complex, intent(in) :: f_left, f_right
       complex, dimension(:), intent(out) :: df_dz
+      integer, intent(in), optional :: iky
 
       !-------------------------------------------------------------------------
+
+      if (zed_central_4th) then
+         ! stream_sign > 0 corresponds to a negative advection speed
+         call sbp_zed_derivative(f, delzed(0), -stream_sign(iv), zed_dissipation, &
+            periodic(iky), phase_shift(iky), df_dz)
+         return
+      end if
 
       call fd_cell_centers_zed(1, f, delzed(0), stream_sign(iv), f_left, f_right, df_dz)
 
@@ -826,7 +863,7 @@ contains
       use grids_extended_zgrid, only: fill_zed_ghost_zones
       use grids_extended_zgrid, only: zed_operator_along_chains, zop_upwind3, zop_centered2, zop_fd_cell_centers, zop_cell_centers
       use grids_kxky, only: non_twisting
-      use parameters_numerical, only: zed_upwind
+      use parameters_numerical, only: zed_upwind, zed_central_4th
 
       implicit none
 
@@ -839,6 +876,9 @@ contains
       complex, dimension(:, :, :, :), allocatable :: gcentred
 
       !-------------------------------------------------------------------------
+
+      ! The fourth-order scheme in z works on the grid points
+      if (zed_central_4th) return
 
       allocate (gc(nakx, -nzgrid:nzgrid, ntubes))
 
@@ -884,6 +924,7 @@ contains
    subroutine center_zed_segment_real(iv, f, llim)
 
       use parameters_numerical, only: zed_upwind_plus, zed_upwind_minus
+      use parameters_numerical, only: zed_central_4th
 
       integer, intent(in) :: iv, llim
       real, dimension(llim:), intent(in out) :: f
@@ -891,6 +932,9 @@ contains
       integer :: ulim
 
       !-------------------------------------------------------------------------
+
+      ! The fourth-order scheme in z works on the grid points
+      if (zed_central_4th) return
 
       ulim = llim + size(f) - 1
 
@@ -915,6 +959,7 @@ contains
 
       use parameters_numerical, only: zupwnd_p => zed_upwind_plus
       use parameters_numerical, only: zupwnd_m => zed_upwind_minus
+      use parameters_numerical, only: zed_central_4th
 
       integer, intent(in) :: iv, llim
       complex, dimension(llim:), intent(in out) :: f
@@ -923,6 +968,9 @@ contains
       integer :: ulim
 
       !-------------------------------------------------------------------------
+
+      ! The fourth-order scheme in z works on the grid points
+      if (zed_central_4th) return
 
       ulim = llim + size(f) - 1
 

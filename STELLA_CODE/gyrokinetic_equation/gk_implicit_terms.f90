@@ -48,7 +48,8 @@ module gk_implicit_terms
    ! extended z-grid; allocated by get_chain_work_arrays at the length of the longest chain, so that they are
    ! not allocated and freed for every chain
    complex, dimension(:), allocatable :: work_rhs_fields, work_scratch2, work_dpdf_dz, work_field, work_gyro_field
-   complex, dimension(:), allocatable :: work_wdrift_ext, work_pdf_cf
+   complex, dimension(:), allocatable :: work_wdrift_ext, work_pdf_cf, work_w_ext
+   real, dimension(:), allocatable :: work_ths_ext
    integer, dimension(:), allocatable :: work_iz_from_izext, work_ikx_from_izext, work_iz_ext
 
 contains
@@ -590,7 +591,7 @@ contains
          call fill_zext_ghost_zones(iky, scratch, scratch_left, scratch_right)
 
          ! Obtain the zed derivative of <phi> (stored in scratch) and store in rhs
-         call get_zed_derivative_extended_domain(iv, scratch, scratch_left, scratch_right, rhs)
+         call get_zed_derivative_extended_domain(iv, scratch, scratch_left, scratch_right, rhs, iky)
 
          ! Center the Maxwellian factor in mu and store in dummy variable z_scratch
          if(driftkinetic_implicit) then
@@ -763,7 +764,7 @@ contains
          call fill_zext_ghost_zones(iky, scratch, scratch_left, scratch_right)
 
          ! Obtain the zed derivative of <bpar> (stored in scratch) and store in work_scratch2
-         call get_zed_derivative_extended_domain(iv, scratch, scratch_left, scratch_right, work_scratch2(:nz_ext))
+         call get_zed_derivative_extended_domain(iv, scratch, scratch_left, scratch_right, work_scratch2(:nz_ext), iky)
 
          ! Center Maxwellian factor in mu and store in dummy variable z_scratch
          z_scratch = maxwell_mu(ia, :, imu, is)
@@ -1155,7 +1156,7 @@ contains
       call fill_zext_ghost_zones(iky, pdf, pdf_left, pdf_right)
 
       ! Obtain the zed derivative of the pdf and store in work_dpdf_dz
-      call get_zed_derivative_extended_domain(iv, pdf, pdf_left, pdf_right, work_dpdf_dz(:nz_ext))
+      call get_zed_derivative_extended_domain(iv, pdf, pdf_left, pdf_right, work_dpdf_dz(:nz_ext), iky)
 
       ! Compute the z-independent factor appearing in front of the d(pdf)/dz term on the RHS of the Gk equation
       constant_factor = -code_dt * spec(is)%stm_psi0 * vpa(iv) * time_upwind_minus
@@ -1235,6 +1236,8 @@ contains
       use grids_extended_zgrid, only: periodic, phase_shift
       use gk_parallel_streaming, only: stream_sign, stream_c
       use parallelisation_layouts, only: vmu_lo, iv_idx, is_idx
+      use parameters_numerical, only: zed_central_4th, zed_dissipation
+      use calculations_sbp_zed, only: sbp_zed_implicit_solve
 
       implicit none
 
@@ -1297,6 +1300,25 @@ contains
             work_iz_ext(izext) = izext_iz(izext, ie, iky)
          end do
       end if
+
+      ! Fourth-order scheme in z: solve w g - theta * stream * dg/dz = rhs at the grid points of the chain
+      ! with the fourth-order operator of calculations_sbp_zed.f90, which is a band solve
+      if (zed_central_4th) then
+         call map_to_iz_ikx_from_izext(iky, ie, work_iz_from_izext(:nz_ext), work_ikx_from_izext(:nz_ext))
+         do izext = 1, nz_ext
+            work_ths_ext(izext) = time_upwind_plus * stream_c(work_iz_from_izext(izext), iv, is)
+         end do
+         if (drifts_implicit) then
+            work_w_ext(:nz_ext) = 1.0 + time_upwind_plus * work_wdrift_ext(:nz_ext)
+         else
+            work_w_ext(:nz_ext) = 1.0
+         end if
+         ! stream_sign > 0 corresponds to a negative advection speed
+         call sbp_zed_implicit_solve(work_w_ext(:nz_ext), work_ths_ext(:nz_ext), delzed(0), -sgn, &
+            zed_dissipation, periodic(iky), phase_shift(iky), pdf)
+         return
+      end if
+
       ! The case of periodic BC must be treated separately from the zero-incoming-BC case
       if (periodic(iky)) then
          ! To enforce periodicity, decompose the pdf into a particular integral
@@ -1406,11 +1428,11 @@ contains
       if (allocated(work_rhs_fields)) then
          if (size(work_rhs_fields) >= nz_ext) return
          deallocate (work_rhs_fields, work_scratch2, work_dpdf_dz, work_field, work_gyro_field, work_wdrift_ext, work_pdf_cf)
-         deallocate (work_iz_from_izext, work_ikx_from_izext, work_iz_ext)
+         deallocate (work_iz_from_izext, work_ikx_from_izext, work_iz_ext, work_w_ext, work_ths_ext)
       end if
       n = max(nz_ext, maxval(nzext))
       allocate (work_rhs_fields(n), work_scratch2(n), work_dpdf_dz(n), work_field(n), work_gyro_field(n), work_wdrift_ext(n), work_pdf_cf(n))
-      allocate (work_iz_from_izext(n), work_ikx_from_izext(n), work_iz_ext(n))
+      allocate (work_iz_from_izext(n), work_ikx_from_izext(n), work_iz_ext(n), work_w_ext(n), work_ths_ext(n))
 
    end subroutine get_chain_work_arrays
 
