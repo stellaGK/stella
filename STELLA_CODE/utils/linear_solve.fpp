@@ -21,10 +21,8 @@
 ! The LAPACK routines of the precision of stella are called: d/z with double
 ! precision (the default), s/c otherwise. PLASMA needs double precision.
 !
-! A singular matrix is still factorised: its zero pivots, i.e., zeros on the
-! diagonal of U, are replaced by a small number, so that the solves do not give
-! NaNs or Infs. This is the factorisation of a nearby matrix, since LAPACK
-! leaves the column of L below a zero pivot zero.
+! stella aborts on a singular matrix (a zero pivot, i.e., a zero on the
+! diagonal of U), since the solves with its factors would give NaNs or Infs.
 !###############################################################################
 module linear_solve
 
@@ -55,9 +53,6 @@ module linear_solve
       module procedure lu_inverse_complex
    end interface
 
-   ! The value of the zero pivots of a singular matrix
-   real, parameter :: zero_pivot = 1.0e-20
-
    ! The number of columns of lu in a block of <lu_back_substitution_team>
    integer, parameter :: team_block = 128
 
@@ -85,7 +80,6 @@ contains
 
       integer :: n, info
 #ifdef PLASMA
-      real, dimension(:, :), allocatable :: a
       integer(c_int), dimension(size(lu, 1)) :: ipiv
 #endif
 
@@ -95,16 +89,11 @@ contains
 
 #ifdef PLASMA
       if (plasma_usable()) then
-         ! plasma_dgetrf does not return the factors of a singular matrix, which
-         ! are then computed by LAPACK
-         a = lu
          info = plasma_dgetrf(int(n, c_int), int(n, c_int), lu, int(n, c_int), ipiv)
-         if (info == 0) then
-            idx(1:n) = ipiv
-            d = permutation_sign(idx, n)
-            return
-         end if
-         lu = a
+         if (info /= 0) call abort_lu_decomposition('plasma_dgetrf', info, n)
+         idx(1:n) = ipiv
+         d = permutation_sign(idx, n)
+         return
       end if
 #endif
 
@@ -113,7 +102,7 @@ contains
       else
          call sgetrf(n, n, lu, size(lu, 1), idx, info)
       end if
-      if (info > 0) call replace_zero_pivots_real(lu, n)
+      if (info /= 0) call abort_lu_decomposition('?getrf', info, n)
       d = permutation_sign(idx, n)
 
    end subroutine lu_decomposition_real
@@ -133,7 +122,6 @@ contains
 
       integer :: n, info
 #ifdef PLASMA
-      complex, dimension(:, :), allocatable :: a
       integer(c_int), dimension(size(lu, 1)) :: ipiv
 #endif
 
@@ -143,16 +131,11 @@ contains
 
 #ifdef PLASMA
       if (plasma_usable()) then
-         ! plasma_zgetrf does not return the factors of a singular matrix, which
-         ! are then computed by LAPACK
-         a = lu
          info = plasma_zgetrf(int(n, c_int), int(n, c_int), lu, int(n, c_int), ipiv)
-         if (info == 0) then
-            idx(1:n) = ipiv
-            d = permutation_sign(idx, n)
-            return
-         end if
-         lu = a
+         if (info /= 0) call abort_lu_decomposition('plasma_zgetrf', info, n)
+         idx(1:n) = ipiv
+         d = permutation_sign(idx, n)
+         return
       end if
 #endif
 
@@ -161,46 +144,43 @@ contains
       else
          call cgetrf(n, n, lu, size(lu, 1), idx, info)
       end if
-      if (info > 0) call replace_zero_pivots_complex(lu, n)
+      if (info /= 0) call abort_lu_decomposition('?getrf', info, n)
       d = permutation_sign(idx, n)
 
    end subroutine lu_decomposition_complex
 
    !****************************************************************************
-   ! Replace the zeros on the diagonal of U of a singular matrix, see the top of
-   ! this module
+   ! Abort when the LU decomposition fails: info > 0 is a singular matrix (a zero
+   ! pivot), info < 0 an invalid argument. mp_abort only prints on proc0, while
+   ! every process factorises its own matrices, so the message is also written
+   ! to the standard error of this process.
    !****************************************************************************
-   subroutine replace_zero_pivots_real(lu, n)
+   subroutine abort_lu_decomposition(routine, info, n)
+
+      use, intrinsic :: iso_fortran_env, only: stderr => error_unit
+      use mp, only: mp_abort, iproc
 
       implicit none
 
-      real, dimension(:, :), intent(in out) :: lu
-      integer, intent(in) :: n
+      character(len=*), intent(in) :: routine
+      integer, intent(in) :: info, n
 
-      integer :: j
+      character(len=200) :: msg
 
-      write (*, *) 'singular matrix in lu_decomposition'
-      do j = 1, n
-         if (lu(j, j) == 0.0) lu(j, j) = zero_pivot
-      end do
+      !-------------------------------------------------------------------------
 
-   end subroutine replace_zero_pivots_real
+      if (info > 0) then
+         write (msg, '(a,i0,a,i0,a,a,a,i0,a)') 'lu_decomposition: the ', n, 'x', n, &
+            ' matrix is singular (', routine, ' returned info = ', info, ')'
+      else
+         write (msg, '(a,a,a,i0,a)') 'lu_decomposition: ', routine, &
+            ' failed (info = ', info, ')'
+      end if
+      write (stderr, '(a,i0,a,a)') 'process ', iproc, ': ', trim(msg)
+      flush (stderr)
+      call mp_abort(trim(msg))
 
-   subroutine replace_zero_pivots_complex(lu, n)
-
-      implicit none
-
-      complex, dimension(:, :), intent(in out) :: lu
-      integer, intent(in) :: n
-
-      integer :: j
-
-      write (*, *) 'singular matrix in lu_decomposition'
-      do j = 1, n
-         if (lu(j, j) == 0.0) lu(j, j) = zero_pivot
-      end do
-
-   end subroutine replace_zero_pivots_complex
+   end subroutine abort_lu_decomposition
 
    ! The sign of the permutation of the LU decomposition, i.e., -1 for every row swap
    pure real function permutation_sign(idx, n)

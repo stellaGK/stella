@@ -3,7 +3,6 @@
 ! code of stella around them:
 !  - test_lu_*_backends and *_in_omp_loop: the factors of PLASMA (outside OpenMP parallel
 !    regions) are solved by LAPACK (inside them), so both must store them in the same way;
-!  - *_singular*: the zero pivots of a singular matrix are replaced by a small number;
 !  - *_matrix_nonsquare and real_complex: the shapes of the right-hand sides (ldb, nrhs) and
 !    the complex right-hand side of a real matrix;
 !  - *_determinant: the sign of the permutation.
@@ -206,36 +205,6 @@ contains
     @assertLessThan(maxval(abs(matmul(a, x) - b)), 1.0e-10 * maxval(abs(b)))
   end subroutine test_lu_complex_solve_in_omp_loop
 
-  ! A singular matrix must not give NaNs or Infs (zero pivots are replaced by a small number)
-  @test
-  subroutine test_lu_complex_singular
-    complex, dimension(2, 2) :: lu
-    integer, dimension(2) :: idx
-    real :: d
-
-    lu = reshape([cmplx(1.0), cmplx(2.0), cmplx(2.0), cmplx(4.0)], [2, 2])
-    call lu_decomposition(lu, idx, d)
-    @assertTrue(all(abs(lu) < huge(1.0)))
-    @assertTrue(abs(d) == 1.0)
-    @assertTrue(abs(lu(2, 2)) > 0.0)
-  end subroutine test_lu_complex_singular
-
-  ! The factors of a singular matrix come from LAPACK also with PLASMA (which stops at a zero
-  ! pivot), and the solve with them, by PLASMA, must not give NaNs either
-  @test
-  subroutine test_lu_complex_singular_solve
-    complex, dimension(2, 2) :: lu
-    complex, dimension(2) :: x
-    integer, dimension(2) :: idx
-    real :: d
-
-    lu = reshape([cmplx(1.0), cmplx(2.0), cmplx(2.0), cmplx(4.0)], [2, 2])
-    x = [cmplx(1.0), cmplx(2.0)]
-    call lu_decomposition(lu, idx, d)
-    call lu_back_substitution(lu, idx, x)
-    @assertFalse(any(x /= x))
-  end subroutine test_lu_complex_singular_solve
-
   ! Real version of test_lu_complex_solve_in_omp_loop
   @test
   subroutine test_lu_real_solve_in_omp_loop
@@ -320,19 +289,5 @@ contains
     end do
     @assertLessThan(abs(det + 2.0), 1.0e-12)
   end subroutine test_lu_real_determinant
-
-  ! Real version of test_lu_complex_singular
-  @test
-  subroutine test_lu_real_singular
-    real, dimension(2, 2) :: lu
-    integer, dimension(2) :: idx
-    real :: d
-
-    lu = reshape([1.0, 2.0, 2.0, 4.0], [2, 2])
-    call lu_decomposition(lu, idx, d)
-    @assertTrue(all(abs(lu) < huge(1.0)))
-    @assertTrue(abs(d) == 1.0)
-    @assertTrue(abs(lu(2, 2)) > 0.0)
-  end subroutine test_lu_real_singular
 
 end module test_utils_linear_solve
