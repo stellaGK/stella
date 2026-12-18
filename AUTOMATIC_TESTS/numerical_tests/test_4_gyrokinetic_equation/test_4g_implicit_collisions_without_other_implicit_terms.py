@@ -1,12 +1,13 @@
 ################################################################################
 #   Check that implicit collisions act when no other term is treated implicitly #
 ################################################################################
-# The implicit part of the time step is skipped when fully_explicit = .true., which
-# read_parameters_numerical sets when the mirror term, the parallel streaming and the
-# drifts are all explicit (or switched off). Before November 2026, only the Fokker-Planck
-# operator and the hyper-dissipation cleared this flag, so implicit Dougherty collisions
-# were silently skipped in such runs: the collision timer stayed at 0 s and the parallel
-# flow was never damped.
+# The implicit part of the time step used to be skipped when the mirror term, the parallel
+# streaming and the drifts were all explicit (or switched off), unless a module cleared
+# the flag <fully_explicit>. Before November 2026, only the Fokker-Planck operator and the
+# hyper-dissipation cleared it, so implicit Dougherty collisions were silently skipped in
+# such runs: the collision timer stayed at 0 s and the parallel flow was never damped.
+# Since December 2026 the implicit step is advanced whenever it contains a term
+# (include_implicit_step, set in check_whether_implicit_step_is_needed in init_stella.f90).
 # Here we run a zonal mode with only Dougherty collisions (without momentum conservation)
 # and the y drift, which does nothing for the zonal mode, starting from a parallel flow,
 # with implicit and with explicit collisions, and check that:

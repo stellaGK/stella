@@ -28,8 +28,6 @@
 !     mirror_semi_lagrange = .true.
 !     mirror_linear_interp = .false.
 !     drifts_implicit = .false.
-!     fully_implicit = .false.
-!     fully_explicit = .false.
 !     split_parallel_dynamics = .true.
 !     use_deltaphi_for_response_matrix = .false.
 !   
@@ -281,7 +279,6 @@ contains
    subroutine read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, &
       stream_implicit, driftkinetic_implicit, &
       mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-      fully_implicit, fully_explicit, &
       use_deltaphi_for_response_matrix, split_parallel_dynamics)
 
       use mp, only: proc0
@@ -292,7 +289,7 @@ contains
       integer, intent(out) :: explicit_algorithm_switch
       logical, intent(out) :: stream_implicit, driftkinetic_implicit
       logical, intent(out) :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
-      logical, intent(out) :: drifts_implicit, fully_implicit, fully_explicit, flip_flop
+      logical, intent(out) :: drifts_implicit, flip_flop
       logical, intent(out) :: use_deltaphi_for_response_matrix
       logical, intent(out) :: split_parallel_dynamics
 
@@ -323,8 +320,6 @@ contains
          mirror_semi_lagrange = .true.
          mirror_linear_interp = .false.
          drifts_implicit = .false.
-         fully_implicit = .false.
-         fully_explicit = .false.
          use_deltaphi_for_response_matrix = .false.
          split_parallel_dynamics = .true.
 
@@ -359,7 +354,6 @@ contains
          namelist /numerical_algorithms/ explicit_algorithm, flip_flop, &
             stream_implicit, driftkinetic_implicit, &
             mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-            fully_implicit, fully_explicit, &
             use_deltaphi_for_response_matrix, split_parallel_dynamics
          
          !----------------------------------------------------------------------
@@ -392,8 +386,6 @@ contains
          write (unit, '(A, L1)') '  mirror_semi_lagrange = ', mirror_semi_lagrange
          write (unit, '(A, L1)') '  mirror_linear_interp = ', mirror_linear_interp
          write (unit, '(A, L1)') '  drifts_implicit = ', drifts_implicit
-         write (unit, '(A, L1)') '  fully_implicit = ', fully_implicit
-         write (unit, '(A, L1)') '  fully_explicit = ', fully_explicit
          write (unit, '(A, L1)') '  use_deltaphi_for_response_matrix = ', use_deltaphi_for_response_matrix
          write (unit, '(A, L1)') '  split_parallel_dynamics = ', split_parallel_dynamics
          write (unit, '(A)') '/'

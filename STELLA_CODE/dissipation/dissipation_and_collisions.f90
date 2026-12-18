@@ -82,7 +82,6 @@ contains
       use collisions_dougherty, only: read_parameters_dougherty
       use collisions_fokkerplanck, only: read_parameters_fp
       use dissipation_hyper, only: read_parameters_hyper
-      use parameters_numerical, only: fully_explicit
       use parameters_physics, only: radial_variation
       use mp, only: mp_abort
 
@@ -142,17 +141,12 @@ contains
       end if
       call broadcast(zeff_deprecated)
 
-      ! Implicit collisions are advanced in the implicit part of the time step, which is skipped
-      ! when fully_explicit = .true. (set in read_parameters_numerical, which is called before this
-      ! routine, when the mirror term, the parallel streaming and the drifts are all explicit).
-      ! Without this, implicit Dougherty collisions were silently skipped in such runs (November 2026).
-      if (include_collisions .and. collisions_implicit) fully_explicit = .false.
+      ! Implicit collisions and the hyper-dissipation are advanced in the implicit part of the time step, which is
+      ! also advanced when the mirror term and the parallel streaming are explicit (check_whether_implicit_step_is_needed
+      ! in init_stella.f90); before November 2026 implicit Dougherty collisions were silently skipped in such runs
 
       ! Read input parameters for the hyper-dissipation
-      if (hyper_dissipation) then
-         call read_parameters_hyper
-         fully_explicit = .false.
-      end if
+      if (hyper_dissipation) call read_parameters_hyper
 
    end subroutine read_parameters_dissipation_and_collisions
    

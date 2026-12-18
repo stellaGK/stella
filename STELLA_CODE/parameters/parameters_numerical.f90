@@ -54,7 +54,8 @@ module parameters_numerical
    public :: stream_implicit, driftkinetic_implicit
    public :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
    public :: drifts_implicit
-   public :: fully_implicit, fully_explicit
+   public :: include_explicit_step, explicit_gk_terms
+   public :: include_implicit_step, implicit_mirror_or_streaming
    public :: use_deltaphi_for_response_matrix
    public :: split_parallel_dynamics
 
@@ -89,7 +90,19 @@ module parameters_numerical
    logical :: flip_flop
    logical :: stream_implicit, driftkinetic_implicit
    logical :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
-   logical :: drifts_implicit, fully_implicit, fully_explicit
+   logical :: drifts_implicit
+
+   ! <include_explicit_step> and <include_implicit_step> are whether the explicit and the implicit part of the
+   ! operator-split time step are advanced. Besides the explicit gyrokinetic terms (<explicit_gk_terms>: the explicit
+   ! mirror term, parallel streaming, drifts and drive, and the nonlinear term), the explicit step also advances the
+   ! explicit collisions, the hyper-dissipation in z and vpa, the parallel flow shear, the radial variation and the
+   ! Krook sources; besides the implicit mirror term and parallel streaming (<implicit_mirror_or_streaming>), the
+   ! implicit step also advances the implicit collisions, the perpendicular hyper-dissipation and the perpendicular flow
+   ! shear. Both are set in init_stella.f90 (check_whether_explicit_step_is_needed and
+   ! check_whether_implicit_step_is_needed) once all of these have been read. Before Dec 2026 these were
+   ! <fully_implicit> = .not. <include_explicit_step> and <fully_explicit> = .not. <include_implicit_step>
+   logical :: include_explicit_step, explicit_gk_terms
+   logical :: include_implicit_step, implicit_mirror_or_streaming
    logical :: use_deltaphi_for_response_matrix
    
    ! if split_parallel_dynamics = .true. (default), use operator splitting
@@ -142,7 +155,6 @@ contains
       if (proc0) call read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, &
          stream_implicit, driftkinetic_implicit, &
          mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-         fully_implicit, fully_explicit, &
          use_deltaphi_for_response_matrix, split_parallel_dynamics)
       if (proc0) call read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind)
       if (proc0) call read_namelist_flux_annulus(nitt)
@@ -281,35 +293,23 @@ contains
             driftkinetic_implicit = .false.
          end if
 
-         if ( (.not. include_mirror .or. .not. mirror_implicit ) .and. &
-              (.not. include_parallel_streaming .or. .not. stream_implicit ) .and. &
-              (.not. (include_xdrift .and. include_ydrift) .or. .not. drifts_implicit ) ) then 
-            fully_explicit = .true.
-         else
-            fully_explicit = .false.
-         end if
-
-         if (fully_explicit) flip_flop = .false.
+         ! The implicit physics terms are the mirror term and the parallel streaming; the drifts can only be implicit
+         ! together with the parallel streaming (see above). Whether the implicit step is advanced also depends on the
+         ! collisions, the hyper-dissipation and the flow shear, which are read later, so <include_implicit_step> and
+         ! the check of <flip_flop> are set in check_whether_implicit_step_is_needed in init_stella.f90
+         implicit_mirror_or_streaming = (include_mirror .and. mirror_implicit) .or. &
+            (include_parallel_streaming .and. stream_implicit)
+         include_implicit_step = implicit_mirror_or_streaming
          
-         ! The explicit part is skipped when fully_implicit = .true., so every term that is only
-         ! advanced explicitly has to be absent. The drive is only part of the implicit solve when
-         ! drifts_implicit = .true.; without that check, switching off both drifts silently removed
-         ! the drive (November 2026).
-         if ( (.not. include_mirror .or. mirror_implicit ) .and. &
-              (.not. include_parallel_streaming .or. stream_implicit ) .and. &
-              (.not. (include_xdrift .or. include_ydrift) .or. drifts_implicit ) .and. &
-              (.not. include_drive .or. drifts_implicit ) .and. &
-               .not. include_nonlinear ) then
-            fully_implicit = .true.
-         else
-            fully_implicit = .false.
-         end if
-
-         if (fully_explicit .and. fully_implicit) then
-            write(*,*) 'WARNING: NO TERMS BEING INCLUDED - setting fully_explicit = .true.'
-            fully_implicit = .false.
-            fully_explicit = .true.
-          end if
+         ! The explicit gyrokinetic terms; the drive is only part of the implicit solve when drifts_implicit = .true.,
+         ! and without that check switching off both drifts silently removed the drive (November 2026). Whether the
+         ! explicit step is advanced also depends on the terms that are read later, so <include_explicit_step> is set
+         ! in check_whether_explicit_step_is_needed in init_stella.f90
+         explicit_gk_terms = (include_mirror .and. .not. mirror_implicit) .or. &
+            (include_parallel_streaming .and. .not. stream_implicit) .or. &
+            ((include_xdrift .or. include_ydrift) .and. .not. drifts_implicit) .or. &
+            (include_drive .and. .not. drifts_implicit) .or. include_nonlinear
+         include_explicit_step = explicit_gk_terms
          
          ! Linear simulations can be stopped automatically when the growth rate
          ! becomes saturated. Make sure this flag is off for nonlinear simulations.
@@ -357,8 +357,10 @@ contains
          call broadcast(mirror_semi_lagrange)
          call broadcast(mirror_linear_interp)
          call broadcast(drifts_implicit)
-         call broadcast(fully_explicit)
-         call broadcast(fully_implicit)
+         call broadcast(implicit_mirror_or_streaming)
+         call broadcast(include_implicit_step)
+         call broadcast(explicit_gk_terms)
+         call broadcast(include_explicit_step)
          call broadcast(use_deltaphi_for_response_matrix)
          call broadcast(split_parallel_dynamics)
 

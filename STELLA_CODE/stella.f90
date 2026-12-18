@@ -197,8 +197,8 @@ contains
       
       ! Numerical schemes
       use parameters_numerical, only: flip_flop
-      use parameters_numerical, only: fully_explicit
-      use parameters_numerical, only: fully_implicit
+      use parameters_numerical, only: include_implicit_step
+      use parameters_numerical, only: include_explicit_step
 
       implicit none
 
@@ -291,20 +291,20 @@ contains
          ! costs roughly 15-30% per step. It was not done, because the time step of stella
          ! is set by the CFL condition and by stability, not by accuracy.
          if (mod(istep, 2) == 1 .or. .not. flip_flop) then
-            if (.not. fully_implicit) then
+            if (include_explicit_step) then
                if (debug) write (*, *) 'time_advance::advance_explicit'
                call advance_distribution_function_using_explicit_gyrokinetic_terms(gnew, restart_time_step, istep)
             end if
-            if (.not. restart_time_step .and. .not. fully_explicit) then
+            if (.not. restart_time_step .and. include_implicit_step) then
                if (debug) write (*, *) 'time_advance::advance_implicit'
                call advance_distribution_function_using_implicit_gyrokinetic_terms(istep, phi, apar, bpar, gnew)
             end if
          else
-            if (.not. fully_explicit) then
+            if (include_implicit_step) then
                if (debug) write (*, *) 'time_advance::advance_implicit'
                call advance_distribution_function_using_implicit_gyrokinetic_terms(istep, phi, apar, bpar, gnew)
             end if
-            if (.not. fully_implicit) then
+            if (include_explicit_step) then
                if (debug) write (*, *) 'time_advance::advance_explicit'
                call advance_distribution_function_using_explicit_gyrokinetic_terms(gnew, restart_time_step, istep)
             end if

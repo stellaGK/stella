@@ -294,7 +294,6 @@ contains
       use grids_velocity, only: dvpa, dmu, mu, nmu, equally_spaced_mu_grid, conservative_wgts_vpa
       use geometry, only: bmag
       use parallelisation_layouts
-      use parameters_numerical, only: fully_explicit
       use common_types, only: spec_type
       use mp, only: mp_abort, nproc, proc0
 
@@ -493,8 +492,6 @@ contains
          call init_nusDpa
 
          if (collisions_implicit) then
-            fully_explicit = .false.
-
             call init_local_z
             call init_legendre
             call init_bessel_fn

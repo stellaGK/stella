@@ -136,8 +136,6 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         #------------------- time_advance_knobs --> numerical_algorithms ------------------
         'time_advance_knobs:explicit_option:rk3'    : 'numerical_algorithms:explicit_algorithm:rk3',
         'time_advance_knobs:flip_flop:False'        : 'numerical_algorithms:flip_flop:False',
-        'numerical_algorithms:fully_implicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_implicit:False',
-        'numerical_algorithms:fully_explicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_explicit:False',
         'numerical_algorithms:split_parallel_dynamics:DOESNT EXIST YET' : 'numerical_algorithms:split_parallel_dynamics:False',
         'numerical_algorithms:use_deltaphi_for_response_matrix:DOESNT EXIST YET' : 'numerical_algorithms:use_deltaphi_for_response_matrix:False',
         'numerical_algorithms:maxwellian_normalization:DOESNT EXIST YET' : 'numerical_algorithms:maxwellian_normalization:False',
@@ -283,8 +281,6 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         #-------------------------- parameters_physics -------------------------
         'parameters_physics:explicit_option:rk3'    : 'numerical_algorithms:explicit_algorithm:rk3',
         'parameters_physics:flip_flop:False'        : 'numerical_algorithms:flip_flop:False',
-        'parameters_physics:fully_implicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_implicit:False',
-        'parameters_physics:fully_explicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_explicit:False',
         'parameters_physics:split_parallel_dynamics:DOESNT EXIST YET' : 'numerical_algorithms:split_parallel_dynamics:False',
         'parameters_physics:use_deltaphi_for_response_matrix:DOESNT EXIST YET' : 'numerical_algorithms:use_deltaphi_for_response_matrix:False',
         'parameters_physics:maxwellian_normalization:DOESNT EXIST YET' : 'numerical_algorithms:maxwellian_normalization:False',
@@ -1122,7 +1118,10 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
             # Removed in Dec 2026, since stella read them but never used them
             'numerical_algorithms:maxwellian_inside_zed_derivative', 'numerical_algorithms:stream_matrix_inversion',
             'numerical_algorithms:stream_iterative_implicit', 'z_boundary_condition:dkx_over_dky',
-            'debug_flags:debug_test_gyro_average']
+            'debug_flags:debug_test_gyro_average',
+            # Removed in Dec 2026, since stella always overwrote them: it decides itself whether the explicit and
+            # implicit parts of the time step are advanced (include_explicit_step and include_implicit_step)
+            'numerical_algorithms:fully_implicit', 'numerical_algorithms:fully_explicit']
         for namelist_variable in removed_variables:
             namelist, variable = namelist_variable.split(':')
             if namelist in input_parameters.keys():
