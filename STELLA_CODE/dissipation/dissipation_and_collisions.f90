@@ -20,7 +20,7 @@ module dissipation_and_collisions
    public :: advance_collisions_explicit, advance_collisions_implicit
    
    ! Make parameters available
-   public :: include_collisions, hyper_dissipation, include_electron_ion_collisions
+   public :: include_collisions, hyper_dissipation, include_electron_ion_collisions, end_damping
    public :: collisions_implicit, cfl_dt_collisions
    public :: zeff_deprecated, nu_ref, nu_ii, nu_ee
 
@@ -34,6 +34,7 @@ module dissipation_and_collisions
    ! include_electron_ion_collisions (in &collisions_dougherty) the electron-electron collision frequency becomes
    ! nu_ee (1 + Z_eff), with the Z_eff of the species module (zeff in &species_options, checked against the species)
    logical :: include_electron_ion_collisions
+   logical :: end_damping
    
    ! Collision model is "dougherty" or "landau"
    character(30) :: collision_model
@@ -82,6 +83,7 @@ contains
       use collisions_dougherty, only: read_parameters_dougherty
       use collisions_fokkerplanck, only: read_parameters_fp
       use dissipation_hyper, only: read_parameters_hyper
+      use dissipation_end_damping, only: read_parameters_end_damping
       use parameters_numerical, only: fully_explicit
       use parameters_physics, only: radial_variation
       use mp, only: mp_abort
@@ -96,13 +98,14 @@ contains
       
       ! Read <dissipation> namelist in the input file
       call read_namelist_dissipation_and_collisions_options(include_collisions, &
-         collision_model, hyper_dissipation, include_electron_ion_collisions, zeff_deprecated, &
+         collision_model, hyper_dissipation, end_damping, include_electron_ion_collisions, zeff_deprecated, &
          nu_ref, nu_ii, nu_ee)
 
       ! Broadcast to all processors
       call broadcast(include_collisions)
       call broadcast(collision_model)
       call broadcast(hyper_dissipation)
+      call broadcast(end_damping)
       call broadcast(include_electron_ion_collisions)
       call broadcast(nu_ref)
       call broadcast(nu_ii)
@@ -154,6 +157,12 @@ contains
          fully_explicit = .false.
       end if
 
+      ! Read input parameters for the damping at the ends of the chains (applied in the implicit step)
+      if (end_damping) then
+         call read_parameters_end_damping
+         fully_explicit = .false.
+      end if
+
    end subroutine read_parameters_dissipation_and_collisions
    
    
@@ -165,6 +174,7 @@ contains
    subroutine init_dissipation
    
       use dissipation_hyper, only: init_hyper
+      use dissipation_end_damping, only: init_end_damping
 
       implicit none
       
@@ -177,6 +187,11 @@ contains
       ! Initialise hyper dissipation
       if (hyper_dissipation) then
          call init_hyper
+      end if
+
+      ! Initialise the damping at the ends of the chains (needs the extended z-grid)
+      if (end_damping) then
+         call init_end_damping
       end if
    
    end subroutine init_dissipation
@@ -392,9 +407,12 @@ contains
    !---------------------------- Finalise dissipation --------------------------
    subroutine finish_dissipation
 
+      use dissipation_end_damping, only: finish_end_damping
+
       implicit none
 
       call finish_collisions
+      if (end_damping) call finish_end_damping
 
    end subroutine finish_dissipation
 

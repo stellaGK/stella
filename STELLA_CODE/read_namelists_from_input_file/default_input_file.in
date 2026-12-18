@@ -439,6 +439,7 @@
 &dissipation_and_collisions_options
   include_collisions = .false.
   hyper_dissipation = .false.
+  end_damping = .false.
   collision_model = 'landau'
   nu_ref = -1.0
   nu_ii = -1.0
@@ -500,6 +501,19 @@
   d_vpa = 0.05
   use_physical_ksqr = .true.
   scale_to_outboard = .false.
+/
+
+&end_damping
+  widthfrac = 0.125
+  amplitude = 0.1
+  amplitude_per_time_step = .false.
+  damp_single_segment_modes = .true.
+  adaptive = .false.
+  adaptive_target_ratio = 0.35
+  adaptive_time = 20.0
+  adaptive_averaging_time = 5.0
+  adaptive_rate_scale = 1.0
+  adaptive_rate_max = 10.0
 /
 
 !===============================================================================

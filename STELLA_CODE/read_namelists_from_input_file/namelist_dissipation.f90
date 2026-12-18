@@ -7,6 +7,7 @@
 !   dissipation_and_collisions_options
 !     include_collisions = .false.
 !     hyper_dissipation = .false.
+!     end_damping = .false.
 !     collision_model = 'landau'
 !     nu_ref = -1.0
 !     nu_ii = -1.0
@@ -64,6 +65,18 @@
 !     d_vpa = 0.05
 !     use_physical_ksqr = .true.
 !     scale_to_outboard = .false.
+!   
+!   end_damping
+!     widthfrac = 0.125
+!     amplitude = 0.1
+!     amplitude_per_time_step = .false.
+!     damp_single_segment_modes = .true.
+!     adaptive = .false.
+!     adaptive_target_ratio = 0.35
+!     adaptive_time = 20.0
+!     adaptive_averaging_time = 5.0
+!     adaptive_rate_scale = 1.0
+!     adaptive_rate_max = 10.0
 ! 
 ! Text options for <dissipation:collision_model> are:
 !   {dougherty, landau}, in any case and with '_' or '-'; 'fokker-planck' is the old name of 'landau'
@@ -89,6 +102,7 @@ module namelist_dissipation
    public :: read_namelist_collisions_dougherty
    public :: read_namelist_collisions_landau
    public :: read_namelist_hyper_dissipation
+   public :: read_namelist_end_damping
    
    private
    
@@ -111,7 +125,7 @@ contains
    !                                DISSIPATION                                !
    !****************************************************************************
    subroutine read_namelist_dissipation_and_collisions_options(include_collisions, &
-      collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee)
+      collision_model, hyper_dissipation, end_damping, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee)
 
       ! ecoll_zeff and zeff are the options before Dec 2026 that became include_electron_ion_collisions in
       ! &collisions_dougherty (read_namelist_collisions_dougherty() combines the old and new names) and zeff in
@@ -122,7 +136,7 @@ contains
       implicit none
 
       ! Variables that are read from the input file
-      logical, intent(out) :: include_collisions, hyper_dissipation
+      logical, intent(out) :: include_collisions, hyper_dissipation, end_damping
       character(30), intent(out) :: collision_model
       logical, intent (out) :: ecoll_zeff
       real, intent(out) :: zeff, nu_ref, nu_ii, nu_ee
@@ -156,6 +170,7 @@ contains
          include_collisions = .false.
          collisions_implicit = .true.
          hyper_dissipation = .false.
+         end_damping = .false.
          ecoll_zeff = .false.
          zeff = -1.0
 
@@ -180,7 +195,7 @@ contains
          implicit none
 
          namelist /dissipation_and_collisions_options/ include_collisions, collisions_implicit, &
-            collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee, vnew_ref
+            collision_model, hyper_dissipation, end_damping, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee, vnew_ref
          in_file = input_unit_exist('dissipation_and_collisions_options', dexist)
 
          ! Read <collision_model> into a blank string, so that we know whether it was given
@@ -299,6 +314,7 @@ contains
 
          write (unit, '(A)') '&dissipation_and_collisions_options'
          write (unit, '(A, L1)') '  hyper_dissipation = ', hyper_dissipation
+         write (unit, '(A, L1)') '  end_damping = ', end_damping
          write (unit, '(A, L1)') '  include_collisions = ', include_collisions
          write (unit, '(A, A, A)') '  collision_model = "', trim(collision_model),'"'
          write (unit, '(A, ES12.4)') '  nu_ref = ', nu_ref
@@ -1463,5 +1479,96 @@ contains
       end do
 
    end subroutine normalise_text_option
+
+   !****************************************************************************
+   !            DAMPING AT THE ENDS OF THE CHAINS (EXTENDED Z-GRID)            !
+   !****************************************************************************
+   subroutine read_namelist_end_damping(widthfrac, amplitude, amplitude_per_time_step, &
+      damp_single_segment_modes, adaptive, adaptive_target_ratio, adaptive_time, &
+      adaptive_averaging_time, adaptive_rate_scale, adaptive_rate_max)
+
+      use mp, only: proc0
+
+      implicit none
+
+      ! Variables that are read from the input file
+      real, intent(out) :: widthfrac, amplitude
+      logical, intent(out) :: amplitude_per_time_step, damp_single_segment_modes, adaptive
+      real, intent(out) :: adaptive_target_ratio, adaptive_time, adaptive_averaging_time
+      real, intent(out) :: adaptive_rate_scale, adaptive_rate_max
+
+      !-------------------------------------------------------------------------
+
+      if (.not. proc0) return
+      call set_default_parameters_end_damping
+      call read_input_file_end_damping
+      call write_parameters_to_input_file
+
+   contains
+
+      !------------------------ Default input parameters -----------------------
+      subroutine set_default_parameters_end_damping
+
+         implicit none
+
+         ! Damp the outer 1/8 of the points of every chain at both ends, as GX (damp_ends_widthfrac)
+         widthfrac = 0.125
+         ! Fixed damping rate in v_th/a, or per time step (rate = amplitude/dt) as GX's damp_ends_amp
+         amplitude = 0.1
+         amplitude_per_time_step = .false.
+         ! Also damp the ends (z = +-pi) of the modes whose chains are single 2pi segments (high ky), as GX
+         damp_single_segment_modes = .true.
+         ! Adapt the rate of every ky to the energy at the ends of its chains (see dissipation_end_damping.f90).
+         ! The target 0.35 is just above the sensor of runs that are resolved in kx (0.30 in the CBC ITG case
+         ! with shat = 0.2 at kx_max = 4 and 6), and below the 0.52 of the under-resolved run at kx_max = 2.06
+         adaptive = .false.
+         adaptive_target_ratio = 0.35
+         adaptive_time = 20.0
+         adaptive_averaging_time = 5.0
+         adaptive_rate_scale = 1.0
+         adaptive_rate_max = 10.0
+
+      end subroutine set_default_parameters_end_damping
+
+      !---------------------------- Read input file ----------------------------
+      subroutine read_input_file_end_damping
+
+         use file_utils, only: input_unit_exist
+
+         implicit none
+
+         namelist /end_damping/ widthfrac, amplitude, amplitude_per_time_step, &
+            damp_single_segment_modes, adaptive, adaptive_target_ratio, adaptive_time, &
+            adaptive_averaging_time, adaptive_rate_scale, adaptive_rate_max
+
+         in_file = input_unit_exist('end_damping', dexist)
+         if (dexist) read (unit=in_file, nml=end_damping)
+
+      end subroutine read_input_file_end_damping
+
+      !------------------------- Write input parameters ------------------------
+      subroutine write_parameters_to_input_file
+
+         use file_units, only: unit => unit_input_file_with_defaults
+
+         implicit none
+
+         write (unit, '(A)') '&end_damping'
+         write (unit, '(A, ES12.4)') '  widthfrac = ', widthfrac
+         write (unit, '(A, ES12.4)') '  amplitude = ', amplitude
+         write (unit, '(A, L1)') '  amplitude_per_time_step = ', amplitude_per_time_step
+         write (unit, '(A, L1)') '  damp_single_segment_modes = ', damp_single_segment_modes
+         write (unit, '(A, L1)') '  adaptive = ', adaptive
+         write (unit, '(A, ES12.4)') '  adaptive_target_ratio = ', adaptive_target_ratio
+         write (unit, '(A, ES12.4)') '  adaptive_time = ', adaptive_time
+         write (unit, '(A, ES12.4)') '  adaptive_averaging_time = ', adaptive_averaging_time
+         write (unit, '(A, ES12.4)') '  adaptive_rate_scale = ', adaptive_rate_scale
+         write (unit, '(A, ES12.4)') '  adaptive_rate_max = ', adaptive_rate_max
+         write (unit, '(A)') '/'
+         write (unit, '(A)') ''
+
+      end subroutine write_parameters_to_input_file
+
+   end subroutine read_namelist_end_damping
 
 end module namelist_dissipation

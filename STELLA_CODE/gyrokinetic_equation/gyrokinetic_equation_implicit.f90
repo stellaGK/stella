@@ -57,7 +57,7 @@ contains
       use gk_radial_variation, only: mb_communicate
 
       ! Collisions
-      use dissipation_and_collisions, only: hyper_dissipation
+      use dissipation_and_collisions, only: hyper_dissipation, end_damping
       use dissipation_and_collisions, only: include_collisions
       use dissipation_and_collisions, only: collisions_implicit
       use dissipation_and_collisions, only: advance_collisions_implicit
@@ -65,6 +65,7 @@ contains
       
       ! Advance implicit terms of the gyrokinetic equation
       use dissipation_hyper, only: advance_hyper_dissipation
+      use dissipation_end_damping, only: advance_end_damping
       use gk_implicit_terms, only: advance_implicit_terms
       use gk_mirror, only: advance_mirror_implicit
       use gk_flow_shear, only: advance_perp_flow_shear
@@ -116,6 +117,11 @@ contains
 
          if (hyper_dissipation) then
             call advance_hyper_dissipation(g)
+            fields_updated = .false.
+         end if
+
+         if (end_damping) then
+            call advance_end_damping(g)
             fields_updated = .false.
          end if
 
@@ -186,6 +192,11 @@ contains
 
          if (hyper_dissipation) then
             call advance_hyper_dissipation(g)
+            fields_updated = .false.
+         end if
+
+         if (end_damping) then
+            call advance_end_damping(g)
             fields_updated = .false.
          end if
 

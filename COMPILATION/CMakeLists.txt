@@ -88,6 +88,7 @@ set(STELLA_SOURCES_f90
   ../STELLA_CODE/dissipation/collisions_fokkerplanck.f90
   ../STELLA_CODE/dissipation/dissipation_and_collisions.f90
   ../STELLA_CODE/dissipation/dissipation_hyper.f90
+  ../STELLA_CODE/dissipation/dissipation_end_damping.f90
   ../STELLA_CODE/geometry/geometry_inputprofiles_interface.f90
   ../STELLA_CODE/geometry/geometry_miller.f90
   ../STELLA_CODE/geometry/geometry_vmec_read_netCDF_file.f90

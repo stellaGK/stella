@@ -1,0 +1,69 @@
+! Adaptive damping at the ends of the chains in a linear CBC simulation with all gyrokinetic terms: the
+! sensor R(ky) written to <run_name>.end_damping must equal the one computed from phi (no time average)
+&geometry_options
+  geometry_option = 'miller'
+/
+&geometry_miller
+  rhoc = 0.5
+  qinp = 2.8
+  shat = 0.2
+  rmaj = 2.77778
+  rgeo = 2.77778
+/
+&gyrokinetic_terms
+  include_nonlinear = .false.
+/
+&diagnostics
+  nwrite = 5
+  save_for_restart = .false.
+/
+&diagnostics_potential
+  write_phi_vs_kxkyz = .true.
+/
+&initialise_distribution
+  initialise_distribution_option = 'noise'
+  phiinit = 1.0
+/
+&adiabatic_electron_response
+  adiabatic_option = 'field-line-average-term'
+/
+&species_options
+  nspec = 1
+/
+&species_parameters_1
+  fprim = 0.8
+  tprim = 11.0
+/
+&kxky_grid_option
+  grid_option = 'box'
+/
+&kxky_grid_box
+  nx = 49
+  ny = 16
+  y0 = 10
+/
+&z_grid
+  nperiod = 1
+  nzed = 24
+/
+&z_boundary_condition
+  boundary_option = 'linked'
+/
+&velocity_grids
+  nmu = 4
+  nvgrid = 8
+/
+&time_trace_options
+  tend = 1.0
+  autostop = .false.
+/
+&time_step
+  delt = 0.05
+/
+&dissipation_and_collisions_options
+  end_damping = .true.
+/
+&end_damping
+  adaptive = .true.
+  adaptive_averaging_time = 1e-6
+/

@@ -93,6 +93,8 @@ contains
       use file_utils, only: flush_output_file
       use save_stella_for_restart, only: save_stella_data_for_restart
       use parameters_diagnostics, only: nsave
+      use dissipation_and_collisions, only: end_damping
+      use dissipation_end_damping, only: update_end_damping
       
       implicit none
 
@@ -135,6 +137,9 @@ contains
          
          ! After succesfully evolving the fields, we can update code_time to code_time + code_dt
          call update_time
+
+         ! Adapt the damping at the ends of the chains to the new fields, once per completed time step
+         if (end_damping) call update_end_damping(istep)
          
          ! Every <nsave> time steps, save the data necessary to restart stella
          if (nsave > 0 .and. mod(istep, nsave) == 0) then

@@ -83,6 +83,7 @@ DISSIPATION AND COLLISIONS
   collisions_landau
   collisions_landau_developers
   hyper_dissipation
+  end_damping
 
 TIME TRACE
   time_trace_options
