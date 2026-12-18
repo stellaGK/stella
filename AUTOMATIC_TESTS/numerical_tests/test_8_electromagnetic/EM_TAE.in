@@ -51,6 +51,9 @@
 &species_options
   nspec = 3
   species_option = 'stella'
+  ! The TAE benchmark case is quasineutral in the densities but not in their gradients (the energetic ions
+  ! have fprim = 16 that the electrons do not balance: sum_s z_s dens_s fprim_s = 0.75); keep the case as defined
+  allow_non_quasineutral = .true.
 /
 &species_parameters_1
   z = 1.0

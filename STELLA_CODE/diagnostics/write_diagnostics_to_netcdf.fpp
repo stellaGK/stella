@@ -27,7 +27,7 @@
 !   - The number of mesh points, i.e., nmesh = (2*nzgrid + 1) * ntubes * nvpa * nmu * nakx * naky * nspec
 ! 
 ! The species characteristics are written to the NetCDF file:
-!   - charge, mass, dens, temp, vnew, tprim, fprim, type
+!   - charge, mass, dens, temp, nu_ss (and vnew, its name before Dec 2026), tprim, fprim, type
 ! 
 ! The following geometric quantities are written to the NetCDF file:
 !   - beta, q, shat, drhodpsi, jtwist, d2psidr2, d2qrd2,
@@ -54,6 +54,8 @@
 !   - pflux(t, s)                   -->      pflux_vs_s
 !   - qflux(t, s)                   -->      qflux_vs_s
 !   - vflux(t, s)                   -->      vflux_vs_s
+!   - pflux and qflux(t, s) of phi, A_par and B_par (electromagnetic runs)
+!                                   -->      pflux_phi_vs_s, pflux_apar_vs_s, pflux_bpar_vs_s, qflux_phi_vs_s, ...
 !   - pflux(t, kx, ky, s)           -->      pflux_vs_kxkys
 !   - qflux(t, kx, ky, s)           -->      qflux_vs_kxkys
 !   - vflux(t, kx, ky, s)           -->      vflux_vs_kxkys
@@ -137,6 +139,7 @@ module write_diagnostics_to_netcdf
    public :: write_apar2_nc
    public :: write_bpar2_nc
    public :: write_fluxes_vs_time_nc
+   public :: write_flux_parts_vs_time_nc
    
    ! Write full (kx,ky,z,t) data
    public :: write_phi_nc
@@ -430,6 +433,7 @@ contains
       call neasyf_dim(file_id, "tube", dim_size=ntubes)
       call neasyf_dim(file_id, "alpha", values=alpha, long_name="Field line label")
       call neasyf_dim(file_id, "species", dim_size=nspec)
+      call neasyf_dim(file_id, "species_b", dim_size=nspec, long_name="Second species of a pair of species")
       call neasyf_dim(file_id, "t", unlimited=.true., long_name="Time", units="a_ref/v_ref")
       call neasyf_dim(file_id, "ri", dim_size=2, long_name="Complex components", units="(real, imaginary)")
 
@@ -666,7 +670,8 @@ contains
    subroutine nc_species(file_id)
 
       ! Grids
-      use grids_species, only: spec, nspec
+      use grids_species, only: spec, nspec, zeff
+      use dissipation_and_collisions, only: nu_ref
 
       implicit none
       
@@ -675,13 +680,14 @@ contains
 
       ! Local variables
       integer :: is
-      real, dimension(nspec) :: vnew
+      real, dimension(nspec) :: nu_ss
+      real, dimension(nspec, nspec) :: nu_ab
       
       !-------------------------------------------------------------------------
 
       ! TODO: FLAG - Ignoring cross-species collisions for now
       do is = 1, nspec
-         vnew(is) = spec(is)%vnew(is)
+         nu_ss(is) = spec(is)%nu(is)
       end do
 
       ! Save the characteristics of the species (charge, mass, temp, ...) to the NetCDF file.
@@ -690,7 +696,22 @@ contains
       call neasyf_write(file_id, "mass", (spec%mass), dim_names=["species"], long_name="Atomic mass", units="AMU")
       call neasyf_write(file_id, "dens", (spec%dens), dim_names=["species"], long_name="Normalised density", units="nref")
       call neasyf_write(file_id, "temp", (spec%temp), dim_names=["species"], long_name="Normalised temperature", units="Tref")
-      call neasyf_write(file_id, "vnew", vnew, dim_names=["species"], long_name="Collisionality", units="vtref/aref")
+      call neasyf_write(file_id, "nu_ss", nu_ss, dim_names=["species"], long_name="Collision frequency of each species with itself", &
+         units="vtref/aref")
+      call neasyf_write(file_id, "vnew", nu_ss, dim_names=["species"], &
+         long_name="Collision frequency of each species with itself (deprecated name, use nu_ss)", units="vtref/aref")
+
+      ! The collision frequencies of every pair of species, nu_ab = nu_ref n_b Z_a^2 Z_b^2 / (sqrt(m_a) T_a^(3/2)), after
+      ! the factors scale_nu_* of the Landau operator (nu_ab(a, b) is species a colliding with species b), the
+      ! reference collision frequency nu_ref, and the effective charge of the species (-1 if it is not known)
+      do is = 1, nspec
+         nu_ab(is, :) = spec(is)%nu(:nspec)
+      end do
+      call neasyf_write(file_id, "collision_frequency", nu_ab, dim_names=[character(len=9)::"species", "species_b"], &
+         long_name="Collision frequency of species a with species b", units="vtref/aref")
+      call neasyf_write(file_id, "nu_ref", nu_ref, &
+         long_name="Collision frequency of the reference species with itself", units="vtref/aref")
+      call neasyf_write(file_id, "zeff", zeff, long_name="Effective charge sum_i n_i Z_i^2 / n_e")
       call neasyf_write(file_id, "tprim", (spec%tprim), dim_names=["species"], long_name="Normalised temperature gradient scale length -1/rho dT/drho", units="1/aref")
       call neasyf_write(file_id, "fprim", (spec%fprim), dim_names=["species"], long_name="Normalised density gradient scale length -1/rho dn/drho", units="1/aref")
       call neasyf_write(file_id, "type_of_species", (spec%type), dim_names=["species"], long_name="Species type: 1=ion, 2=electron, 3=slowing down, 4=trace")
@@ -983,6 +1004,27 @@ contains
          long_name="Heat flux(s,t)")
 #endif
    end subroutine write_fluxes_vs_time_nc
+
+   !------------------- flux(s,t) of phi, A_par and B_par ----------------------
+   subroutine write_flux_parts_vs_time_nc(nout, pflux_vs_sf, qflux_vs_sf)
+      implicit none
+      integer, intent(in) :: nout
+      real, dimension(:, :), intent(in) :: pflux_vs_sf, qflux_vs_sf
+#ifdef NETCDF
+      character(len=4), dimension(3), parameter :: fields = [character(len=4) :: "phi", "apar", "bpar"]
+      integer :: ifield
+      do ifield = 1, 3
+         call neasyf_write(ncid, "pflux_"//trim(fields(ifield))//"_vs_s", pflux_vs_sf(:, ifield), &
+            dim_names=[character(len=7)::"species", "t"], start=[1, nout], &
+            units="n_ref * v_ref * (rho_ref/a_ref)^2 (with v_ref = sqrt(2 T_ref/m_ref))", &
+            long_name="Particle flux(s,t) of "//trim(fields(ifield)))
+         call neasyf_write(ncid, "qflux_"//trim(fields(ifield))//"_vs_s", qflux_vs_sf(:, ifield), &
+            dim_names=[character(len=7)::"species", "t"], start=[1, nout], &
+            units="n_ref * T_ref * v_ref * (rho_ref/a_ref)^2", &
+            long_name="Heat flux(s,t) of "//trim(fields(ifield)))
+      end do
+#endif
+   end subroutine write_flux_parts_vs_time_nc
 
    !-------------------------- flux(ky,kx,s,t) --------------------------
    subroutine write_fluxes_kxkys_nc(nout, pflux_kxkys, vflux_kxkys, qflux_kxkys)

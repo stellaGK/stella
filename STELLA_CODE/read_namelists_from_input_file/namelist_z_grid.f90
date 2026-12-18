@@ -14,7 +14,6 @@
 !     boundary_option = 'default'
 !     shat_zero = 1e-05
 !     grad_x_grad_y_zero = 1e-05
-!     dkx_over_dky = -1.0
 ! 
 ! Text options for <boundary_option>:
 !    - Unconnected (kx,ky) modes: {default, zero, unconnected}
@@ -195,7 +194,7 @@ contains
    !                           Z GRID BOUNDARY OPTIONS                         !
    !****************************************************************************
    subroutine read_namelist_z_boundary_condition (boundary_option_switch, shat_zero, &
-      grad_x_grad_y_zero, dkx_over_dky) ! GA: put rhostar here?
+      grad_x_grad_y_zero) ! GA: put rhostar here?
 
       use mp, only: proc0
 
@@ -203,7 +202,7 @@ contains
 
       ! Variables that are read from the input file
       integer, intent (out) :: boundary_option_switch
-      real, intent (out) :: shat_zero, grad_x_grad_y_zero, dkx_over_dky
+      real, intent (out) :: shat_zero, grad_x_grad_y_zero
 
       ! Local variable to set <boundary_option_switch>
       character (20) :: boundary_option
@@ -226,10 +225,6 @@ contains
          ! Set minimum shat value, below this value we assume periodic BC
          shat_zero = 1.e-5
       
-         ! Set the ideal ratio between dkx and dky, assuming jtwist = 1, for stellarator-symmetric BC
-         ! If it is < 0, the code will just use the nfield_periods in the input file
-         dkx_over_dky = -1
-         
          ! Set the minimum <nabla x . nabla y> value at the end of the FT, below 
          ! this value we assume periodic BC instead of stellarator symmetric BC
          grad_x_grad_y_zero = 1.e-5
@@ -259,7 +254,7 @@ contains
 
          ! Variables in the <z_boundary_condition> namelist
          namelist /z_boundary_condition/ boundary_option, shat_zero, &
-               grad_x_grad_y_zero, dkx_over_dky
+               grad_x_grad_y_zero
          
          !----------------------------------------------------------------------
 
@@ -286,7 +281,6 @@ contains
          write (unit, '(A, A, A)') '  boundary_option = "', trim(boundary_option),'"'
          write (unit, '(A, ES10.2)') '  shat_zero = ', shat_zero
          write (unit, '(A, ES10.2)') '  grad_x_grad_y_zero = ', grad_x_grad_y_zero
-         write (unit, '(A, ES10.2)') '  dkx_over_dky = ', dkx_over_dky
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 

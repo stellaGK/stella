@@ -23,8 +23,6 @@
 !     explicit_algorithm = 'rk3'
 !     flip_flop = .true. with adiabatic electrons, .false. with kinetic electrons or full_flux_surface
 !     stream_implicit = .true.
-!     stream_iterative_implicit = .false.
-!     stream_matrix_inversion = .false.
 !     driftkinetic_implicit = .false.
 !     mirror_implicit = .true.
 !     mirror_semi_lagrange = .true.
@@ -33,7 +31,6 @@
 !     fully_implicit = .false.
 !     fully_explicit = .false.
 !     split_parallel_dynamics = .true.
-!     maxwellian_inside_zed_derivative = .false.
 !     use_deltaphi_for_response_matrix = .false.
 !   
 !   numerical_upwinding_for_derivatives
@@ -282,9 +279,9 @@ contains
    !                           NUMERICAL ALGORITHMS                            !
    !****************************************************************************
    subroutine read_namelist_numerical_algorithms(explicit_algorithm_switch, flip_flop, flip_flop_is_set, &
-      stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
+      stream_implicit, driftkinetic_implicit, &
       mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-      fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
+      fully_implicit, fully_explicit, &
       use_deltaphi_for_response_matrix, split_parallel_dynamics, full_flux_surface)
 
       use mp, only: proc0
@@ -296,11 +293,11 @@ contains
       
       ! Variables that are read from the input file
       integer, intent(out) :: explicit_algorithm_switch
-      logical, intent(out) :: stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit
+      logical, intent(out) :: stream_implicit, driftkinetic_implicit
       logical, intent(out) :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
       logical, intent(out) :: drifts_implicit, fully_implicit, fully_explicit, flip_flop
       logical, intent(out) :: flip_flop_is_set
-      logical, intent(out) :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
+      logical, intent(out) :: use_deltaphi_for_response_matrix
       logical, intent(out) :: split_parallel_dynamics
 
       ! Local variable to set <explicit_algorithm_switch>
@@ -327,8 +324,6 @@ contains
          ! (see advance_distribution_function_and_fields in stella.f90)
          flip_flop = .false.
          stream_implicit = .true.
-         stream_iterative_implicit = .false.
-         stream_matrix_inversion = .false.
          driftkinetic_implicit = .false.
          mirror_implicit = .true.
          mirror_semi_lagrange = .true.
@@ -339,7 +334,6 @@ contains
          drifts_implicit = .not. full_flux_surface
          fully_implicit = .false.
          fully_explicit = .false.
-         maxwellian_inside_zed_derivative = .false.
          use_deltaphi_for_response_matrix = .false.
          split_parallel_dynamics = .true.
 
@@ -372,9 +366,9 @@ contains
            
          ! Variables in the <numerical_algorithms> namelist
          namelist /numerical_algorithms/ explicit_algorithm, flip_flop, &
-            stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
+            stream_implicit, driftkinetic_implicit, &
             mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
-            fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
+            fully_implicit, fully_explicit, &
             use_deltaphi_for_response_matrix, split_parallel_dynamics
          
          !----------------------------------------------------------------------
@@ -412,8 +406,6 @@ contains
                '.false. with kinetic electrons or full_flux_surface'
          end if
          write (unit, '(A, L1)') '  stream_implicit = ', stream_implicit
-         write (unit, '(A, L1)') '  stream_iterative_implicit = ', stream_iterative_implicit
-         write (unit, '(A, L1)') '  stream_matrix_inversion = ', stream_matrix_inversion
          write (unit, '(A, L1)') '  driftkinetic_implicit = ', driftkinetic_implicit
          write (unit, '(A, L1)') '  mirror_implicit = ', mirror_implicit
          write (unit, '(A, L1)') '  mirror_semi_lagrange = ', mirror_semi_lagrange
@@ -421,7 +413,6 @@ contains
          write (unit, '(A, L1)') '  drifts_implicit = ', drifts_implicit
          write (unit, '(A, L1)') '  fully_implicit = ', fully_implicit
          write (unit, '(A, L1)') '  fully_explicit = ', fully_explicit
-         write (unit, '(A, L1)') '  maxwellian_inside_zed_derivative = ', maxwellian_inside_zed_derivative
          write (unit, '(A, L1)') '  use_deltaphi_for_response_matrix = ', use_deltaphi_for_response_matrix
          write (unit, '(A, L1)') '  split_parallel_dynamics = ', split_parallel_dynamics
          write (unit, '(A)') '/'

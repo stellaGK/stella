@@ -66,7 +66,7 @@ contains
       time_advance_debug, extended_grid_debug, diagnostics_all_debug, diagnostics_parameters, &
       diagnostics_fluxes_fluxtube_debug, diagnostics_omega_debug, diagnostics_debug, dist_fn_debug, &
       gyro_averages_debug, fluxes_debug, geometry_debug, const_alpha_geo, print_extra_info_to_terminal, &
-      debug_test_gyro_average, calculations_debug, parallelisation_debug)
+      calculations_debug, parallelisation_debug)
 
       use mp, only: proc0
 
@@ -80,7 +80,7 @@ contains
          diagnostics_all_debug, diagnostics_parameters, diagnostics_fluxes_fluxtube_debug, &
          diagnostics_omega_debug, diagnostics_debug, dist_fn_debug,&
          gyro_averages_debug, fluxes_debug, geometry_debug, const_alpha_geo, print_extra_info_to_terminal, &
-         debug_test_gyro_average, calculations_debug, parallelisation_debug
+         calculations_debug, parallelisation_debug
 
       !-------------------------------------------------------------------------
 
@@ -128,7 +128,6 @@ contains
 
          ! Specific flags to debug certain routines
          const_alpha_geo = .false.
-         debug_test_gyro_average = .false.
          calculations_debug = .false.
 
          ! Print stella header to the terminal
@@ -151,7 +150,7 @@ contains
              diagnostics_all_debug, diagnostics_parameters, diagnostics_fluxes_fluxtube_debug, &
              diagnostics_omega_debug, diagnostics_debug, dist_fn_debug,&
              gyro_averages_debug, fluxes_debug, geometry_debug, const_alpha_geo, print_extra_info_to_terminal, &
-             debug_test_gyro_average, calculations_debug, parallelisation_debug
+             calculations_debug, parallelisation_debug
          
          !----------------------------------------------------------------------
 

@@ -283,7 +283,7 @@ contains
       use gk_flow_shear, only: read_parameters_flow_shear
       
       ! Parse collision variables to read_parameters_species to avoid circular dependencies
-      use dissipation_and_collisions, only: vnew_ref
+      use dissipation_and_collisions, only: nu_ref, zeff_deprecated
       
       ! Parse parallelisation variables to read_parameters_numerical to avoid circular dependencies
       use parallelisation_layouts, only: fields_kxkyz
@@ -305,7 +305,7 @@ contains
       if (debug) write (6, *) "stella::init_stella::read_parameters_numerical"
       call read_parameters_numerical(fields_kxkyz)
       
-      ! Read the dissipation and collision variables, since <vnew_ref> is needed
+      ! Read the dissipation and collision variables, since <nu_ref> is needed
       ! for the species parameters read from the EUTERPE code
       if (debug) write (6, *) 'stella::init_stella::read_parameters_dissipation_and_collisions'
       call read_parameters_dissipation_and_collisions
@@ -314,7 +314,7 @@ contains
       if (debug) write (6, *) "stella::init_stella::read_parameters_z_grid"
       call read_parameters_z_grid
       if (debug) write (6, *) "stella::init_stella::read_species_options"
-      call read_parameters_species(vnew_ref)
+      call read_parameters_species(nu_ref, zeff_deprecated)
       if (debug) write (6, *) "stella::init_stella::read_parameters_kxky_grids"
       call read_parameters_kxky_grids
       if (debug) write (6, *) "stella::init_stella::read_velocity_grids_parameters"
@@ -377,7 +377,7 @@ contains
       if (found > 0) then
          call mp_abort('The input file contains the namelist &'//trim(old_namelists(found))//' of stella v0.5-v0.8, '// &
             'which stella v1.0 and later no longer read, so the simulation would run with default values. '// &
-            'Convert the input file by running python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py '// &
+            'Convert the input file by running python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_input_file.py '// &
             'in its folder, which writes <name>_updated.in in the format of the current version.')
       end if
 
@@ -472,9 +472,9 @@ contains
       use grids_kxky, only: naky, nalpha
       
       ! Parse collision variables to init_species to avoid circular dependencies
-      use dissipation_and_collisions, only: ecoll_zeff
-      use dissipation_and_collisions, only: zeff
-      use dissipation_and_collisions, only: vnew_ref
+      use dissipation_and_collisions, only: include_electron_ion_collisions
+      use dissipation_and_collisions, only: nu_ref
+      use dissipation_and_collisions, only: set_reference_collision_frequency
    
       implicit none
       
@@ -494,9 +494,12 @@ contains
       
       ! Read species_parameters from input file and use the info to, e.g.,
       ! determine if a modified Boltzmann response is to be used
-      ! Note that <ecoll_zeff> has already been read in read_parameters_dissipation_and_collisions()
+      ! Note that <include_electron_ion_collisions> has already been read in read_parameters_dissipation_and_collisions()
+      ! The reference collision frequency <nu_ref> is computed from <nu_ii> or <nu_ee> if one of them is given
+      if (debug) write (6, *) 'stella::init_stella::set_reference_collision_frequency'
+      call set_reference_collision_frequency
       if (debug) write (6, *) 'stella::init_stella::init_species'
-      call init_species(ecoll_zeff, zeff, vnew_ref)
+      call init_species(include_electron_ion_collisions, nu_ref)
 
       ! The default of <flip_flop> depends on whether the electrons are adiabatic
       call set_default_flip_flop(adiabatic_electrons)
@@ -507,7 +510,7 @@ contains
       
       ! Setup the (vpa,mu) grids and associated integration weights
       if (debug) write (6, *) 'stella::init_stella::init_velocity_grids'
-      call init_velocity_grids(vnew_ref)
+      call init_velocity_grids(nu_ref)
       
       ! Set up all of the logic needed to do calculations on an extended grid in z.
       ! this extended grid could be due to use of a ballooning angle so that

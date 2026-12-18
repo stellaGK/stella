@@ -120,6 +120,9 @@ contains
       use write_diagnostics_to_netcdf, only: write_fluxes_kxkyzs_nc
       use write_diagnostics_to_netcdf, only: write_fluxes_kxkys_nc
       use write_diagnostics_to_netcdf, only: write_fluxes_vs_time_nc
+      use write_diagnostics_to_netcdf, only: write_flux_parts_vs_time_nc
+      use diagnostics_fluxes_fluxtube, only: pflux_vs_sf, qflux_vs_sf
+      use parameters_physics, only: include_apar, include_bpar
 
       implicit none
 
@@ -200,6 +203,9 @@ contains
       if (write_fluxes_vs_time) then 
          if (debug) write (*, *) 'diagnostics::diagnostics_fluxes::write_fluxes_nc'
          if (proc0) call write_fluxes_vs_time_nc(nout, pflux_vs_s, vflux_vs_s, qflux_vs_s)
+         ! The contributions of phi, A_par and B_par to the particle and heat flux of an electromagnetic flux tube
+         if (proc0 .and. (include_apar .or. include_bpar) .and. allocated(pflux_vs_sf)) &
+            call write_flux_parts_vs_time_nc(nout, pflux_vs_sf, qflux_vs_sf)
       end if
 
       ! Write fluxes(kx,ky,s) to the netcdf file

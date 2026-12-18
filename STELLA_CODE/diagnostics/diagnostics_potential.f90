@@ -39,11 +39,13 @@
 ! 
 !---------------------------------- Diagnostics --------------------------------
 ! 
-! If <write_all_potential_time_traces> = .true., or <write_phi2_vs_time>, <write_apar2_vs_time>
-! and <write_bpar2_vs_time> are True, then the following time traces are calculated:
-!   - |phi|^2(t)   -->  phi2 in the NetCDF file, and written to *.out
-!   - |apar|^2(t)  -->  apar2 in the NetCDF file, and written to *.out
-!   - |bpar|^2(t)  -->  bpar2 in the NetCDF file, and written to *.out
+! The volume averages |phi|^2(t), |apar|^2(t) and |bpar|^2(t) are always written to the *.out file and to the
+! terminal. If <write_all_potential_time_traces> = .true., or <write_phi2_vs_time>, <write_apar2_vs_time>
+! and <write_bpar2_vs_time> are True (the default), they are also written to the NetCDF file; to switch one off,
+! also set <write_all_time_traces> = .false., which is .true. by default and switches on every time trace:
+!   - |phi|^2(t)   -->  phi2 in the NetCDF file
+!   - |apar|^2(t)  -->  apar2 in the NetCDF file (with include_apar = .true.)
+!   - |bpar|^2(t)  -->  bpar2 in the NetCDF file (with include_bpar = .true.)
 !   
 ! If <write_phi2_vs_kxky>, <write_apar2_vs_kxky> and <write_bpar2_vs_kxky> are
 ! True, then the following quantities are calculated:
@@ -128,6 +130,9 @@ contains
       use write_diagnostics_to_netcdf, only: write_zonal_kspectrum_nc
       
       ! Input file
+      use parameters_diagnostics, only: write_phi2_vs_time
+      use parameters_diagnostics, only: write_apar2_vs_time
+      use parameters_diagnostics, only: write_bpar2_vs_time
       use parameters_diagnostics, only: write_phi_vs_kxkyz
       use parameters_diagnostics, only: write_apar_vs_kxkyz
       use parameters_diagnostics, only: write_bpar_vs_kxkyz
@@ -194,11 +199,11 @@ contains
          if (debug) write (*, *) 'diagnostics::write_time_nc'
          call write_time_nc(nout, code_time)
 
-         ! Write the phi2(t) to the netcdf file (always on)
+         ! Write phi2(t), apar2(t) and bpar2(t) to the netcdf file
          if (debug) write (*, *) 'diagnostics::diagnostics_potential::write_phi2_nc'
-         call write_phi2_nc(nout, phi2)
-         if (include_apar) call write_apar2_nc(nout, apar2)
-         if (include_bpar) call write_bpar2_nc(nout, bpar2)
+         if (write_phi2_vs_time) call write_phi2_nc(nout, phi2)
+         if (write_apar2_vs_time .and. include_apar) call write_apar2_nc(nout, apar2)
+         if (write_bpar2_vs_time .and. include_bpar) call write_bpar2_nc(nout, bpar2)
 
          ! Write phi(t,ky,kx,z,tube), apar(t,ky,kx,z,tube) and bpar(t,ky,kx,z,tube) to the netcdf file
          if (write_phi_vs_kxkyz) then

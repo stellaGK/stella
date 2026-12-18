@@ -93,7 +93,6 @@ module common_types
       real :: mass
       real :: dens, temp
       real :: tprim, fprim
-      real :: vnew_ref
       real :: stm, zstm, tz, smz, zt
       real :: d2ndr2, d2Tdr2
       real :: bess_fac ! 0 for argument of Bessel Functions equal to 0
@@ -101,7 +100,9 @@ module common_types
       ! allocatable arrays within derived types
       ! so set size large enough that it should be a problem
       ! should be nspec large
-      real, dimension(10) :: vnew
+      ! The collision frequency nu(isb) of this species with species isb, in units of v_th,ref/a (called vnew before
+      ! Dec 2026), see init_collision_frequencies() in grids_species.f90
+      real, dimension(10) :: nu
       integer :: type
 
       ! The next few variables are for multibox simulations

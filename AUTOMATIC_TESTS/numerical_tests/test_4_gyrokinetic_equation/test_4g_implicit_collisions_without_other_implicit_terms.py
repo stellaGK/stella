@@ -21,6 +21,8 @@
 #       &dissipation_and_collisions_options
 #         include_collisions = .true.
 #         collision_model = 'dougherty'
+#       /
+#       &collisions_dougherty
 #         collisions_implicit = .true. or .false.
 #       /
 ################################################################################
