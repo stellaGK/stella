@@ -197,7 +197,7 @@ contains
       
       ! Numerical schemes
       use parameters_numerical, only: flip_flop
-      use parameters_numerical, only: fully_explicit
+      use parameters_numerical, only: include_implicit_step
       use parameters_numerical, only: fully_implicit
 
       implicit none
@@ -295,12 +295,12 @@ contains
                if (debug) write (*, *) 'time_advance::advance_explicit'
                call advance_distribution_function_using_explicit_gyrokinetic_terms(gnew, restart_time_step, istep)
             end if
-            if (.not. restart_time_step .and. .not. fully_explicit) then
+            if (.not. restart_time_step .and. include_implicit_step) then
                if (debug) write (*, *) 'time_advance::advance_implicit'
                call advance_distribution_function_using_implicit_gyrokinetic_terms(istep, phi, apar, bpar, gnew)
             end if
          else
-            if (.not. fully_explicit) then
+            if (include_implicit_step) then
                if (debug) write (*, *) 'time_advance::advance_implicit'
                call advance_distribution_function_using_implicit_gyrokinetic_terms(istep, phi, apar, bpar, gnew)
             end if

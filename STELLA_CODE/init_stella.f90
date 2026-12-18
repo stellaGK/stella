@@ -132,9 +132,12 @@ contains
       if (debug) write (*, *) "stella::init_stella::init_time_step_and_gyrokinetic_equation"
       call init_time_step_and_gyrokinetic_equation(restarted, istatus)
 
-      ! Keep the explicit time advance if a term is only advanced explicitly
+      ! Keep the explicit time advance if a term is only advanced explicitly, and the
+      ! implicit time advance if a term is only advanced implicitly
       if (debug) write (*, *) "stella::init_stella::check_whether_explicit_step_is_needed"
       call check_whether_explicit_step_is_needed
+      if (debug) write (*, *) "stella::init_stella::check_whether_implicit_step_is_needed"
+      call check_whether_implicit_step_is_needed
      
       ! The distribution function g(kx,ky,z,mu,vpa,species) has been initialised
       ! in initialise_distribution(). Use the quasineutrality condition to initialise
@@ -788,6 +791,48 @@ contains
       end if
 
    end subroutine check_whether_explicit_step_is_needed
+
+   !****************************************************************************
+   !                   Check whether the implicit step is needed
+   !****************************************************************************
+   ! The implicit part of the operator-split time step advances the implicit mirror term and
+   ! parallel streaming (with the implicit drifts), but also the implicit collisions, the
+   ! hyper-dissipation and the perpendicular flow shear, whose remap is applied there. It is
+   ! advanced (<include_implicit_step> = .true.) whenever one of these terms is included; this is
+   ! decided here, after all of them have been read, instead of in each module. Before December
+   ! 2026, simulations with perpendicular flow shear whose other terms were all explicit never
+   ! advanced the implicit step, so the flow shear was never applied (found by Kira, stellaGK/stella#256).
+   !
+   ! <flip_flop> = .true. reverses the order of the explicit and implicit parts every other time
+   ! step, so that two steps form a symmetric splitting of the explicit terms and the implicit
+   ! mirror term and parallel streaming. Without these implicit terms there is nothing to make
+   ! symmetric: the flow-shear remap is a jump of one kx cell rather than a continuous term, and the
+   ! hyper-dissipation is a numerical filter, so reversing the order would only move them by one
+   ! explicit step every other time step, and <Omega> would be calculated over two time steps for no
+   ! reason. <flip_flop> is therefore turned off when the mirror term and the parallel streaming are
+   ! both explicit, whatever else the implicit step contains.
+   !****************************************************************************
+   subroutine check_whether_implicit_step_is_needed
+
+      use mp, only: proc0
+      use parameters_numerical, only: include_implicit_step, implicit_mirror_or_streaming, flip_flop
+      use dissipation_and_collisions, only: include_collisions, collisions_implicit, hyper_dissipation
+      use gk_flow_shear, only: prp_shear_enabled
+
+      implicit none
+
+      !-------------------------------------------------------------------------
+
+      include_implicit_step = implicit_mirror_or_streaming .or. (include_collisions .and. collisions_implicit) &
+         .or. hyper_dissipation .or. prp_shear_enabled
+
+      if (flip_flop .and. .not. implicit_mirror_or_streaming) then
+         flip_flop = .false.
+         if (proc0) write (*, '(A)') 'Note: flip_flop = .true. is turned off, since the mirror term and the parallel '// &
+            'streaming are both explicit, so there is no implicit term to alternate the order with.'
+      end if
+
+   end subroutine check_whether_implicit_step_is_needed
 
    !****************************************************************************
    !                     Are Fourier Transformations needed                     
