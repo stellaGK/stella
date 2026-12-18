@@ -212,7 +212,6 @@
   boundary_option = 'default'
   shat_zero = 1e-05
   grad_x_grad_y_zero = 1e-05
-  dkx_over_dky = -1.0
 /
 
 &velocity_grids
@@ -380,8 +379,6 @@
   explicit_algorithm = 'rk3'
   flip_flop = .false.  
   stream_implicit = .true.
-  stream_iterative_implicit = .false.
-  stream_matrix_inversion = .false.
   driftkinetic_implicit = .false.
   mirror_implicit = .true.
   mirror_semi_lagrange = .true.
@@ -390,7 +387,6 @@
   fully_implicit = .false.
   fully_explicit = .false.
   split_parallel_dynamics = .true.
-  maxwellian_inside_zed_derivative = .false.
   use_deltaphi_for_response_matrix = .false.
 /
 
