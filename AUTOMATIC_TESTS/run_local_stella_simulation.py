@@ -8,7 +8,7 @@ import subprocess
 import configparser
 
 # Package to convert input files
-module_path = str(pathlib.Path(__file__).parent.parent.parent / 'convert_input_files/convert_inputFile.py')
+module_path = str(pathlib.Path(__file__).parent.parent.parent / 'convert_input_files/convert_input_file.py')
 with open(module_path, 'r') as file: exec(file.read())
 
 ################################################################################
@@ -96,7 +96,7 @@ def run_local_stella_simulation(input_file, tmp_path, stella_version, vmec_file=
     # If we want to test older stella versions, convert the input file
     # Always turn of electromagnetic effects on old stella versions
     if stella_version!='master': 
-        update_inputFile(path_input_file, downgrade=True)
+        update_input_file(path_input_file, downgrade=True)
         path_input_file_downgraded = str(path_input_file).replace('.in', '_downgraded.in')
         input_file = pathlib.Path(path_input_file).name
         shutil.copyfile(path_input_file_downgraded, path_input_file)

@@ -21,7 +21,7 @@ import argparse
 import tempfile
 import xarray as xr
 
-# Package to run stella. Rename this script first, since convert_inputFile.py (which is executed
+# Package to run stella. Rename this script first, since convert_input_file.py (which is executed
 # by run_local_stella_simulation.py) converts all input files in the current folder when it is
 # executed as __main__.
 # It also locates files relative to a test module, which lives one folder deeper than this script.
