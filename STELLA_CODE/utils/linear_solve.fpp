@@ -3,9 +3,15 @@
 !###############################################################################
 ! The LU decomposition, back substitution and inverse of dense matrices are
 ! computed by LAPACK (?getrf, ?getrs and ?getri). When stella is compiled with
-! PLASMA (see plasma_interface), PLASMA's plasma_?getrf, plasma_?getrs and
-! plasma_?getri are used instead, except inside OpenMP parallel regions, where
-! PLASMA can't be called (see <plasma_usable>).
+! PLASMA (see plasma_interface), PLASMA's plasma_?getrf and plasma_?getri are
+! used for the decomposition and the inverse instead, except inside OpenMP
+! parallel regions, where PLASMA can't be called (see <plasma_usable>).
+!
+! The back substitution always uses LAPACK. stella solves for one or two
+! right-hand sides at a time, which takes O(n^2) operations, and plasma_?getrs
+! copies the matrix to its tile layout and opens an OpenMP parallel region in
+! every call, which costs more than the solve itself: with one thread per MPI
+! process, the implicit time step was five times slower with PLASMA.
 !
 ! The factors are stored as by LAPACK: L (unit diagonal) below and U on and
 ! above the diagonal, and idx(j) is the row that was swapped with row j at
@@ -26,6 +32,7 @@ module linear_solve
 
    public :: lu_decomposition
    public :: lu_back_substitution
+   public :: lu_back_substitution_team
    public :: lu_inverse
 
    private
@@ -50,6 +57,9 @@ module linear_solve
 
    ! The value of the zero pivots of a singular matrix
    real, parameter :: zero_pivot = 1.0e-20
+
+   ! The number of columns of lu in a block of <lu_back_substitution_team>
+   integer, parameter :: team_block = 128
 
 contains
 
@@ -285,15 +295,115 @@ contains
    end subroutine lu_back_substitution_matrix_complex
 
    !****************************************************************************
+   !            Back substitution shared by the threads of a team
+   !****************************************************************************
+   ! The solve of <lu_back_substitution_complex> (column by column instead of with
+   ! LAPACK ?getrs, to round-off the same result), shared by the threads of
+   ! the enclosing OpenMP parallel region: all threads of the team must call it
+   ! with the same (shared) <lu>, <idx> and <b>. Outside a parallel region, or
+   ! without OpenMP, it is done by the calling thread alone.
+   !
+   ! The columns of lu are taken in blocks of <team_block> columns. One thread
+   ! solves with the triangle of the block on the diagonal, after which the
+   ! threads update their own share of the rows below (L) or above (U) the block
+   ! with the columns of the block. Every element of b is updated with the
+   ! columns of lu in the same order as with one thread, so the result is
+   ! identical for any number of threads.
+   !****************************************************************************
+   subroutine lu_back_substitution_team(lu, idx, b)
+
+      !$ use omp_lib, only: omp_get_thread_num, omp_get_num_threads
+
+      implicit none
+
+      complex, dimension(:, :), intent(in) :: lu
+      integer, dimension(:), intent(in) :: idx
+      complex, dimension(:), intent(in out) :: b
+
+      integer :: i, j, n, ll, j_first, j_last, row_first, row_last
+      integer :: ithread, nthreads
+      complex :: summ
+
+      !-------------------------------------------------------------------------
+
+      n = size(lu, 1)
+      ithread = 0
+      nthreads = 1
+      !$ ithread = omp_get_thread_num()
+      !$ nthreads = omp_get_num_threads()
+
+      ! Wait until all threads have filled b, then apply the row interchanges of the pivoting in the order of ?getrf
+      !$omp barrier
+      !$omp single
+      do i = 1, n
+         ll = idx(i)
+         summ = b(ll)
+         b(ll) = b(i)
+         b(i) = summ
+      end do
+      !$omp end single
+
+      ! Solve with L (below the diagonal, with a unit diagonal), block by block
+      do j_first = 1, n - 1, team_block
+         j_last = min(j_first + team_block - 1, n - 1)
+         ! The triangle of the block on the diagonal, by one thread
+         !$omp single
+         do j = j_first, j_last
+            if (b(j) /= 0.0) b(j + 1:j_last) = b(j + 1:j_last) - lu(j + 1:j_last, j) * b(j)
+         end do
+         !$omp end single
+         ! The rows below the block, split between the threads
+         call get_team_rows(j_last + 1, n, ithread, nthreads, row_first, row_last)
+         do j = j_first, j_last
+            if (b(j) /= 0.0) b(row_first:row_last) = b(row_first:row_last) - lu(row_first:row_last, j) * b(j)
+         end do
+         !$omp barrier
+      end do
+
+      ! Solve with U (on and above the diagonal), block by block from the last column
+      do j_last = n, 1, -team_block
+         j_first = max(j_last - team_block + 1, 1)
+         ! The triangle of the block on the diagonal, by one thread
+         !$omp single
+         do j = j_last, j_first, -1
+            b(j) = b(j) / lu(j, j)
+            b(j_first:j - 1) = b(j_first:j - 1) - lu(j_first:j - 1, j) * b(j)
+         end do
+         !$omp end single
+         ! The rows above the block, split between the threads
+         call get_team_rows(1, j_first - 1, ithread, nthreads, row_first, row_last)
+         do j = j_last, j_first, -1
+            b(row_first:row_last) = b(row_first:row_last) - lu(row_first:row_last, j) * b(j)
+         end do
+         !$omp barrier
+      end do
+
+   end subroutine lu_back_substitution_team
+
+   !****************************************************************************
+   ! The rows <row_first> to <row_last> of the rows <first> to <last> that are
+   ! updated by thread <ithread> of <nthreads> (none if row_last < row_first)
+   !****************************************************************************
+   subroutine get_team_rows(first, last, ithread, nthreads, row_first, row_last)
+
+      implicit none
+
+      integer, intent(in) :: first, last, ithread, nthreads
+      integer, intent(out) :: row_first, row_last
+
+      integer :: nrows
+
+      nrows = max(last - first + 1, 0)
+      row_first = first + (ithread * nrows) / nthreads
+      row_last = first + ((ithread + 1) * nrows) / nthreads - 1
+
+   end subroutine get_team_rows
+
+   !****************************************************************************
    ! Solves A x = b for the <nrhs> right-hand sides in the first <n> rows of the
    ! columns of b (leading dimension <ldb>), given the LU factors of A.
    !****************************************************************************
    subroutine getrs_real(lu, idx, n, nrhs, b, ldb)
-
-#ifdef PLASMA
-      use, intrinsic :: iso_c_binding, only: c_int
-      use plasma_interface, only: plasma_usable, plasma_dgetrs, PlasmaNoTrans
-#endif
 
       implicit none
 
@@ -303,21 +413,8 @@ contains
       real, dimension(ldb, nrhs), intent(in out) :: b
 
       integer :: info
-#ifdef PLASMA
-      real, dimension(:, :), allocatable :: a
-#endif
 
       !-------------------------------------------------------------------------
-
-#ifdef PLASMA
-      if (plasma_usable()) then
-         ! plasma_dgetrs does not change the factors, but has no const arguments
-         a = lu
-         info = plasma_dgetrs(PlasmaNoTrans, int(n, c_int), int(nrhs, c_int), a, int(size(lu, 1), c_int), &
-                              int(idx(1:n), c_int), b, int(ldb, c_int))
-         return
-      end if
-#endif
 
       if (kind(lu) == kind(1.0d0)) then
          call dgetrs('N', n, nrhs, lu, size(lu, 1), idx, b, ldb, info)
@@ -329,11 +426,6 @@ contains
 
    subroutine getrs_complex(lu, idx, n, nrhs, b, ldb)
 
-#ifdef PLASMA
-      use, intrinsic :: iso_c_binding, only: c_int
-      use plasma_interface, only: plasma_usable, plasma_zgetrs, PlasmaNoTrans
-#endif
-
       implicit none
 
       complex, dimension(:, :), intent(in) :: lu
@@ -342,21 +434,8 @@ contains
       complex, dimension(ldb, nrhs), intent(in out) :: b
 
       integer :: info
-#ifdef PLASMA
-      complex, dimension(:, :), allocatable :: a
-#endif
 
       !-------------------------------------------------------------------------
-
-#ifdef PLASMA
-      if (plasma_usable()) then
-         ! plasma_zgetrs does not change the factors, but has no const arguments
-         a = lu
-         info = plasma_zgetrs(PlasmaNoTrans, int(n, c_int), int(nrhs, c_int), a, int(size(lu, 1), c_int), &
-                              int(idx(1:n), c_int), b, int(ldb, c_int))
-         return
-      end if
-#endif
 
       if (kind(lu) == kind((1.0d0, 0.0d0))) then
          call zgetrs('N', n, nrhs, lu, size(lu, 1), idx, b, ldb, info)

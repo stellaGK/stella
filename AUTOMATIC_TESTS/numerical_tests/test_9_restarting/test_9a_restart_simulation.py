@@ -111,3 +111,28 @@ def test_whether_restarted_simulation_matches_continuous_simulation(input_filena
     assert not failed, f'The restarted simulation does not match the continuous simulation for {failed}.'
     print(f'  -->  The restarted simulation matches the continuous simulation ({input_filename}).')
     return
+
+#-------------------------------------------------------------------------------
+#             Check that stella stops when the geometry has changed            #
+#-------------------------------------------------------------------------------
+def test_whether_restart_with_another_geometry_stops(tmp_path, stella_version):
+    '''The restart files only contain the distribution function, so stella compares the
+    z-grid and geometry (zed, bmag, b_dot_gradz) of the restarted simulation with those in
+    the netcdf file of the simulation that it continues, and stops if they differ, e.g.
+    when an older simulation is restarted with another default of zed_equal_arc.'''
+
+    # The restart namelists only exist for the current stella version
+    if stella_version != 'master': pytest.skip('Only implemented for the master branch of stella.')
+    stella_path = get_stella_path(stella_version)
+    input_filename = 'input.in'
+
+    # Run 10 time steps, and restart them with an elongated flux surface instead of a circular one
+    write_input_file(tmp_path, input_filename, nstep=10, restart=False)
+    os.chdir(tmp_path); run_stella(stella_path, input_filename)
+    write_input_file(tmp_path, input_filename, nstep=20, restart=True)
+    text = open(tmp_path / input_filename, 'r').read()
+    open(tmp_path / input_filename, 'w').write(text + '\n&geometry_miller\n  kappa = 1.5\n/\n')
+    with pytest.raises(subprocess.CalledProcessError):
+        run_stella(stella_path, input_filename)
+    print('  -->  stella stops when a simulation is restarted with another geometry.')
+    return

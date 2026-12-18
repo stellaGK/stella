@@ -704,8 +704,8 @@ contains
 
       use mp, only: nproc
       use parallelisation_layouts, only: kxkyzt_lo, vmu_lo
-      use parallelisation_layouts, only: kxkyztidx2vmuidx
-      use parallelisation_layouts, only: idx_local, proc_id
+      use parallelisation_layouts, only: iky_idx, ikx_idx, iz_idx, it_idx
+      use parallelisation_layouts, only: proc_id
       use redistribute, only: index_list_type, init_redist
       use redistribute, only: delete_list, set_redist_character_type
       use grids_velocity, only: nvpa, nmu
@@ -718,8 +718,11 @@ contains
       integer, dimension(0:nproc - 1) :: nn_to, nn_from
       integer, dimension(4) :: from_low, from_high
       integer, dimension(5) :: to_high, to_low
-      integer :: ikxkyzt, ivmu, ip, n
+      integer :: ikxkyzt, ip, n, j, nlocal_total
       integer :: iv, imu, is, iky, ikx, iz, it
+      integer, dimension(:), allocatable :: nlocal
+      integer, dimension(:, :), allocatable :: ivmu_local, nn_per_proc
+      integer, dimension(:, :, :), allocatable :: proc_of_vmu
 
       !----------------------------------------------------------------------
 
@@ -727,24 +730,23 @@ contains
       if (initialized_kxkyzt_to_vmu_redistribute) return
       initialized_kxkyzt_to_vmu_redistribute = .true.
 
+      ! For each species, find the processor of every (iv, imu, is) point on the
+      ! vmu-layout, and the (iv, imu, is) points which are local to this processor
+      call get_vmu_points_per_species(nspec, proc_of_vmu, nn_per_proc, nlocal, ivmu_local)
+      nlocal_total = sum(nlocal)
+
       ! Count the number of elements to be redistributed to/from each processor.
-      ! The kxkyzt layout has (vpa, mu, species) all local, so we loop over
-      ! all four "fast" indices for every kxkyzt point.
+      ! The kxkyzt layout has (vpa, mu, species) all local, so the <nn_from> points
+      ! are all the (iv, imu, is) points of the local ikxkyzt-points, and the <nn_to>
+      ! points are the local (iv, imu, is) points of all ikxkyzt-points.
       nn_to = 0
       nn_from = 0
+      do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
+         nn_from = nn_from + sum(nn_per_proc, dim=2)
+      end do
       do ikxkyzt = kxkyzt_lo%llim_world, kxkyzt_lo%ulim_world
-         do is = 1, nspec
-            do imu = 1, nmu
-               do iv = 1, nvpa
-                  call kxkyztidx2vmuidx(iv, imu, is, ikxkyzt, kxkyzt_lo, vmu_lo, &
-                                        iky, ikx, iz, it, ivmu)
-                  if (idx_local(kxkyzt_lo, ikxkyzt)) &
-                       nn_from(proc_id(vmu_lo, ivmu)) = nn_from(proc_id(vmu_lo, ivmu)) + 1
-                  if (idx_local(vmu_lo, ivmu)) &
-                       nn_to(proc_id(kxkyzt_lo, ikxkyzt)) = nn_to(proc_id(kxkyzt_lo, ikxkyzt)) + 1
-               end do
-            end do
-         end do
+         ip = proc_id(kxkyzt_lo, ikxkyzt)
+         nn_to(ip) = nn_to(ip) + nlocal_total
       end do
 
       ! Debug message
@@ -774,49 +776,55 @@ contains
          end if
       end do
 
-      ! Get local indices of elements distributed to/from other processors
+      ! Get local indices of elements distributed to/from other processors.
+      ! Both lists are ordered as a loop over (ikxkyzt, is, imu, iv) with iv the fastest
+      ! index, so that the order of the points agrees between the sending and receiving processor.
       nn_to = 0
       nn_from = 0
 
-      do ikxkyzt = kxkyzt_lo%llim_world, kxkyzt_lo%ulim_world
+      ! The ikxkyzt-points local to this processor are the <nn_from> points,
+      ! for which we set the (vpa, mu, species, ikxkyzt) indices
+      do ikxkyzt = kxkyzt_lo%llim_proc, kxkyzt_lo%ulim_proc
          do is = 1, nspec
             do imu = 1, nmu
                do iv = 1, nvpa
-
-                  call kxkyztidx2vmuidx(iv, imu, is, ikxkyzt, kxkyzt_lo, vmu_lo, &
-                                        iky, ikx, iz, it, ivmu)
-
-                  ! If the kxkyzt-point is local, store its (iv, imu, is, ikxkyzt)
-                  ! indices so it can be sent to the processor owning the
-                  ! corresponding ivmu-point.
-                  if (idx_local(kxkyzt_lo, ikxkyzt)) then
-                     ip = proc_id(vmu_lo, ivmu)
-                     n = nn_from(ip) + 1
-                     nn_from(ip) = n
-                     from_list(ip)%first(n) = iv
-                     from_list(ip)%second(n) = imu
-                     from_list(ip)%third(n) = is
-                     from_list(ip)%fourth(n) = ikxkyzt
-                  end if
-
-                  ! If the ivmu-point is local, store its (iky, ikx, iz, it, ivmu)
-                  ! indices so it can be received from the processor owning the
-                  ! corresponding kxkyzt-point.
-                  if (idx_local(vmu_lo, ivmu)) then
-                     ip = proc_id(kxkyzt_lo, ikxkyzt)
-                     n = nn_to(ip) + 1
-                     nn_to(ip) = n
-                     to_list(ip)%first(n) = iky
-                     to_list(ip)%second(n) = ikx
-                     to_list(ip)%third(n) = iz
-                     to_list(ip)%fourth(n) = it
-                     to_list(ip)%fifth(n) = ivmu
-                  end if
-
+                  ip = proc_of_vmu(iv, imu, is)
+                  n = nn_from(ip) + 1
+                  nn_from(ip) = n
+                  from_list(ip)%first(n) = iv
+                  from_list(ip)%second(n) = imu
+                  from_list(ip)%third(n) = is
+                  from_list(ip)%fourth(n) = ikxkyzt
                end do
             end do
          end do
       end do
+
+      ! The ivmu-points local to this processor are the <nn_to> points,
+      ! for which we set the (ky, kx, z, tube, ivmu) indices
+      if (nlocal_total > 0) then
+         do ikxkyzt = kxkyzt_lo%llim_world, kxkyzt_lo%ulim_world
+            ip = proc_id(kxkyzt_lo, ikxkyzt)
+            iky = iky_idx(kxkyzt_lo, ikxkyzt)
+            ikx = ikx_idx(kxkyzt_lo, ikxkyzt)
+            iz = iz_idx(kxkyzt_lo, ikxkyzt)
+            it = it_idx(kxkyzt_lo, ikxkyzt)
+            n = nn_to(ip)
+            do is = 1, nspec
+               do j = 1, nlocal(is)
+                  n = n + 1
+                  to_list(ip)%first(n) = iky
+                  to_list(ip)%second(n) = ikx
+                  to_list(ip)%third(n) = iz
+                  to_list(ip)%fourth(n) = it
+                  to_list(ip)%fifth(n) = ivmu_local(j, is)
+               end do
+            end do
+            nn_to(ip) = n
+         end do
+      end if
+
+      deallocate (proc_of_vmu, nn_per_proc, nlocal, ivmu_local)
 
       ! Lower and upper limits on the kxkyzt-side:
       !   g_kxkyzt(nvpa, nmu, nspec, kxkyzt-layout)
@@ -890,18 +898,20 @@ contains
       initialized_kxkyz_to_kxkyzt_redistribute = .true.
 
       ! Count the number of elements to be redistributed to/from each processor.
+      ! The (iv, imu) dimensions are local on both layouts, so the processors only
+      ! depend on <ikxkyz>, and every point contributes nvpa*nmu elements.
       nn_to = 0
       nn_from = 0
       do ikxkyz = kxkyz_lo%llim_world, kxkyz_lo%ulim_world
          call kxkyzidx2kxkyztidx(ikxkyz, kxkyz_lo, kxkyzt_lo, ikxkyzt, is)
-         do imu = 1, nmu
-            do iv = 1, nvpa
-               if (idx_local(kxkyz_lo, ikxkyz)) &
-                    nn_from(proc_id(kxkyzt_lo, ikxkyzt)) = nn_from(proc_id(kxkyzt_lo, ikxkyzt)) + 1
-               if (idx_local(kxkyzt_lo, ikxkyzt)) &
-                    nn_to(proc_id(kxkyz_lo, ikxkyz)) = nn_to(proc_id(kxkyz_lo, ikxkyz)) + 1
-            end do
-         end do
+         if (idx_local(kxkyz_lo, ikxkyz)) then
+            ip = proc_id(kxkyzt_lo, ikxkyzt)
+            nn_from(ip) = nn_from(ip) + nvpa * nmu
+         end if
+         if (idx_local(kxkyzt_lo, ikxkyzt)) then
+            ip = proc_id(kxkyz_lo, ikxkyz)
+            nn_to(ip) = nn_to(ip) + nvpa * nmu
+         end if
       end do
 
       ! Debug message
@@ -929,33 +939,42 @@ contains
          end if
       end do
 
-      ! Get local indices of elements distributed to/from other processors
+      ! Get local indices of elements distributed to/from other processors.
+      ! Both lists are ordered as a loop over (ikxkyz, imu, iv) with iv the fastest
+      ! index, so that the order of the points agrees between the sending and receiving processor.
+      ! Only the ikxkyz-points which are local on one of the layouts need the (imu, iv) loops.
       nn_to = 0
       nn_from = 0
 
       do ikxkyz = kxkyz_lo%llim_world, kxkyz_lo%ulim_world
          call kxkyzidx2kxkyztidx(ikxkyz, kxkyz_lo, kxkyzt_lo, ikxkyzt, is)
-         do imu = 1, nmu
-            do iv = 1, nvpa
-               if (idx_local(kxkyz_lo, ikxkyz)) then
-                  ip = proc_id(kxkyzt_lo, ikxkyzt)
-                  n = nn_from(ip) + 1
-                  nn_from(ip) = n
+         if (idx_local(kxkyz_lo, ikxkyz)) then
+            ip = proc_id(kxkyzt_lo, ikxkyzt)
+            n = nn_from(ip)
+            do imu = 1, nmu
+               do iv = 1, nvpa
+                  n = n + 1
                   from_list(ip)%first(n) = iv
                   from_list(ip)%second(n) = imu
                   from_list(ip)%third(n) = ikxkyz
-               end if
-               if (idx_local(kxkyzt_lo, ikxkyzt)) then
-                  ip = proc_id(kxkyz_lo, ikxkyz)
-                  n = nn_to(ip) + 1
-                  nn_to(ip) = n
+               end do
+            end do
+            nn_from(ip) = n
+         end if
+         if (idx_local(kxkyzt_lo, ikxkyzt)) then
+            ip = proc_id(kxkyz_lo, ikxkyz)
+            n = nn_to(ip)
+            do imu = 1, nmu
+               do iv = 1, nvpa
+                  n = n + 1
                   to_list(ip)%first(n) = iv
                   to_list(ip)%second(n) = imu
                   to_list(ip)%third(n) = ikxkyzt
                   to_list(ip)%fourth(n) = is
-               end if
+               end do
             end do
-         end do
+            nn_to(ip) = n
+         end if
       end do
 
       ! Lower and upper limits on the kxkyz-side: g_kxkyz(nvpa, nmu, kxkyz-layout)

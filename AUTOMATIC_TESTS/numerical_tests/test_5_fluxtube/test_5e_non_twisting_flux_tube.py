@@ -5,6 +5,10 @@
 # Ball and Brunner 2021) in a nonlinear simulation using VMEC geometry, and in a
 # linear electromagnetic simulation with the implicit drifts and parallel streaming.
 # The expected output was made with stella-fixes-13 (d4c457095d), before OpenMP.
+# Every test is run with one and with two OpenMP threads per MPI process, since
+# the non-twisting flux tube Fourier transforms x first in the ExB nonlinearity,
+# which crashed with more than one thread (unallocated threadprivate arrays).
+# Without OpenMP, OMP_NUM_THREADS is ignored and both runs are the same.
 ################################################################################
 
 # Python modules
@@ -27,6 +31,18 @@ vmec_filename = 'wout_w7x_kjm.nc'
 @pytest.fixture(scope="session")
 def stella_version(pytestconfig):
     return pytestconfig.getoption("stella_version")
+
+#-------------------------------------------------------------------------------
+#                Run stella with a given number of OpenMP threads              #
+#-------------------------------------------------------------------------------
+def run_with_threads(nthreads, *args, **kwargs):
+    old_value = os.environ.get('OMP_NUM_THREADS')
+    os.environ['OMP_NUM_THREADS'] = str(nthreads)
+    try:
+        return run_local_stella_simulation(*args, **kwargs)
+    finally:
+        if old_value is None: del os.environ['OMP_NUM_THREADS']
+        else: os.environ['OMP_NUM_THREADS'] = old_value
 
 #-------------------------------------------------------------------------------
 #                Compare the fields and the full state of stella               #
@@ -55,29 +71,31 @@ def check_non_twisting_run(input_filename, tmp_path, error=False):
 #-------------------------------------------------------------------------------
 #          Nonlinear VMEC simulation in the non-twisting flux tube             #
 #-------------------------------------------------------------------------------
-def test_whether_vmec_nonlinear_non_twisting_evolves_correctly(tmp_path, stella_version):
+@pytest.mark.parametrize('nthreads', [1, 2])
+def test_whether_vmec_nonlinear_non_twisting_evolves_correctly(tmp_path, stella_version, nthreads):
 
     # Input file name
     input_filename = 'nontwisting_vmec_nonlinear.in'
 
     # Run a local stella simulation
-    run_local_stella_simulation(input_filename, tmp_path, stella_version, vmec_filename)
+    run_with_threads(nthreads, input_filename, tmp_path, stella_version, vmec_filename)
     nproc = check_non_twisting_run(input_filename, tmp_path)
 
-    print(f'\n  -->  The potential is evolving correctly in a nonlinear simulation using VMEC geometry in the non-twisting flux tube ({nproc} CPUs).')
+    print(f'\n  -->  The potential is evolving correctly in a nonlinear simulation using VMEC geometry in the non-twisting flux tube ({nproc} CPUs, {nthreads} OpenMP threads).')
     return
 
 #-------------------------------------------------------------------------------
 #    Linear electromagnetic simulation with implicit drifts, non-twisting      #
 #-------------------------------------------------------------------------------
-def test_whether_electromagnetic_implicit_non_twisting_evolves_correctly(tmp_path, stella_version):
+@pytest.mark.parametrize('nthreads', [1, 2])
+def test_whether_electromagnetic_implicit_non_twisting_evolves_correctly(tmp_path, stella_version, nthreads):
 
     # Input file name
     input_filename = 'nontwisting_miller_EM_implicit.in'
 
     # Run a local stella simulation
-    run_local_stella_simulation(input_filename, tmp_path, stella_version)
+    run_with_threads(nthreads, input_filename, tmp_path, stella_version)
     nproc = check_non_twisting_run(input_filename, tmp_path)
 
-    print(f'\n  -->  The fields are evolving correctly in an electromagnetic simulation with implicit drifts in the non-twisting flux tube ({nproc} CPUs).')
+    print(f'\n  -->  The fields are evolving correctly in an electromagnetic simulation with implicit drifts in the non-twisting flux tube ({nproc} CPUs, {nthreads} OpenMP threads).')
     return

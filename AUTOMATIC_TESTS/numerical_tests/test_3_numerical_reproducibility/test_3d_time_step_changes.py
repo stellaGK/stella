@@ -63,10 +63,12 @@ def stella_version(pytestconfig):
 def write_linear_input_file(input_file, folder, delt):
     '''Copy <input_file> to <folder> as a linear simulation with time step <delt>. The
     nonlinear term is switched off, since its CFL condition would change the time step
-    again during the simulation, at slightly different times in the runs (A) and (B).'''
+    again during the simulation, at slightly different times in the runs (A) and (B). The
+    drifts are explicit, so that their CFL condition reduces the time step.'''
     path_input_file = copy_input_file(input_file, folder)
     text = open(path_input_file, 'r').read()
-    for old, new in (('include_nonlinear = .true.', 'include_nonlinear = .false.'),):
+    for old, new in (('include_nonlinear = .true.', 'include_nonlinear = .false.'),
+                     ('&numerical_algorithms\n', '&numerical_algorithms\n  drifts_implicit = .false.\n')):
         assert old in text, f'Expected "{old}" in {input_file}.'
         text = text.replace(old, new)
     # Replace the time step of the input file, whatever its value

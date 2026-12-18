@@ -460,8 +460,9 @@ contains
       use grids_z, only: init_z_grid
       use grids_kxky, only: init_grids_kxky
       use grids_velocity, only: init_velocity_grids
-      use grids_species, only: init_species
+      use grids_species, only: init_species, adiabatic_electrons
       use grids_extended_zgrid, only: init_extended_zgrid
+      use parameters_numerical, only: set_default_flip_flop
    
       ! Initialise geometry
       use geometry, only: init_geometry
@@ -499,6 +500,9 @@ contains
       call set_reference_collision_frequency
       if (debug) write (6, *) 'stella::init_stella::init_species'
       call init_species(include_electron_ion_collisions, nu_ref)
+
+      ! The default of <flip_flop> depends on whether the electrons are adiabatic
+      call set_default_flip_flop(adiabatic_electrons)
       
       ! Setup the (kx,ky) grids and (x,y) grids, if applicable
       if (debug) write (6, *) 'stella::init_stella::init_multibox_subcalls'
@@ -590,12 +594,10 @@ contains
       ! Initialise parts of the gyrokinetic equation
       use gyrokinetic_equation_initialisation, only: init_gyrokinetic_equation
       use response_matrix, only: init_response_matrix
-      use response_matrix, only: read_response_matrix
       
       ! Flags related to the gyrokinetic equation
       use parameters_numerical, only: stream_implicit
       use parameters_numerical, only: driftkinetic_implicit
-      use parallelisation_layouts, only: mat_read
       
       implicit none
       
@@ -624,14 +626,10 @@ contains
       ! magnetic drifts, gradient drive, etc. terms during time advance
       if (debug) write (6, *) 'stella::init_stella::init_gyrokinetic_equation'
       call init_gyrokinetic_equation
+      ! The response matrix is read from a file instead if <load_response_matrix> = .true.
       if (stream_implicit .or. driftkinetic_implicit) then
-         if (mat_read) then
-            if (debug) write (6, *) "stella::init_stella::read_response_matrix"
-            call read_response_matrix
-         else
-            if (debug) write (6, *) "stella::init_stella::init_response_matrix"
-            call init_response_matrix
-         end if
+         if (debug) write (6, *) "stella::init_stella::init_response_matrix"
+         call init_response_matrix
       end if
       
    end subroutine init_time_step_and_gyrokinetic_equation
@@ -1117,6 +1115,7 @@ contains
          write (*, fmt='(A)') '                         ---------------'
          sum_timings = region_total_time('response_matrix') + region_total_time('lu_decomposition')
          call write_time_message('response matrix:', region_total_time('response_matrix'), sum_timings)
+         call write_time_message('of which MPI sum:', region_total_time('response_matrix_mpi_sum'), sum_timings)
          call write_time_message('LU decomposition:', region_total_time('lu_decomposition'), sum_timings)
          call write_time_message('total:', sum_timings, region_total_time('total'))
          write (*, *)
@@ -1163,6 +1162,10 @@ contains
          call write_time_message('ExB nonlin:', region_total_time('exb_nonlinearity'), sum_timings)
          if (stream_implicit) then
             call write_time_message('stream implicit:', region_total_time('implicit_advance'), sum_timings)
+            ! The parts of the implicit streaming, as percentages of it
+            call write_time_message('of which sweeps:', region_total_time('bidiagonal_solve'), region_total_time('implicit_advance'))
+            call write_time_message('of which fields:', region_total_time('implicit_fields'), region_total_time('implicit_advance'))
+            call write_time_message('of which back subst.:', region_total_time('back_substitution'), region_total_time('implicit_advance'))
          else
             call write_time_message('stream explicit:', region_total_time('parallel_streaming'), sum_timings)
          end if

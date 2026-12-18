@@ -418,8 +418,8 @@ contains
                   ! Apply the "forward" FFT for ky(complex) --> y(complex) along ny
                   ! The result is still complex since the x-axis remains in reciprocal space
                   call dfftw_execute_dft(yf_fft%plan, fft_y_in, fft_y_out)
-                  ! Do not rescale the Fourier components since yf_fft%scale=1
-                  fft_y_out = fft_y_out * yf_fft%scale
+                  ! Do not rescale the Fourier components since yf_fft%scale=1 (a pass over the array saved)
+                  if (yf_fft%scale /= 1.) fft_y_out = fft_y_out * yf_fft%scale
                   ! Return gy(ny, nakx/2+1) with y in real space and x in reciprocal space
                   gy(:, ikx, iz, it, ivmu) = fft_y_out
                end do
@@ -469,8 +469,8 @@ contains
          ! Apply the "forward" FFT for ky(complex) --> y(complex) along ny
          ! The result is still complex since the x-axis remains in reciprocal space
          call dfftw_execute_dft(yf_fft%plan, fft_y_in, fft_y_out)
-         ! Do not rescale the Fourier components since yf_fft%scale=1
-         fft_y_out = fft_y_out * yf_fft%scale
+         ! Do not rescale the Fourier components since yf_fft%scale=1 (a pass over the array saved)
+         if (yf_fft%scale /= 1.) fft_y_out = fft_y_out * yf_fft%scale
          ! Return gy(ny, nakx/2+1) with y in real space and x in reciprocal space
          gy(:, ikx) = fft_y_out
       end do
@@ -599,7 +599,7 @@ contains
          ! Apply the "forward" FFT for kx(complex) --> x(real) along nx
          call dfftw_execute_dft_c2r(xf_fft%plan, fft_x_k, fft_x_x)
          ! Do not rescale the Fourier components since xf_fft%scale=1
-         fft_x_x = fft_x_x * xf_fft%scale
+         if (xf_fft%scale /= 1.) fft_x_x = fft_x_x * xf_fft%scale
          ! Return gx(ny,nx) in real space
          gx(iy, :) = fft_x_x
       end do
@@ -681,7 +681,7 @@ contains
          ! Apply the "forward" FFT for kx(complex) --> x(complex) along nx
          call dfftw_execute_dft(xsf_fft%plan, fft_xs_k, fft_xs_x)
          ! Do not rescale the Fourier components since xsf_fft%scale=1
-         fft_xs_x = fft_xs_x * xsf_fft%scale
+         if (xsf_fft%scale /= 1.) fft_xs_x = fft_xs_x * xsf_fft%scale
          ! Return gkx(naky,nx) with x in real space
          gx(iky, :) = fft_xs_x
       end do
@@ -760,7 +760,7 @@ contains
          ! Apply the "forward" FFT for ky(complex) --> y(real) along ny
          call dfftw_execute_dft_c2r(ysf_fft%plan, fft_ys_k, fft_ys_y)
          ! Do not rescale the Fourier components since xf_fft%scale=1
-         fft_ys_y = fft_ys_y * ysf_fft%scale
+         if (ysf_fft%scale /= 1.) fft_ys_y = fft_ys_y * ysf_fft%scale
          ! Return gx(ny,nx) in real space
          gy(:, ix) = fft_ys_y
       end do

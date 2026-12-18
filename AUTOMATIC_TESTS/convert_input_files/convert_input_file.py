@@ -112,6 +112,9 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         }
     
     # Replace variables
+    # mat_gen and mat_read were renamed in Nov 2026, see rename_response_matrix_options()
+    if downgrade: input_parameters = rename_response_matrix_options(input_parameters, downgrade=True)
+
     input_parameters = replace_variables(input_parameters, renamed_variables, add_default_variables, downgrade)
     
     # Deal with stella v0.8
@@ -721,7 +724,7 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         #------------------- knobs --> parallelisation------------------
         'knobs:fields_kxkyz:False'                  : 'parallelisation:fields_kxkyz:False',
         'knobs:lu_option:none'                      : 'parallelisation:lu_option:default',
-        'knobs:mat_gen:True'                        : 'parallelisation:mat_gen:True',
+        'knobs:mat_gen:True'                        : 'parallelisation:mat_gen:False',
         'knobs:mat_read:False'                      : 'parallelisation:mat_read:False',
         #------------------- knobs --> numerical_algorithms------------------
         'knobs:stream_implicit:True'                : 'numerical_algorithms:stream_implicit:True',
@@ -811,7 +814,7 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         'parameters_numerical:fphi:1.0'                            : 'scale_gyrokinetic_terms:fphi:1.0',
         'parameters_numerical:fields_kxkyz:False'                  : 'parallelisation:fields_kxkyz:False',
         'parameters_numerical:lu_option:none'                      : 'parallelisation:lu_option:default',
-        'parameters_numerical:mat_gen:True'                        : 'parallelisation:mat_gen:True',
+        'parameters_numerical:mat_gen:True'                        : 'parallelisation:mat_gen:False',
         'parameters_numerical:mat_read:False'                      : 'parallelisation:mat_read:False',
         'parameters_numerical:stream_implicit:True'                : 'numerical_algorithms:stream_implicit:True',
         'parameters_numerical:mirror_implicit:True'                : 'numerical_algorithms:mirror_implicit:True',
@@ -1135,6 +1138,9 @@ def update_input_file(path_input_file='', add_default_variables=False, downgrade
         # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
         input_parameters = rename_dissipation_options(input_parameters)
 
+        # mat_gen and mat_read were renamed in Nov 2026
+        input_parameters = rename_response_matrix_options(input_parameters)
+
         # The default operator became the Landau operator, and the collision frequency vnew_ref became nu_ref, in Dec 2026
         input_parameters = keep_old_default_collision_model(input_parameters)
         input_parameters = rename_collision_frequency(input_parameters)
@@ -1249,6 +1255,14 @@ def rename_dissipation_options(input_parameters, downgrade=False):
     if downgrade and input_parameters.get('hyper_dissipation', {}).pop('include_perpendicular_hyper_dissipation', True) == False:
         print('Warning: include_perpendicular_hyper_dissipation = .false. does not exist before Nov 2026; set d_hyper = 0 instead.')
         input_parameters['hyper_dissipation']['d_hyper'] = 0.0
+    return input_parameters
+
+def rename_response_matrix_options(input_parameters, downgrade=False):
+    '''mat_gen and mat_read of &parallelisation are called save_response_matrix and load_response_matrix since Nov 2026.'''
+    options = input_parameters.get('parallelisation', {})
+    for old_name, new_name in [('mat_gen', 'save_response_matrix'), ('mat_read', 'load_response_matrix')]:
+        if downgrade: old_name, new_name = new_name, old_name
+        if old_name in options: options[new_name] = options.pop(old_name)
     return input_parameters
 
 def rename_fokker_planck_options(input_parameters, downgrade=False):

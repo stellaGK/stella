@@ -62,9 +62,14 @@ contains
       complex, dimension(:, :), intent(in) :: g
       complex, dimension(:, :), intent(out) :: dgdy
 
+      integer :: ikx
+
       !----------------------------------------------------------------------
 
-      dgdy = zi * spread(aky, 2, nakx) * g
+      ! A loop instead of zi * spread(aky, 2, nakx) * g, which builds a temporary array at every call
+      do ikx = 1, nakx
+         dgdy(:, ikx) = zi * aky * g(:, ikx)
+      end do
 
    end subroutine get_dgdy_2d
 
@@ -147,7 +152,12 @@ contains
       complex, dimension(:, :), intent(in) :: g
       complex, dimension(:, :), intent(out) :: dgdx
 
-      dgdx = zi * spread(akx, 1, naky) * g
+      integer :: ikx
+
+      ! A loop instead of zi * spread(akx, 1, naky) * g, which builds a temporary array at every call
+      do ikx = 1, size(g, 2)
+         dgdx(:, ikx) = zi * akx(ikx) * g(:, ikx)
+      end do
 
    end subroutine get_dgdx_2d
 

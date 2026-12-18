@@ -57,7 +57,7 @@ module vmec_geometry
    !----------------------------------------------------------------------------
    
    integer :: radial_coordinate_switch
-   real :: alpha0, nfield_periods
+   real :: alpha0, nfield_periods, npoloidal_turns, ntoroidal_turns
    real :: zeta_center, torflux
    integer :: n_tolerated_test_arrays_inconsistencies
    integer :: z_grid_refinement_factor
@@ -82,7 +82,7 @@ contains
 
       ! Read the VMEC geometry namelist in the input file
       call read_namelist_geometry_vmec(alpha0, zeta_center, rectangular_cross_section, &
-         nfield_periods, torflux, z_grid_refinement_factor, &
+         nfield_periods, npoloidal_turns, ntoroidal_turns, torflux, z_grid_refinement_factor, &
          surface_option, radial_coordinate_switch, verbose, &
          vmec_filename, n_tolerated_test_arrays_inconsistencies)
 
@@ -230,7 +230,8 @@ contains
       call calculate_vmec_geometry(&
          ! Input parameters
          vmec_filename, nalpha, alpha0, nzgrid_vmec, zeta_center, &
-         rectangular_cross_section, nfield_periods, torflux, surface_option, verbose, &
+         rectangular_cross_section, nfield_periods, npoloidal_turns, ntoroidal_turns, &
+         torflux, surface_option, verbose, &
          ! Output parameters
          surf%rhoc, surf%qinp, surf%shat, L_reference, B_reference, nfp, &
          sign_torflux, alpha, zeta_vmec, bmag_vmec, &
@@ -252,6 +253,7 @@ contains
       end if
 
       ! Get ratio of number of simulated field periods to the number of field periods of the device
+      ! (<nfield_periods> has been set by calculate_vmec_geometry if the input file gives the number of turns)
       field_period_ratio = nfield_periods / real(nfp) 
 
       ! Step size in the <zeta_vmec> grid
