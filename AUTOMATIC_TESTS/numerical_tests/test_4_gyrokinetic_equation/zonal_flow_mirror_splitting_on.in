@@ -1,0 +1,198 @@
+
+! Zonal-flow (Rosenbluth-Hinton) test of CBC with kinetic electrons at a large time step
+! (electron parallel Courant number above 1), with mirror_symmetric_splitting = .true.
+! Used by test_4g_mirror_symmetric_splitting.py.
+
+
+!================================================================================
+!=================================== Geometry ===================================
+!================================================================================
+
+&geometry_options
+  geometry_option = 'miller'
+/
+
+&geometry_miller
+  nzed_local = 128
+  rhoc = 0.5
+  qinp = 1.4
+  shat = 0.8
+  rmaj = 2.77778
+  rgeo = 2.77778
+  shift = 0.0
+  kappa = 1.0
+  kapprim = 0.0
+  tri = 0.0
+  triprim = 0.0
+  betaprim = 0.0
+  d2qdr2 = 0.0
+  d2psidr2 = 0.0
+  betadbprim = 0.0
+/
+
+
+!================================================================================
+!=================================== Physics ====================================
+!================================================================================
+
+&gyrokinetic_terms
+  simulation_domain = 'fluxtube'
+  include_nonlinear = .false.
+  include_electromagnetic = .false.
+/
+
+&electromagnetic
+  include_apar = .false.
+  include_bpar = .false.
+  beta = 0.0
+/
+
+
+!================================================================================
+!================================= Diagnostics ==================================
+!================================================================================
+
+&diagnostics
+  nwrite = 20
+  nsave = -1
+  save_for_restart = .false.
+/
+
+&diagnostics_potential
+  write_phi2_vs_time = .true.
+  write_phi_vs_kxkyz = .true.
+  write_apar_vs_kxkyz = .false.
+  write_bpar_vs_kxkyz = .false.
+/
+
+&diagnostics_omega
+  write_omega_vs_kxky = .true.
+  write_omega_avg_vs_kxky = .true.
+/
+
+&diagnostics_fluxes
+  write_fluxes_vs_time = .true.
+  write_fluxes_kxky = .true.
+/
+
+
+!================================================================================
+!=========================== Initialise Distribution ============================
+!================================================================================
+
+&initialise_distribution
+  initialise_distribution_option = 'rh'
+  phiinit = 0.001
+/
+
+
+!================================================================================
+!====================== Ion, electron and impurity species ======================
+!================================================================================
+
+&species_options
+  nspec = 2
+  species_option = 'stella'
+/
+
+&species_parameters_1
+  z = 1.0
+  mass = 1.0
+  dens = 1.0
+  temp = 1.0
+  tprim = 2.49
+  fprim = 0.8
+  type = 'ion'
+/
+
+&species_parameters_2
+  z = -1.0
+  mass = 0.000544617
+  dens = 1.0
+  temp = 1.0
+  tprim = 2.49
+  fprim = 0.8
+  type = 'electron'
+/
+
+
+!================================================================================
+!====================== Discretized (kx,ky,z,mu,vpa) grid =======================
+!================================================================================
+
+&kxky_grid_option
+  grid_option = 'range'
+/
+
+&kxky_grid_range
+  naky = 1
+  nakx = 1
+  aky_min = 0.0
+  aky_max = 0.0
+  akx_min = 0.335103
+  akx_max = 0.335103
+/
+
+&z_grid
+  nzed = 16
+  nperiod = 1
+/
+
+&z_boundary_condition
+  boundary_option = 'default'
+/
+
+&velocity_grids
+  nvgrid = 12
+  nmu = 6
+  vpa_max = 3.0
+  vperp_max = 3.0
+/
+
+
+!================================================================================
+!================================== Time trace ==================================
+!================================================================================
+
+&time_trace_options
+  tend = 75.0
+  autostop = .false.
+  avail_cpu_time = 84600.0
+/
+
+&time_step
+  delt = 0.05
+  delt_max = 0.05
+/
+
+
+!================================================================================
+!================================= Dissipation ==================================
+!================================================================================
+
+&dissipation_and_collisions_options
+  include_collisions = .false.
+  hyper_dissipation = .true.
+/
+
+&hyper_dissipation
+  d_hyper = 0.0
+/
+
+
+
+!================================================================================
+!=================================== Numerics ===================================
+!================================================================================
+
+&numerical_algorithms
+  explicit_algorithm = 'rk3'
+  flip_flop = .false.
+  mirror_symmetric_splitting = .true.
+/
+
+&numerical_upwinding_for_derivatives
+  zed_upwind = 0.02
+  vpa_upwind = 0.02
+  time_upwind = 0.02
+/

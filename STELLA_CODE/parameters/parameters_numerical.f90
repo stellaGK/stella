@@ -57,6 +57,7 @@ module parameters_numerical
    public :: fully_implicit, fully_explicit
    public :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
    public :: split_parallel_dynamics
+   public :: mirror_symmetric_splitting
 
    ! numerical_upwinding_for_derivatives
    public :: time_upwind, time_upwind_plus, time_upwind_minus
@@ -95,6 +96,11 @@ module parameters_numerical
    ! if split_parallel_dynamics = .true. (default), use operator splitting
    ! to treat parallel streaming and mirror term separately
    logical :: split_parallel_dynamics
+
+   ! if mirror_symmetric_splitting = .true., the implicit mirror term is advanced in two half
+   ! steps, one before and one after the implicit parallel streaming (Strang splitting of the
+   ! mirror term and the streaming), instead of one full step before the streaming
+   logical :: mirror_symmetric_splitting
 
    ! numerical_upwinding_for_derivatives
    real :: time_upwind, time_upwind_plus, time_upwind_minus
@@ -143,7 +149,7 @@ contains
          stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
          mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
          fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-         use_deltaphi_for_response_matrix, split_parallel_dynamics)
+         use_deltaphi_for_response_matrix, split_parallel_dynamics, mirror_symmetric_splitting)
       if (proc0) call read_namelist_numerical_upwinding_for_derivatives(include_apar, time_upwind, zed_upwind, vpa_upwind)
       if (proc0) call read_namelist_flux_annulus(nitt)
       
@@ -310,6 +316,15 @@ contains
             fully_implicit = .false.
             fully_explicit = .true.
           end if
+
+         ! The symmetric splitting needs the implicit mirror term
+         if (mirror_symmetric_splitting .and. .not. (include_mirror .and. mirror_implicit)) then
+            write (*, *) '!!!WARNING!!!'
+            write (*, *) 'mirror_symmetric_splitting = .true. needs include_mirror = .true. and mirror_implicit = .true.'
+            write (*, *) 'forcing mirror_symmetric_splitting = .false.'
+            write (*, *) '!!!WARNING!!!'
+            mirror_symmetric_splitting = .false.
+         end if
          
          ! Linear simulations can be stopped automatically when the growth rate
          ! becomes saturated. Make sure this flag is off for nonlinear simulations.
@@ -364,6 +379,7 @@ contains
          call broadcast(maxwellian_inside_zed_derivative)
          call broadcast(use_deltaphi_for_response_matrix)
          call broadcast(split_parallel_dynamics)
+         call broadcast(mirror_symmetric_splitting)
 
          ! numerical_upwinding_for_derivatives
          call broadcast(time_upwind_plus)

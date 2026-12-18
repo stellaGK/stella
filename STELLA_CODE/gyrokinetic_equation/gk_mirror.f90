@@ -58,6 +58,7 @@ contains
       use neoclassical_terms, only: include_neoclassical_terms
       use neoclassical_terms, only: dphineo_dzed
       use parameters_numerical, only: mirror_implicit, mirror_semi_lagrange
+      use parameters_numerical, only: mirror_symmetric_splitting
       use parameters_physics, only: include_apar
       use parameters_physics, only: include_mirror, radial_variation
       use parameters_physics, only: mirrorknob
@@ -98,6 +99,12 @@ contains
       else
          mirror = 0.
       end if
+
+      ! With the symmetric splitting the implicit mirror term is advanced in two half steps
+      ! (before and after the implicit streaming), so all implicit mirror operators below are
+      ! built for code_dt/2. <mirror> is only used by the explicit mirror term and the CFL
+      ! condition when mirror_implicit = .false., and then mirror_symmetric_splitting = .false.
+      if (mirror_symmetric_splitting) mirror = 0.5 * mirror
 
       deallocate (neoclassical_term)
 

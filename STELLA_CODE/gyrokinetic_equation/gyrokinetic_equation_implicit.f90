@@ -68,6 +68,7 @@ contains
       use gk_implicit_terms, only: advance_implicit_terms
       use gk_mirror, only: advance_mirror_implicit
       use gk_flow_shear, only: advance_perp_flow_shear
+      use parameters_numerical, only: mirror_symmetric_splitting
 
       implicit none
 
@@ -148,11 +149,26 @@ contains
             fields_updated = .false.
          end if
 
+         ! Symmetric splitting: the second half step of the mirror term, after the streaming.
+         ! The mirror operators are built for code_dt/2 (init_mirror), so the step above was
+         ! the first half. No hand-over from the collisions here, so the mirror term scatters <g>
+         if (apply_mirror .and. mirror_symmetric_splitting) then
+            call advance_mirror_implicit(.false., g, apar)
+            fields_updated = .false.
+         end if
+
          ! Update the fields if not already updated
          call advance_fields(g, phi, apar, bpar, dist='g')
          fields_updated = .true. 
          
       else
+
+         ! Symmetric splitting: the first half step of the mirror term, before the streaming;
+         ! the call after the streaming below is then the second half step
+         if (apply_mirror .and. mirror_symmetric_splitting) then
+            call advance_mirror_implicit(.false., g, apar)
+            fields_updated = .false.
+         end if
 
          ! Get updated fields corresponding to advanced g
          ! note that hyper-dissipation and mirror advances

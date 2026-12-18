@@ -33,6 +33,7 @@
 !     fully_implicit = .false.
 !     fully_explicit = .false.
 !     split_parallel_dynamics = .true.
+!     mirror_symmetric_splitting = .false.
 !     maxwellian_inside_zed_derivative = .false.
 !     use_deltaphi_for_response_matrix = .false.
 !   
@@ -285,7 +286,7 @@ contains
       stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
       mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
       fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-      use_deltaphi_for_response_matrix, split_parallel_dynamics)
+      use_deltaphi_for_response_matrix, split_parallel_dynamics, mirror_symmetric_splitting)
 
       use mp, only: proc0
 
@@ -297,7 +298,7 @@ contains
       logical, intent(out) :: mirror_implicit, mirror_semi_lagrange, mirror_linear_interp
       logical, intent(out) :: drifts_implicit, fully_implicit, fully_explicit, flip_flop
       logical, intent(out) :: maxwellian_inside_zed_derivative, use_deltaphi_for_response_matrix
-      logical, intent(out) :: split_parallel_dynamics
+      logical, intent(out) :: split_parallel_dynamics, mirror_symmetric_splitting
 
       ! Local variable to set <explicit_algorithm_switch>
       character(30) :: explicit_algorithm
@@ -333,6 +334,11 @@ contains
          maxwellian_inside_zed_derivative = .false.
          use_deltaphi_for_response_matrix = .false.
          split_parallel_dynamics = .true.
+         ! Advance the implicit mirror term in two half steps around the implicit streaming
+         ! (mirror(dt/2), streaming(dt), mirror(dt/2)) instead of one full step before it. With
+         ! kinetic electrons the fixed order mirror(dt), streaming(dt) makes the zonal potential
+         ! grow when v_th,e dt/(q R0 dtheta) > 1 (H. Thienpondt, November 2026)
+         mirror_symmetric_splitting = .false.
 
      end subroutine set_default_parameters_numerical_algorithms
 
@@ -366,7 +372,7 @@ contains
             stream_implicit, stream_iterative_implicit, stream_matrix_inversion, driftkinetic_implicit, &
             mirror_implicit, mirror_semi_lagrange, mirror_linear_interp, drifts_implicit, &
             fully_implicit, fully_explicit, maxwellian_inside_zed_derivative, &
-            use_deltaphi_for_response_matrix, split_parallel_dynamics
+            use_deltaphi_for_response_matrix, split_parallel_dynamics, mirror_symmetric_splitting
          
          !----------------------------------------------------------------------
 
@@ -405,6 +411,7 @@ contains
          write (unit, '(A, L1)') '  maxwellian_inside_zed_derivative = ', maxwellian_inside_zed_derivative
          write (unit, '(A, L1)') '  use_deltaphi_for_response_matrix = ', use_deltaphi_for_response_matrix
          write (unit, '(A, L1)') '  split_parallel_dynamics = ', split_parallel_dynamics
+         write (unit, '(A, L1)') '  mirror_symmetric_splitting = ', mirror_symmetric_splitting
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 
