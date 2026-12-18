@@ -30,11 +30,11 @@
 /
 &dissipation_and_collisions_options
   include_collisions = .true.
-  vnew_ref = 0.01
+  nu_ref = 0.01
   collision_model = 'dougherty'
-  collisions_implicit = .true.
 /
 &collisions_dougherty
+  collisions_implicit = .true.
   momentum_conservation = .false.
 /
 &species_options
@@ -72,6 +72,8 @@
   nperiod = 2
 /
 &velocity_grids
+  ! The Dougherty operator with kinetic electrons only conserves the density with these weights (Dec 2026)
+  conservative_wgts_vpa = .true.
   nmu = 4
   nvgrid = 8
 /

@@ -5,7 +5,7 @@
 #===============================================================================
 
 Use the following command line in a folder with input files:
-   >> python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py
+   >> python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_input_file.py
 
 Hanne Thienpondt
 09/07/2025
@@ -19,7 +19,7 @@ import numpy as np
 import f90nml, json
 
 #--------------------------------------------------------------
-def update_inputFile(path_input_file='', add_default_variables=False, downgrade=False):
+def update_input_file(path_input_file='', add_default_variables=False, downgrade=False):
     ''' Update an input file from stella version 5, 6, 7 or 8 to the master version. '''
     
     # Read the input file
@@ -40,6 +40,13 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
             if variable.lower()!=variable:
                 input_parameters[namelist][variable.lower()] = input_parameters[namelist][variable] 
                 del input_parameters[namelist][variable] 
+    
+    # The options of the collisions changed in Dec 2026; go back first, since the renames below work on the names of
+    # stella v1.0
+    if downgrade: input_parameters = keep_old_default_collision_model(input_parameters, downgrade=True)
+    if downgrade: input_parameters = move_zeff_and_quasineutral_species(input_parameters, downgrade=True)
+    if downgrade: input_parameters = rename_collision_frequency(input_parameters, downgrade=True)
+    if downgrade: input_parameters = move_collisions_implicit(input_parameters, downgrade=True)
             
     #===============================================================================
     #                                   Geometry                                  
@@ -129,7 +136,6 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         #------------------- time_advance_knobs --> numerical_algorithms ------------------
         'time_advance_knobs:explicit_option:rk3'    : 'numerical_algorithms:explicit_algorithm:rk3',
         'time_advance_knobs:flip_flop:False'        : 'numerical_algorithms:flip_flop:False',
-        'numerical_algorithms:stream_iterative_implicit:DOESNT EXIST YET' : 'numerical_algorithms:stream_iterative_implicit:False',
         'numerical_algorithms:fully_implicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_implicit:False',
         'numerical_algorithms:fully_explicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_explicit:False',
         'numerical_algorithms:split_parallel_dynamics:DOESNT EXIST YET' : 'numerical_algorithms:split_parallel_dynamics:False',
@@ -277,7 +283,6 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         #-------------------------- parameters_physics -------------------------
         'parameters_physics:explicit_option:rk3'    : 'numerical_algorithms:explicit_algorithm:rk3',
         'parameters_physics:flip_flop:False'        : 'numerical_algorithms:flip_flop:False',
-        'parameters_physics:stream_iterative_implicit:DOESNT EXIST YET' : 'numerical_algorithms:stream_iterative_implicit:False',
         'parameters_physics:fully_implicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_implicit:False',
         'parameters_physics:fully_explicit:DOESNT EXIST YET' : 'numerical_algorithms:fully_explicit:False',
         'parameters_physics:split_parallel_dynamics:DOESNT EXIST YET' : 'numerical_algorithms:split_parallel_dynamics:False',
@@ -402,7 +407,6 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         'zgrid_parameters:boundary_option:zero'     : 'z_boundary_condition:boundary_option:zero',
         'zgrid_parameters:shat_zero:1e-05'          : 'z_boundary_condition:shat_zero:1e-05',
         'zgrid_parameters:grad_x_grad_y_zero:1e-05' : 'z_boundary_condition:grad_x_grad_y_zero:1e-05',
-        'z_boundary_condition:dkx_over_dky:DOESNT EXIST YET' : 'z_boundary_condition:dkx_over_dky:-1.0',
         #------------------- vpamu_grids_parameters --> velocity_grids ------------------
         'vpamu_grids_parameters:nvgrid:24'          : 'velocity_grids:nvgrid:24',
         'vpamu_grids_parameters:vpa_max:3.0'        : 'velocity_grids:vpa_max:3.0',
@@ -1114,7 +1118,11 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
         # Remove variables which are no longer read by stella, since stella aborts on unknown variables
         removed_variables = ['multibox_parameters:comm_at_init', 'numerical_algorithms:maxwellian_normalization',
             'debug_flags:ffs_solve_debug', 'debug_flags:fs_solve_debug', 'collisions_fokker_planck:cfac2',
-            'collisions_fokker_planck:nvel_local']
+            'collisions_fokker_planck:nvel_local',
+            # Removed in Dec 2026, since stella read them but never used them
+            'numerical_algorithms:maxwellian_inside_zed_derivative', 'numerical_algorithms:stream_matrix_inversion',
+            'numerical_algorithms:stream_iterative_implicit', 'z_boundary_condition:dkx_over_dky',
+            'debug_flags:debug_test_gyro_average']
         for namelist_variable in removed_variables:
             namelist, variable = namelist_variable.split(':')
             if namelist in input_parameters.keys():
@@ -1126,6 +1134,16 @@ def update_inputFile(path_input_file='', add_default_variables=False, downgrade=
 
         # The options of the hyper-dissipation and of the Dougherty operator were renamed in Nov 2026
         input_parameters = rename_dissipation_options(input_parameters)
+
+        # The default operator became the Landau operator, and the collision frequency vnew_ref became nu_ref, in Dec 2026
+        input_parameters = keep_old_default_collision_model(input_parameters)
+        input_parameters = rename_collision_frequency(input_parameters)
+
+        # ecoll_zeff and zeff moved to <collisions_dougherty> and <species_options> in Dec 2026
+        input_parameters = move_zeff_and_quasineutral_species(input_parameters)
+
+        # collisions_implicit moved to <collisions_dougherty> and <collisions_landau_developers> in Dec 2026
+        input_parameters = move_collisions_implicit(input_parameters)
 
     # For old stella versions, always turn off apar and radial_moments
     if downgrade:
@@ -1336,6 +1354,126 @@ def rename_landau_options(input_parameters, downgrade=False):
     if input_parameters.get('collisions_landau_developers', {}).pop('exact_field_particle_density', False):
         print('Note: exact_field_particle_density is no longer used (stella always removes the density moment of the '
               'energy-exchange terms); it is left out of the converted input file.')
+    return input_parameters
+
+#--------------------------------------------------------------
+def first_species(input_parameters, species_type):
+    '''The <species_parameters_N> namelist of the first species of <species_type> ('ion' or 'electron'), or None.'''
+    names = sorted([name for name in input_parameters.keys() if name.startswith('species_parameters_')
+        and name.split('_')[-1].isdigit()], key=lambda name: int(name.split('_')[-1]))
+    species = [input_parameters[name] for name in names if str(input_parameters[name].get('type', 'ion')).lower() == species_type]
+    return species[0] if species else None
+
+def zeff_of_species(input_parameters):
+    '''Z_eff = sum_i n_i Z_i^2 / n_e of the ion species, as stella computes it, or None without electrons.'''
+    electrons = first_species(input_parameters, 'electron')
+    if electrons is None: return None
+    ions = [input_parameters[name] for name in input_parameters.keys() if name.startswith('species_parameters_')
+        and str(input_parameters[name].get('type', 'ion')).lower() == 'ion']
+    return sum(float(s.get('dens', 1.0)) * float(s.get('z', 1.0))**2 for s in ions) / float(electrons.get('dens', 1.0))
+
+def set_quasineutral_species(input_parameters, quasineutral_species):
+    '''Write out dens and fprim of species <quasineutral_species> (if > 0) from quasineutrality, sum_s Z_s n_s = 0
+    and sum_s Z_s n_s fprim_s = 0, as stella computes them, for stella versions without quasineutral_species.'''
+    if quasineutral_species <= 0: return
+    nspec = int(input_parameters.get('species_options', {}).get('nspec', 2))
+    species = [input_parameters.setdefault(f'species_parameters_{i}', {}) for i in range(1, nspec + 1)]
+    others = [s for i, s in enumerate(species) if i + 1 != quasineutral_species]
+    s = species[quasineutral_species - 1]
+    z = float(s.get('z', 1.0))
+    s['dens'] = -sum(float(o.get('z', 1.0)) * float(o.get('dens', 1.0)) for o in others) / z
+    s['fprim'] = -sum(float(o.get('z', 1.0)) * float(o.get('dens', 1.0)) * float(o.get('fprim', 0.0)) for o in others) / (z * s['dens'])
+
+def keep_old_default_collision_model(input_parameters, downgrade=False):
+    '''The default collision model is the Landau operator since Dec 2026, and was the Dougherty operator before: keep
+    the Dougherty operator in an input file with collisions that does not set collision_model, and with <downgrade>
+    write out the new default.'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    if collisions.get('include_collisions', False) == True and 'collision_model' not in collisions:
+        collisions['collision_model'] = 'landau' if downgrade else 'dougherty'
+        if not downgrade:
+            print("Note: collision_model = 'dougherty' is added to keep the old default collision model; the new "
+                  "default is the Landau operator (collision_model = 'landau').")
+    return input_parameters
+
+def rename_collision_frequency(input_parameters, downgrade=False):
+    '''Rename vnew_ref to nu_ref in <dissipation_and_collisions_options>. With <downgrade>, go back: nu_ii or nu_ee
+    become vnew_ref, which is the collision frequency of the reference species with itself, nu_ref = nu_ss sqrt(m_s)
+    T_s^(3/2) / (n_s Z_s^4) for s the first ion species (nu_ii) or the electrons (nu_ee).'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    if downgrade:
+        if 'nu_ref' in collisions: collisions['vnew_ref'] = collisions.pop('nu_ref')
+        for option, species_type in [('nu_ii', 'ion'), ('nu_ee', 'electron')]:
+            if option not in collisions: continue
+            nu = float(collisions.pop(option))
+            if nu < 0: continue
+            s = first_species(input_parameters, species_type)
+            if s is None:
+                print(f'Warning: {option} needs a kinetic {species_type} species; it is left out of the converted input file.')
+                continue
+            collisions['vnew_ref'] = nu * float(s.get('mass', 1.0))**0.5 * float(s.get('temp', 1.0))**1.5 \
+                / (float(s.get('dens', 1.0)) * float(s.get('z', 1.0))**4)
+        return input_parameters
+    if 'vnew_ref' in collisions: collisions['nu_ref'] = collisions.pop('vnew_ref')
+    return input_parameters
+
+def move_zeff_and_quasineutral_species(input_parameters, downgrade=False):
+    '''Move ecoll_zeff from <dissipation_and_collisions_options> to <collisions_dougherty> as
+    include_electron_ion_collisions (only the Dougherty operator uses it), and zeff to <species_options>. With
+    <downgrade>, go back: zeff is written out (the Z_eff of the species if it was not set, since the old default was
+    1), and so are the density and gradient of the quasineutral_species, which older stella versions do not have.'''
+    collisions = input_parameters.get('dissipation_and_collisions_options', {})
+    if downgrade:
+        species_options = input_parameters.get('species_options', {})
+        set_quasineutral_species(input_parameters, int(species_options.pop('quasineutral_species', 0)))
+        for option in ['allow_non_quasineutral', 'allow_inconsistent_zeff']: species_options.pop(option, None)
+        zeff = float(species_options.pop('zeff', -1.0))
+        dougherty = input_parameters.get('collisions_dougherty', {})
+        if dougherty.pop('include_electron_ion_collisions', False) == True:
+            collisions['ecoll_zeff'] = True
+            if zeff < 0: zeff = zeff_of_species(input_parameters) or 1.0
+            collisions['zeff'] = zeff
+        return input_parameters
+    # ecoll_zeff and zeff only act on the Dougherty operator; zeff without ecoll_zeff had no effect. Without zeff,
+    # stella now computes Z_eff from the species (the old default was 1, the same for a plasma of one ion species)
+    ecoll_zeff, zeff = collisions.pop('ecoll_zeff', False), collisions.pop('zeff', None)
+    model = str(collisions.get('collision_model', '')).lower()
+    if ecoll_zeff == True and model == 'dougherty':
+        dougherty = input_parameters.setdefault('collisions_dougherty', {})
+        dougherty['include_electron_ion_collisions'] = True
+        if zeff is not None:
+            input_parameters.setdefault('species_options', {})['zeff'] = zeff
+            zeff_species = zeff_of_species(input_parameters)
+            if zeff_species is not None and abs(float(zeff) - zeff_species) > 1e-6 * zeff_species:
+                print(f'Warning: zeff = {zeff} differs from the Z_eff of the species ({zeff_species}), so stella will '
+                      'stop; correct the species or zeff, or set allow_inconsistent_zeff = .true. in <species_options>.')
+    elif ecoll_zeff == True:
+        print('Note: ecoll_zeff is left out of the converted input file, since it only acts on the Dougherty operator.')
+    return input_parameters
+
+def move_collisions_implicit(input_parameters, downgrade=False):
+    '''Move collisions_implicit from <dissipation_and_collisions_options> to <collisions_dougherty>, or to
+    <collisions_landau_developers> for the Landau operator, where it replaces use_explicit_algorithm (the explicit
+    Landau algorithm is a developer option). With <downgrade>, go back.'''
+    collisions = input_parameters.setdefault('dissipation_and_collisions_options', {})
+    model = str(collisions.get('collision_model', '')).lower().replace('_', '-')
+    dougherty = input_parameters.get('collisions_dougherty', {})
+    developers = input_parameters.get('collisions_landau_developers', {})
+    if downgrade:
+        if 'collisions_implicit' in dougherty: collisions['collisions_implicit'] = dougherty.pop('collisions_implicit')
+        if 'collisions_implicit' in developers:
+            implicit = developers.pop('collisions_implicit')
+            collisions['collisions_implicit'] = implicit
+            if implicit == False: developers['use_explicit_algorithm'] = True
+        return input_parameters
+    implicit = collisions.pop('collisions_implicit', None)
+    if collisions.get('include_collisions', False) != True: return input_parameters
+    if model == 'dougherty' and implicit is not None:
+        input_parameters.setdefault('collisions_dougherty', {})['collisions_implicit'] = implicit
+    if model in ['landau', 'fokker-planck']:
+        if 'use_explicit_algorithm' in developers: developers['collisions_implicit'] = not developers.pop('use_explicit_algorithm')
+        elif implicit == False: developers['collisions_implicit'] = False
+        if developers: input_parameters['collisions_landau_developers'] = developers
     return input_parameters
 
 #--------------------------------------------------------------
@@ -1595,17 +1733,17 @@ if __name__ == '__main__' and False:
     # Upgrade input file from stella version 0.5 to stella version 1.0
     path = pathlib.Path(os.path.realpath(__file__))
     path_input_file = path.parent / 'input_stella_v0.5.in'
-    input_parameters = update_inputFile(path_input_file, add_default_variables=True)
+    input_parameters = update_input_file(path_input_file, add_default_variables=True)
     
     # Upgrade input file from stella version 0.8 to stella version 1.0
     path = pathlib.Path(os.path.realpath(__file__))
     path_input_file = path.parent / 'input_stella_v0.8.in'
-    input_parameters = update_inputFile(path_input_file, add_default_variables=True)
+    input_parameters = update_input_file(path_input_file, add_default_variables=True)
     
     # Downgrade input file from stella version 1.0 to stella version 0.5
     path = pathlib.Path(os.path.realpath(__file__))
     path_input_file = path.parent / 'input_stella_v1.0.in'
-    input_parameters = update_inputFile(path_input_file, add_default_variables=True, downgrade=True)
+    input_parameters = update_input_file(path_input_file, add_default_variables=True, downgrade=True)
     
     # Check whether we can correctly upgrade a file from 0.5 to 1.0
     if False:
@@ -1658,9 +1796,9 @@ if __name__ == '__main__' and False:
     # Some examples
     if False:
         path_input_file = path.parent / 'miller_nonlinear_CBC.in'
-        input_parameters = update_inputFile(path_input_file)
+        input_parameters = update_input_file(path_input_file)
         path_input_file = path.parent / 'W7X_old_input.in'
-        input_parameters = update_inputFile(path_input_file)
+        input_parameters = update_input_file(path_input_file)
     
     
 #===============================================================================
@@ -1695,9 +1833,9 @@ if __name__ == '__main__' and True:
                 if '&parameters_physics' in text: version_08 = True
         if version_05:
             print(f'\nUpdating {input_file.name} from stella version 0.5 to stella version 1.0')
-            update_inputFile(input_file)
+            update_input_file(input_file)
         if version_10:
             print(f'\nDowngrading {input_file.name} from stella version 1.0 to stella version 0.5')
-            update_inputFile(input_file, downgrade=True)
+            update_input_file(input_file, downgrade=True)
         print(f'   --> Converted {input_file.name}')
     

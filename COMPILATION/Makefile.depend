@@ -251,6 +251,7 @@ $(OBJ_DIR)/collisions_dougherty.o: \
 	 $(OBJ_DIR)/calculations_tofrom_ghf.o \
 	 $(OBJ_DIR)/calculations_transforms.o \
 	 $(OBJ_DIR)/calculations_velocity_integrals.o \
+	 $(OBJ_DIR)/constants.o \
 	 $(OBJ_DIR)/field_equations_collisions.o \
 	 $(OBJ_DIR)/field_equations_fluxtube.o \
 	 $(OBJ_DIR)/geometry.o \
@@ -1420,6 +1421,7 @@ $(OBJ_DIR)/timers.o:
 $(OBJ_DIR)/write_diagnostics_to_netcdf.o: \
 	 $(OBJ_DIR)/arrays.o \
 	 $(OBJ_DIR)/convert.o \
+	 $(OBJ_DIR)/dissipation_and_collisions.o \
 	 $(OBJ_DIR)/file_utils.o \
 	 $(OBJ_DIR)/geometry.o \
 	 $(OBJ_DIR)/git_version.o \

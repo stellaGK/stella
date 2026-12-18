@@ -6,21 +6,22 @@
 ! 
 !   dissipation_and_collisions_options
 !     include_collisions = .false.
-!     collisions_implicit = .true.
 !     hyper_dissipation = .false.
-!     collision_model = 'dougherty'
-!     ecoll_zeff = .false.
-!     zeff = 1.0
-!     vnew_ref = -1.0
+!     collision_model = 'landau'
+!     nu_ref = -1.0
+!     nu_ii = -1.0
+!     nu_ee = -1.0
 !   
 !   collisions_dougherty
 !     momentum_conservation = .true.
 !     energy_conservation = .true.
 !     include_vpa_operator = .true.
 !     include_mu_operator = .true.
+!     include_electron_ion_collisions = .false.
+!     collisions_implicit = .true.
 !   
 !   collisions_landau
-!     field_part_model = 'hirshman-sigmar' (with collisions_implicit, otherwise 'none')
+!     field_part_model = 'hirshman-sigmar' (with the implicit algorithm, otherwise 'none')
 !     include_flr_terms = .true.
 !     include_like_species_collisions = .true.
 !     include_unlike_species_collisions = .true.
@@ -33,7 +34,7 @@
 !   collisions_landau_developers
 !     include_mixed_derivative_terms = .true.
 !     exact_conservation = .false.
-!     use_explicit_algorithm = .false.
+!     collisions_implicit = .true.
 !     include_test_particle_part = .true.
 !     field_particle_lmax = 1
 !     field_particle_jmax = 1
@@ -98,23 +99,43 @@ module namelist_dissipation
    ! Whether the input file uses the name of the Landau operator before Nov 2026 (collision_model = 'fokker-planck')
    logical :: old_collision_model_name = .false.
 
+   ! collisions_implicit was set in <dissipation_and_collisions_options> for all collision models before Dec 2026;
+   ! it is now set in <collisions_dougherty>, and in <collisions_landau_developers> since the explicit algorithm of
+   ! the Landau operator is a developer option. The old value, and whether it was set, are kept for these namelists
+   logical :: collisions_implicit_old = .true.
+   logical :: collisions_implicit_old_set = .false.
+
 contains
 
    !****************************************************************************
    !                                DISSIPATION                                !
    !****************************************************************************
    subroutine read_namelist_dissipation_and_collisions_options(include_collisions, &
-      collisions_implicit, collision_model, hyper_dissipation, ecoll_zeff, zeff, vnew_ref)
+      collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee)
 
-      use mp, only: proc0
+      ! ecoll_zeff and zeff are the options before Dec 2026 that became include_electron_ion_collisions in
+      ! &collisions_dougherty (read_namelist_collisions_dougherty() combines the old and new names) and zeff in
+      ! &species_options (read_parameters_species() combines them)
+
+      use mp, only: proc0, mp_abort
       
       implicit none
 
       ! Variables that are read from the input file
-      logical, intent(out) :: include_collisions, collisions_implicit, hyper_dissipation
+      logical, intent(out) :: include_collisions, hyper_dissipation
       character(30), intent(out) :: collision_model
       logical, intent (out) :: ecoll_zeff
-      real, intent(out) :: zeff, vnew_ref
+      real, intent(out) :: zeff, nu_ref, nu_ii, nu_ee
+
+      ! The name of nu_ref before Dec 2026
+      real :: vnew_ref
+
+      ! The old place of collisions_implicit (before Dec 2026), now in <collisions_dougherty> and
+      ! <collisions_landau_developers>
+      logical :: collisions_implicit
+
+      ! Whether <collision_model> is given in the input file (the default changed from dougherty to landau in Dec 2026)
+      logical :: collision_model_given
          
       !-------------------------------------------------------------------------
 
@@ -136,24 +157,41 @@ contains
          collisions_implicit = .true.
          hyper_dissipation = .false.
          ecoll_zeff = .false.
-         zeff = 1.0
+         zeff = -1.0
+
+         ! The collision frequency is given by one of nu_ref, nu_ii or nu_ee (in units of v_th,ref/a, see
+         ! set_reference_collision_frequency in dissipation_and_collisions.f90); -1 means that it is not given.
+         ! There is no default collision frequency: with include_collisions = .true., stella stops unless exactly
+         ! one of them is given, or the species are read from profiles, which give nu_ref
+         nu_ref = -1.0
+         nu_ii = -1.0
+         nu_ee = -1.0
          vnew_ref = -1.0
          
-         ! Text options: dougherty or landau
-         collision_model = 'dougherty'
+         ! Text options: landau (the linearised Landau operator, the default since Dec 2026) or dougherty
+         collision_model = 'landau'
 
       end subroutine set_default_parameters_dissipation_and_collisions_options
 
       !---------------------------- Read input file ----------------------------
       subroutine read_input_file_dissipation_and_collisions_options
 
-         use file_utils, only: input_unit_exist
+         use file_utils, only: input_unit_exist, input_option_is_set
          implicit none
 
          namelist /dissipation_and_collisions_options/ include_collisions, collisions_implicit, &
-            collision_model, hyper_dissipation, ecoll_zeff, zeff, vnew_ref
+            collision_model, hyper_dissipation, ecoll_zeff, zeff, nu_ref, nu_ii, nu_ee, vnew_ref
          in_file = input_unit_exist('dissipation_and_collisions_options', dexist)
+
+         ! Read <collision_model> into a blank string, so that we know whether it was given
+         collision_model = ''
          if (dexist) read (unit=in_file, nml=dissipation_and_collisions_options)
+         collision_model_given = (collision_model /= '')
+         if (.not. collision_model_given) collision_model = 'landau'
+
+         ! Keep the old collisions_implicit for the namelist of the collision model
+         collisions_implicit_old = collisions_implicit
+         collisions_implicit_old_set = input_option_is_set('dissipation_and_collisions_options', 'collisions_implicit')
 
       end subroutine read_input_file_dissipation_and_collisions_options
 
@@ -167,7 +205,28 @@ contains
          integer :: unit_dummy
          logical :: namelist_exists, landau_namelist_exists
 
-         if (.not. include_collisions) collisions_implicit = .false.
+         ! nu_ref was called vnew_ref before Dec 2026
+         if (vnew_ref /= -1.0) then
+            if (nu_ref /= -1.0) call mp_abort('Both the deprecated option vnew_ref and its new name nu_ref are set '// &
+               'in &dissipation_and_collisions_options: set only nu_ref. Aborting.')
+            if (include_collisions) write (*, '(A)') 'Note: vnew_ref in &dissipation_and_collisions_options is '// &
+               'deprecated: use nu_ref in &dissipation_and_collisions_options instead.'
+            nu_ref = vnew_ref
+         end if
+
+         ! With collisions, at most one of nu_ref, nu_ii and nu_ee may be given (the others follow from it), and a
+         ! given collision frequency must not be negative (-1 means not given). That one of them is given is checked
+         ! in set_reference_collision_frequency, after the species are read, since profiles can also give nu_ref
+         if (include_collisions) then
+            if (count([nu_ref, nu_ii, nu_ee] /= -1.0) > 1) then
+               call mp_abort('Only one of nu_ref, nu_ii and nu_ee can be set in &dissipation_and_collisions_options, '// &
+                  'since each of them sets all collision frequencies. Aborting.')
+            end if
+            if (any([nu_ref, nu_ii, nu_ee] < 0.0 .and. [nu_ref, nu_ii, nu_ee] /= -1.0)) then
+               call mp_abort('The collision frequency nu_ref, nu_ii or nu_ee in &dissipation_and_collisions_options '// &
+                  'must not be negative. Aborting.')
+            end if
+         end if
 
          ! Accept the collision model in any case and with an underscore, e.g. 'Landau' or 'Fokker_Planck'
          call normalise_text_option(collision_model)
@@ -179,6 +238,25 @@ contains
                '"landau" (the linearised Landau operator): use collision_model = "landau" instead.'
             collision_model = 'landau'
             old_collision_model_name = .true.
+         end if
+
+         ! The default collision model was the Dougherty operator before Dec 2026: tell the user, since input files
+         ! written for older versions without <collision_model> now use the Landau operator
+         if (include_collisions .and. .not. collision_model_given) then
+            write (*, '(A)') 'Note: collision_model is not set in &dissipation_and_collisions_options, so the Landau '// &
+               'operator is used, which is the default since Dec 2026 (the Dougherty operator was the default before): '// &
+               'set collision_model = "dougherty" to use the Dougherty operator.'
+         end if
+
+         ! ecoll_zeff and zeff only act on the Dougherty operator, and are now read from &collisions_dougherty; with the
+         ! Landau operator, which has the collisions between electrons and ions, they are ignored (zeff on its own,
+         ! e.g. the old default zeff = 1.0 in input files written with the defaults, had no effect anyway)
+         if (include_collisions .and. collision_model /= 'dougherty') then
+            if (ecoll_zeff) write (*, '(A)') 'Warning: ecoll_zeff in &dissipation_and_collisions_options is ignored, '// &
+               'since it is only used by the Dougherty operator (now as include_electron_ion_collisions in '// &
+               '&collisions_dougherty); the Landau operator has the collisions between electrons and ions.'
+            ecoll_zeff = .false.
+            zeff = -1.0
          end if
 
          ! The namelists of a collision model are only read when that model is used, and <hyper_dissipation> only
@@ -223,10 +301,9 @@ contains
          write (unit, '(A, L1)') '  hyper_dissipation = ', hyper_dissipation
          write (unit, '(A, L1)') '  include_collisions = ', include_collisions
          write (unit, '(A, A, A)') '  collision_model = "', trim(collision_model),'"'
-         write (unit, '(A, L1)') '  collisions_implicit = ', collisions_implicit
-         write (unit, '(A, L1)') '  ecoll_zeff = ', ecoll_zeff
-         write (unit, '(A, ES12.4)') '  zeff = ', zeff
-         write (unit, '(A, ES12.4)') '  vnew_ref = ', vnew_ref
+         write (unit, '(A, ES12.4)') '  nu_ref = ', nu_ref
+         write (unit, '(A, ES12.4)') '  nu_ii = ', nu_ii
+         write (unit, '(A, ES12.4)') '  nu_ee = ', nu_ee
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
 
@@ -238,14 +315,19 @@ contains
    !                           COLLISIONS: DOUGHERTY                           !
    !****************************************************************************
    subroutine read_namelist_collisions_dougherty(momentum_conservation, &
-      energy_conservation, vpa_operator, mu_operator)
+      energy_conservation, vpa_operator, mu_operator, include_electron_ion_collisions, collisions_implicit)
 
-      use mp, only: proc0
+      use mp, only: proc0, mp_abort
       
       implicit none
 
       ! Variables that are read from the input file
       logical, intent(out) :: momentum_conservation, energy_conservation, vpa_operator, mu_operator
+      logical, intent(out) :: collisions_implicit
+
+      ! include_electron_ion_collisions comes in with the value of its old name ecoll_zeff in
+      ! &dissipation_and_collisions_options (.false. if it is not set)
+      logical, intent(in out) :: include_electron_ion_collisions
          
       !-------------------------------------------------------------------------
 
@@ -265,6 +347,7 @@ contains
          energy_conservation = .true.         ! energy conservation for Dougherty operator
          vpa_operator = .true.                ! include vpa components in Dougherty operator
          mu_operator = .true.                 ! include mu components in Dougherty operator
+         collisions_implicit = .true.         ! implicit (.true.) or explicit (.false.) algorithm
 
       end subroutine set_default_parameters_collisions_dougherty
 
@@ -273,23 +356,48 @@ contains
       ! the old names are still read, with a note, and setting both the old and the new name stops stella
       subroutine read_input_file_collisions_dougherty
 
-         use file_utils, only: input_unit_exist
+         use file_utils, only: input_unit_exist, input_option_is_set
 
          implicit none
 
          logical :: include_vpa_operator, include_mu_operator
+         logical :: ecoll_zeff, include_electron_ion_collisions_new
 
+         ! The Dougherty operator only has collisions between particles of the same species. With
+         ! include_electron_ion_collisions = .true., the collisions of the electrons with the ions are added to the
+         ! electron-electron collisions, as nu_ee (1 + Z_eff), the approximation of the pitch-angle scattering of
+         ! electrons off ions of effective charge Z_eff = sum_i n_i Z_i^2 / n_e; the electrons still feel no friction
+         ! with the ions, since the operator conserves their momentum. Z_eff is that of the species, or zeff in
+         ! &species_options without kinetic ions (check_quasineutrality_and_zeff() in grids_species.f90)
          namelist /collisions_dougherty/ momentum_conservation, energy_conservation, include_vpa_operator, &
-            include_mu_operator, vpa_operator, mu_operator
+            include_mu_operator, vpa_operator, mu_operator, include_electron_ion_collisions, collisions_implicit
 
          include_vpa_operator = .true.
          include_mu_operator = .true.
+
+         ! The old name ecoll_zeff in &dissipation_and_collisions_options (before Dec 2026)
+         ecoll_zeff = include_electron_ion_collisions
+         include_electron_ion_collisions = .false.
+
          in_file = input_unit_exist('collisions_dougherty', dexist)
          if (dexist) read (unit=in_file, nml=collisions_dougherty)
+
+         ! Combine the old and the new names
+         include_electron_ion_collisions_new = include_electron_ion_collisions
+         if (ecoll_zeff) then
+            if (include_electron_ion_collisions_new) call mp_abort('Both the deprecated option ecoll_zeff in '// &
+               '&dissipation_and_collisions_options and its new name include_electron_ion_collisions in '// &
+               '&collisions_dougherty are set: set only include_electron_ion_collisions. Aborting.')
+            write (*, '(A)') 'Note: ecoll_zeff in &dissipation_and_collisions_options is deprecated: use '// &
+               'include_electron_ion_collisions in &collisions_dougherty instead.'
+            include_electron_ion_collisions = .true.
+         end if
          call combine_renamed_logical('vpa_operator', vpa_operator, 'include_vpa_operator', include_vpa_operator, &
             'collisions_dougherty')
          call combine_renamed_logical('mu_operator', mu_operator, 'include_mu_operator', include_mu_operator, &
             'collisions_dougherty')
+         call combine_moved_collisions_implicit(collisions_implicit, &
+            input_option_is_set('collisions_dougherty', 'collisions_implicit'), 'collisions_dougherty')
 
       end subroutine read_input_file_collisions_dougherty
       
@@ -307,6 +415,8 @@ contains
          write (unit, '(A, L1)') '  energy_conservation = ', energy_conservation
          write (unit, '(A, L1)') '  include_vpa_operator = ', vpa_operator
          write (unit, '(A, L1)') '  include_mu_operator = ', mu_operator
+         write (unit, '(A, L1)') '  include_electron_ion_collisions = ', include_electron_ion_collisions
+         write (unit, '(A, L1)') '  collisions_implicit = ', collisions_implicit
          write (unit, '(A)') '/'
          write (unit, '(A)') ''
          
@@ -364,7 +474,7 @@ contains
    ! names; cfac, nuxfac and deflknob combine the include_* switch with the scale_* factor of the same terms,
    ! and fieldpart is .true. with field_part_model = 'hirshman-sigmar'.
    !****************************************************************************
-   subroutine read_namelist_collisions_landau(collisions_implicit, testpart, fieldpart, lmax, jmax, &
+   subroutine read_namelist_collisions_landau(testpart, fieldpart, lmax, jmax, &
       interspec, intraspec, iiknob, ieknob, eeknob, eiknob, eiediffknob, eideflknob, deflknob, eimassr_approx, &
       spitzer_problem, density_conservation, density_conservation_tp, &
       exact_conservation, exact_conservation_algorithm, vpa_operator, mu_operator, &
@@ -373,9 +483,6 @@ contains
       use mp, only: proc0, mp_abort
 
       implicit none
-
-      ! Whether <dissipation_and_collisions_options> asks for implicit collisions
-      logical, intent (in) :: collisions_implicit
 
       ! Variables that are read from the input file, under their internal (old) names
       logical, intent (out) :: fieldpart, testpart
@@ -401,6 +508,8 @@ contains
       logical :: include_mixed_derivative_terms
       ! exact_conservation of <collisions_landau_developers> (the old exact_conservation has the same name)
       logical :: exact_conservation_developers
+      logical :: collisions_implicit
+      ! The developer option before Dec 2026 that chose the explicit algorithm, now collisions_implicit = .false.
       logical :: use_explicit_algorithm
       logical :: include_test_particle_part
       integer :: field_particle_lmax, field_particle_jmax
@@ -434,7 +543,7 @@ contains
       if (.not. proc0) return
       call set_default_parameters_collisions_landau_developers
       call read_input_file_collisions_landau_developers
-      explicit_algorithm = use_explicit_algorithm .or. .not. collisions_implicit
+      explicit_algorithm = .not. collisions_implicit
       default_field_particle_part = .not. explicit_algorithm
       call set_default_parameters_collisions_landau
       call read_input_file_collisions_landau
@@ -518,8 +627,9 @@ contains
          ! conservative_wgts_vpa = .true.); the algorithm is chosen from the mu grid, see collisions_fokkerplanck
          ! (eqs. 89 and 93 of [2024 - Von Boetticher] on the equally spaced mu grid, eqs. 86 and 90 otherwise)
          exact_conservation_developers = .false.
-         ! Use the explicit algorithm, which has only the test-particle part and only like-species collisions;
-         ! it is kept to compare parts of the operator with the implicit algorithm
+         ! The implicit algorithm; .false. uses the explicit algorithm, which has only the test-particle part and
+         ! only like-species collisions, and is kept to compare parts of the operator with the implicit algorithm
+         collisions_implicit = .true.
          use_explicit_algorithm = .false.
          ! The test-particle part; .false. leaves only the field-particle part, to test it alone
          include_test_particle_part = .true.
@@ -615,17 +725,18 @@ contains
 
       subroutine read_input_file_collisions_landau_developers
 
-         use file_utils, only: input_unit_exist
+         use file_utils, only: input_unit_exist, input_option_is_set
 
          implicit none
 
          ! This spitzer_problem and exact_conservation are those of the developer namelist; the host's
          ! spitzer_problem and exact_conservation are the old ones of <collisions_fokker_planck>
          logical :: spitzer_problem, exact_conservation
-         logical :: old_namelist_exists
+         logical :: old_namelist_exists, collisions_implicit_set
+         character(len=40) :: namelist_name
 
          namelist /collisions_landau_developers/ include_mixed_derivative_terms, exact_conservation, &
-            use_explicit_algorithm, include_test_particle_part, field_particle_lmax, field_particle_jmax, &
+            collisions_implicit, use_explicit_algorithm, include_test_particle_part, field_particle_lmax, field_particle_jmax, &
             include_pitch_angle_scattering, spitzer_scale_pitch_angle_scattering_ei, spitzer_scale_energy_diffusion_ei, &
             include_vpa_derivatives, include_mu_derivatives, include_j1_l1_term, include_j1_l2_term, &
             include_j0_l2_term, mass_ratio_approximation_ei, conservative_test_particle_density, &
@@ -635,7 +746,7 @@ contains
 
          ! The name of <collisions_landau_developers> before it was renamed in Nov 2026
          namelist /collisions_fokker_planck_developers/ include_mixed_derivative_terms, exact_conservation, &
-            use_explicit_algorithm, include_test_particle_part, field_particle_lmax, field_particle_jmax, &
+            collisions_implicit, use_explicit_algorithm, include_test_particle_part, field_particle_lmax, field_particle_jmax, &
             include_pitch_angle_scattering, spitzer_scale_pitch_angle_scattering_ei, spitzer_scale_energy_diffusion_ei, &
             include_vpa_derivatives, include_mu_derivatives, include_j1_l1_term, include_j1_l2_term, &
             include_j0_l2_term, mass_ratio_approximation_ei, conservative_test_particle_density, &
@@ -660,6 +771,33 @@ contains
          end if
          spitzer_problem_developers = spitzer_problem
          exact_conservation_developers = exact_conservation
+
+         namelist_name = 'collisions_landau_developers'
+         if (old_namelist_exists) namelist_name = 'collisions_fokker_planck_developers'
+         collisions_implicit_set = input_option_is_set(trim(namelist_name), 'collisions_implicit')
+
+         ! use_explicit_algorithm = .true. in the developer namelist chose the explicit algorithm before Dec 2026
+         if (input_option_is_set(trim(namelist_name), 'use_explicit_algorithm')) then
+            if (collisions_implicit_set) call mp_abort('Both the old option use_explicit_algorithm and its '// &
+               'replacement collisions_implicit are set in &'//trim(namelist_name)//': use only collisions_implicit. '// &
+               'Aborting.')
+            write (*, '(A)') 'Note: use_explicit_algorithm in &'//trim(namelist_name)//' has been replaced by '// &
+               'collisions_implicit (use_explicit_algorithm = .true. is collisions_implicit = .false.); please use '// &
+               'collisions_implicit.'
+            collisions_implicit = .not. use_explicit_algorithm
+            collisions_implicit_set = .true.
+         end if
+
+         ! The explicit algorithm is a developer option, so collisions_implicit = .false. in its old place in
+         ! <dissipation_and_collisions_options> stops stella, as it did before Dec 2026, unless the developer namelist
+         ! also asks for it
+         if (collisions_implicit_old_set .and. .not. collisions_implicit_old .and. .not. collisions_implicit_set) then
+            call mp_abort('The explicit algorithm of the Landau operator (collisions_implicit = .false. in '// &
+               '&dissipation_and_collisions_options) is a developer option: it has only the test-particle part and '// &
+               'only like-species collisions. Use the implicit algorithm, or set collisions_implicit = .false. in '// &
+               '&collisions_landau_developers. Aborting.')
+         end if
+         call combine_moved_collisions_implicit(collisions_implicit, collisions_implicit_set, 'collisions_landau_developers')
 
       end subroutine read_input_file_collisions_landau_developers
 
@@ -810,12 +948,6 @@ contains
                'ignored, since it is only used with exact_conservation = .true.'
          end if
 
-         ! The explicit algorithm is a developer option, chosen in <collisions_landau_developers>
-         if (.not. collisions_implicit .and. .not. use_explicit_algorithm) then
-            call mp_abort('The explicit algorithm of the Landau operator (collisions_implicit = .false.) is a developer '// &
-               'option: it has only the test-particle part and only like-species collisions. Use the implicit '// &
-               'algorithm, or set use_explicit_algorithm = .true. in &collisions_landau_developers. Aborting.')
-         end if
          if (explicit_algorithm) then
             write (*, '(A)') 'Warning: the explicit algorithm of the Landau operator has only the test-particle part and '// &
                'only like-species collisions, so it does not conserve momentum and energy.'
@@ -836,7 +968,7 @@ contains
          changed = ''
          if (nuxfac == 0.) call add_changed('include_mixed_derivative_terms', .false.)
          if (exact_conservation) call add_changed('exact_conservation', .true.)
-         if (explicit_algorithm) call add_changed('use_explicit_algorithm', .true.)
+         if (explicit_algorithm) call add_changed('collisions_implicit', .false.)
          if (.not. testpart) call add_changed('include_test_particle_part', .false.)
          if (lmax /= 1) call add_changed_integer('field_particle_lmax', lmax)
          if (jmax /= 1) call add_changed_integer('field_particle_jmax', jmax)
@@ -894,7 +1026,7 @@ contains
          write (unit, '(A)') '&collisions_landau_developers'
          write (unit, '(A, L1)') '  include_mixed_derivative_terms = ', nuxfac /= 0.
          write (unit, '(A, L1)') '  exact_conservation = ', exact_conservation
-         write (unit, '(A, L1)') '  use_explicit_algorithm = ', explicit_algorithm
+         write (unit, '(A, L1)') '  collisions_implicit = ', .not. explicit_algorithm
          write (unit, '(A, L1)') '  include_test_particle_part = ', testpart
          write (unit, '(A, I0)') '  field_particle_lmax = ', lmax
          write (unit, '(A, I0)') '  field_particle_jmax = ', jmax
@@ -1236,6 +1368,28 @@ contains
       end if
 
    end subroutine combine_renamed_logical
+
+   ! collisions_implicit moved from <dissipation_and_collisions_options> to the namelist of the collision model in
+   ! Dec 2026: use the old value if only the old one is set, and stop if both are set to different values
+   subroutine combine_moved_collisions_implicit(new_value, new_value_set, namelist_name)
+
+      use mp, only: mp_abort
+
+      implicit none
+
+      logical, intent(in out) :: new_value
+      logical, intent(in) :: new_value_set
+      character(len=*), intent(in) :: namelist_name
+
+      if (.not. collisions_implicit_old_set) return
+      if (new_value_set .and. (new_value .neqv. collisions_implicit_old)) call mp_abort('collisions_implicit is set '// &
+         'to different values in &dissipation_and_collisions_options and in &'//namelist_name//': set it only in &'// &
+         namelist_name//'. Aborting.')
+      write (*, '(A)') 'Note: collisions_implicit has moved from &dissipation_and_collisions_options to &'// &
+         namelist_name//'; please set it there.'
+      new_value = collisions_implicit_old
+
+   end subroutine combine_moved_collisions_implicit
 
    subroutine note_renamed_option(old_name, new_name, namelist_name)
 

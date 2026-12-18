@@ -307,9 +307,9 @@ contains
       use diagnostics_omega, only: init_diagnostics_omega
       use diagnostics_fluxes, only: init_diagnostics_fluxes
       use diagnostics_potential, only: init_diagnostics_potential
-      use dissipation_and_collisions, only: ecoll_zeff
-      use dissipation_and_collisions, only: vnew_ref
-      use dissipation_and_collisions, only: zeff
+      use dissipation_and_collisions, only: include_electron_ion_collisions
+      use dissipation_and_collisions, only: nu_ref
+      use dissipation_and_collisions, only: set_reference_collision_frequency
       use parallelisation_layouts, only: fields_kxkyz
       
       ! Netcdf output file
@@ -345,12 +345,13 @@ contains
       call read_parameters_physics
       call read_parameters_numerical(fields_kxkyz)
       call read_parameters_z_grid
-      call read_parameters_species(vnew_ref)
+      call read_parameters_species(nu_ref)
       call read_parameters_kxky_grids
       call read_parameters_diagnostics
       call init_z_grid
       call init_grids_kxky
-      call init_species(ecoll_zeff, zeff, vnew_ref)
+      call set_reference_collision_frequency
+      call init_species(include_electron_ion_collisions, nu_ref)
       call read_parameters_distribution_function
       call init_distribution_function(restart, istep0)
       call init_arrays_vperp_kperp

@@ -139,6 +139,6 @@
 &dissipation_and_collisions_options
   hyper_dissipation = .true.
   zeff = 1.0
-  vnew_ref = 0.01
+  nu_ref = 0.01
 /
 

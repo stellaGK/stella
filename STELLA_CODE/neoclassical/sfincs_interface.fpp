@@ -433,7 +433,7 @@ contains
       use file_utils, only: input_unit_exist
       use grids_species, only: nspec
       use parameters_physics, only: rhostar
-      use dissipation_and_collisions, only: vnew_ref
+      use dissipation_and_collisions, only: nu_ref
       use geometry, only: geo_surf, aref, bref
 
       implicit none
@@ -558,7 +558,7 @@ contains
       end if
 
       if (nu_n < 0.0) then
-         nu_n = vnew_ref * (4./(3.*sqrt(pi)))
+         nu_n = nu_ref * (4./(3.*sqrt(pi)))
          ! if geometryScheme=5, aref=1m is hard-wired in sfincs
          ! but this is not the value used in stella
          if (geometryScheme == 5) nu_n = nu_n / aref
