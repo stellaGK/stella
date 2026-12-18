@@ -16,7 +16,7 @@ we can check if any input variables are clashing with each other.
 
 In order to convert input files from an older stella version to the newest
 stella version, one can use the following command in a folder with input files:
-   alias convert_stella_input_files='python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py'
+   alias convert_stella_input_files='python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_input_file.py'
    
 It is recommended to check the conversion afterwards. The script can also downgrade
 input files from the latest stella version to stella release 0.5.

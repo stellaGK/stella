@@ -375,7 +375,7 @@ contains
       if (found > 0) then
          call mp_abort('The input file contains the namelist &'//trim(old_namelists(found))//' of stella v0.5-v0.8, '// &
             'which stella v1.0 and later no longer read, so the simulation would run with default values. '// &
-            'Convert the input file by running python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py '// &
+            'Convert the input file by running python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_input_file.py '// &
             'in its folder, which writes <name>_updated.in in the format of the current version.')
       end if
 

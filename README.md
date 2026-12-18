@@ -212,7 +212,7 @@ STELLA_CODE/read_namelists_from_input_file/default_input_file.in
 To convert input files of older $\texttt{stella}$ versions (v0.5 to v0.8) to the new format, run the following command in the folder containing the input files, where `/path/to/stella` is the folder of this repository:
 
 ```
-python3 /path/to/stella/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py
+python3 /path/to/stella/AUTOMATIC_TESTS/convert_input_files/convert_input_file.py
 ```
 
 Changes to the input variables:

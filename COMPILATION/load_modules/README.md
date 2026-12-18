@@ -11,8 +11,8 @@ First, download stella from the GitHub repository:
 Each system has its own modules installed, therefore a load_modules.SYSTEM file
 has been written for each specific system. Source the load_modules.SYSTEM file:
 
->> source COMPILATION/LoadModules/load_modules.marenostrum
->> source COMPILATION/LoadModules/load_modules.xula
+>> source COMPILATION/load_modules/load_modules.marenostrum
+>> source COMPILATION/load_modules/load_modules.xula
 
 ## Compile with CMake
 

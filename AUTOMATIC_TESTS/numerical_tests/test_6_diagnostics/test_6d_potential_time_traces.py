@@ -28,7 +28,7 @@ with open(module_path, 'r') as file: exec(file.read())
 
 # The input converter
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent / 'convert_input_files'))
-from convert_inputFile import update_inputFile
+from convert_input_file import update_input_file
 
 # Global variables
 input_filename = 'EM_kxky_grid_box_linear.in'
@@ -111,7 +111,7 @@ def test_whether_removed_inputs_are_converted(tmp_path, stella_version):
     assert returncode != 0, 'stella ran with input variables that it no longer reads.'
 
     # The converted input file has none of them, and runs
-    update_inputFile(old_input)
+    update_input_file(old_input)
     new_input = tmp_path / old_input.name.replace('.in', '_updated.in')
     new_text = new_input.read_text()
     for lines in removed_inputs.values():
