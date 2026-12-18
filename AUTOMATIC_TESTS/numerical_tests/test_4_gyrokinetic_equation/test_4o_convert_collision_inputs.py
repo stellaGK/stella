@@ -1,7 +1,7 @@
 ################################################################################
 #          The input converter and the options of the collisions               #
 ################################################################################
-# The input converter (AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py)
+# The input converter (AUTOMATIC_TESTS/convert_input_files/convert_input_file.py)
 # writes the option names of Dec 2026. Test that an input file with the old
 # names (collision_model = 'fokker-planck', vnew_ref, &collisions_fokker_planck
 # with fieldpart and cfac) converts to an input file that stella reads without
@@ -25,7 +25,7 @@ with open(module_path, 'r') as file: exec(file.read())
 
 # The input converter
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent / 'convert_input_files'))
-from convert_inputFile import update_inputFile
+from convert_input_file import update_input_file
 
 # Input file: collisions only, ions and electrons, Landau operator (test 4e), and its options under the old names
 input_filename = 'collisions_fokker_planck_conservation.in'
@@ -64,7 +64,7 @@ def test_whether_converted_collision_options_give_the_same_simulation(tmp_path, 
     with open(old_input, 'w') as file: file.write(text)
 
     # Convert it, and run both
-    update_inputFile(old_input)
+    update_input_file(old_input)
     new_input = tmp_path / old_input.name.replace('.in', '_updated.in')
     output_old, netcdf_old = run(tmp_path, old_input.name, stella_version)
     output_new, netcdf_new = run(tmp_path, new_input.name, stella_version)
@@ -119,7 +119,7 @@ def test_whether_downgraded_collision_options_are_correct(tmp_path):
 """
     new_input = tmp_path / 'new.in'
     with open(new_input, 'w') as file: file.write(text)
-    old = update_inputFile(new_input, downgrade=True)
+    old = update_input_file(new_input, downgrade=True)
     electrons = old['species_parameters_2']
     collisions = {**old.get('parameters', {}), **old.get('dissipation', {}), **old.get('species_knobs', {})}
     # Quasineutrality: n_e = 0.94 + 6 * 0.01 = 1.0, and n_e fprim_e = 0.94 * 1 + 6 * 0.01 * 2 = 1.06
@@ -150,7 +150,7 @@ def test_whether_collisions_implicit_moves_to_the_collision_model(model, tmp_pat
 {developers}"""
     old_input = tmp_path / 'old.in'
     with open(old_input, 'w') as file: file.write(text)
-    new = update_inputFile(old_input)
+    new = update_input_file(old_input)
     namelist = 'collisions_dougherty' if model == 'dougherty' else 'collisions_landau_developers'
     assert 'collisions_implicit' not in new['dissipation_and_collisions_options'], \
         'collisions_implicit is still in <dissipation_and_collisions_options>.'
@@ -158,7 +158,7 @@ def test_whether_collisions_implicit_moves_to_the_collision_model(model, tmp_pat
 
     # Converting back puts it in the namelist of the dissipation options
     new_input = tmp_path / 'old_updated.in'
-    old = update_inputFile(new_input, downgrade=True)
+    old = update_input_file(new_input, downgrade=True)
     collisions = {**old.get('dissipation', {}), **old.get('dissipation_and_collisions_options', {})}
     assert collisions['collisions_implicit'] == False, 'Converting back lost collisions_implicit = .false.'
     print(f'  -->  collisions_implicit moves to <{namelist}> and back.')

@@ -5,7 +5,7 @@
 #===============================================================================
 
 Use the following command line in a folder with input files:
-   >> python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_inputFile.py
+   >> python3 $STELLA/AUTOMATIC_TESTS/convert_input_files/convert_input_file.py
 
 Hanne Thienpondt
 09/07/2025
@@ -19,7 +19,7 @@ import numpy as np
 import f90nml, json
 
 #--------------------------------------------------------------
-def update_inputFile(path_input_file='', add_default_variables=False, downgrade=False):
+def update_input_file(path_input_file='', add_default_variables=False, downgrade=False):
     ''' Update an input file from stella version 5, 6, 7 or 8 to the master version. '''
     
     # Read the input file
@@ -1732,17 +1732,17 @@ if __name__ == '__main__' and False:
     # Upgrade input file from stella version 0.5 to stella version 1.0
     path = pathlib.Path(os.path.realpath(__file__))
     path_input_file = path.parent / 'input_stella_v0.5.in'
-    input_parameters = update_inputFile(path_input_file, add_default_variables=True)
+    input_parameters = update_input_file(path_input_file, add_default_variables=True)
     
     # Upgrade input file from stella version 0.8 to stella version 1.0
     path = pathlib.Path(os.path.realpath(__file__))
     path_input_file = path.parent / 'input_stella_v0.8.in'
-    input_parameters = update_inputFile(path_input_file, add_default_variables=True)
+    input_parameters = update_input_file(path_input_file, add_default_variables=True)
     
     # Downgrade input file from stella version 1.0 to stella version 0.5
     path = pathlib.Path(os.path.realpath(__file__))
     path_input_file = path.parent / 'input_stella_v1.0.in'
-    input_parameters = update_inputFile(path_input_file, add_default_variables=True, downgrade=True)
+    input_parameters = update_input_file(path_input_file, add_default_variables=True, downgrade=True)
     
     # Check whether we can correctly upgrade a file from 0.5 to 1.0
     if False:
@@ -1795,9 +1795,9 @@ if __name__ == '__main__' and False:
     # Some examples
     if False:
         path_input_file = path.parent / 'miller_nonlinear_CBC.in'
-        input_parameters = update_inputFile(path_input_file)
+        input_parameters = update_input_file(path_input_file)
         path_input_file = path.parent / 'W7X_old_input.in'
-        input_parameters = update_inputFile(path_input_file)
+        input_parameters = update_input_file(path_input_file)
     
     
 #===============================================================================
@@ -1832,9 +1832,9 @@ if __name__ == '__main__' and True:
                 if '&parameters_physics' in text: version_08 = True
         if version_05:
             print(f'\nUpdating {input_file.name} from stella version 0.5 to stella version 1.0')
-            update_inputFile(input_file)
+            update_input_file(input_file)
         if version_10:
             print(f'\nDowngrading {input_file.name} from stella version 1.0 to stella version 0.5')
-            update_inputFile(input_file, downgrade=True)
+            update_input_file(input_file, downgrade=True)
         print(f'   --> Converted {input_file.name}')
     

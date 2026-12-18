@@ -17,7 +17,7 @@ import tempfile
 import numpy as np
 import xarray as xr
 
-# Package to run stella. Rename this script first, since convert_inputFile.py (which is executed
+# Package to run stella. Rename this script first, since convert_input_file.py (which is executed
 # by run_local_stella_simulation.py) converts all input files in the current folder when it is
 # executed as __main__, which would create *_downgraded.in files in this folder.
 __name__ = 'create_expected_output'
